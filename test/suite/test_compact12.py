@@ -30,6 +30,7 @@ import wttest
 from compact_util import compact_util
 from test_cc01 import test_cc_base
 from wiredtiger import stat
+from wtscenario import make_scenarios
 
 kilobyte = 1024
 
@@ -41,13 +42,20 @@ kilobyte = 1024
 # It checks that:
 #
 # - Compaction correctly rewrites pages in WT_REF_DELETED state but are still on disk.
+# - Compaction still recovers space when the end of the file is already free when it starts.
 class test_compact12(compact_util, test_cc_base):
     test_name = __qualname__
     create_params = 'key_format=i,value_format=S,allocation_size=4KB,leaf_page_max=32KB,leaf_value_max=16MB'
     conn_config = 'cache_size=100MB,statistics=(all),verbose=[compact:4]'
     uri_prefix = f'table:{test_name}'
 
-    table_numkv = 10 * 1000
+    # The key count drives the file layout; 12k keys leaves the end of the file free.
+    numkv = [
+        ('10k', dict(table_numkv=10 * 1000)),
+        ('12k', dict(table_numkv=12 * 1000)),
+    ]
+    scenarios = make_scenarios(numkv)
+
     value_size = kilobyte # The value should be small enough so that we don't create overflow pages.
 
     def get_fast_truncated_pages(self):
@@ -67,9 +75,6 @@ class test_compact12(compact_util, test_cc_base):
         c.close()
 
     def test_compact12_truncate(self):
-        # FIXME-SLS-1890
-        self.skipTest("This test is not robust to changes in eviction behavior")
-
         self.conn.set_timestamp(f'oldest_timestamp={self.timestamp_str(1)}')
 
         # Create and populate a table.
