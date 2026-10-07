@@ -341,7 +341,7 @@ __wt_compact(WT_SESSION_IMPL *session)
     WT_DECL_RET;
     WT_REF *ref;
     u_int i;
-    bool eviction_happened, first, skip;
+    bool can_truncate, eviction_happened, first, skip;
 
     uint64_t stats_pages_reviewed; /* Pages reviewed */
 
@@ -425,6 +425,25 @@ __wt_compact(WT_SESSION_IMPL *session)
         __wt_block_compact_get_progress_stats(session, bm, &stats_pages_reviewed);
 
         WT_ERR(ret);
+    }
+
+    /*
+     * Compact only rewrites pages in the last 10-20% of the file. If that tail is already free,
+     * nothing is rewritten and the worker would skip the follow-up checkpoints that truncate the
+     * file. Treat a free tail that can be truncated as progress so later passes can recover holes
+     * further in.
+     */
+    if (session->compact_state != WT_COMPACT_SUCCESS) {
+        __wt_spin_lock(session, &bm->block->live_lock);
+        can_truncate = bm->can_truncate(bm, session);
+        __wt_spin_unlock(session, &bm->block->live_lock);
+        if (can_truncate) {
+            __wt_verbose_debug1(session, WT_VERB_COMPACT,
+              "%s: no pages rewritten, the free end of the file will be truncated by compact's "
+              "next checkpoint",
+              bm->block->name);
+            session->compact_state = WT_COMPACT_SUCCESS;
+        }
     }
 
 err:
