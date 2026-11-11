@@ -19,6 +19,7 @@ else()
         misc_tests/test_disagg_block_header_version.cpp
         misc_tests/test_disagg_meta_config.cpp
         misc_tests/test_error.cpp
+        misc_tests/test_evict_clear_walks.cpp
         misc_tests/test_evict_walk_budget.cpp
         misc_tests/test_file_id.cpp
         misc_tests/test_futex.cpp
@@ -30,6 +31,7 @@ else()
         misc_tests/test_rec_upd_select.cpp
         misc_tests/test_reconciliation_tracking.cpp
         misc_tests/test_layered_incomplete_table.cpp
+        misc_tests/test_rwlock_writer_waiting.cpp
         misc_tests/test_layered_ingest_uri.cpp
         misc_tests/test_semaphore.cpp
         misc_tests/test_session_config.cpp

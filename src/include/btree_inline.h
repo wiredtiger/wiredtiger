@@ -9,6 +9,17 @@
 #pragma once
 
 /*
+ * __wt_btree_eviction_enabled --
+ *     Return true if page eviction is enabled for the given tree.
+ */
+static WT_INLINE bool
+__wt_btree_eviction_enabled(WT_BTREE *btree)
+{
+    return (!F_ISSET(btree, WT_BTREE_NO_EVICT) &&
+      __wt_atomic_load_int32_relaxed(&btree->evict_disabled) == 0);
+}
+
+/*
  * __wt_btree_disable_bulk --
  *     Disable bulk loads into a tree.
  */
