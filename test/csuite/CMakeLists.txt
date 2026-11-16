@@ -383,6 +383,14 @@ define_c_test(
 )
 
 define_c_test(
+    TARGET test_wt15907_conn_stat_race
+    SOURCES wt15907_conn_stat_race/main.c
+    DIR_NAME wt15907_conn_stat_race
+    ARGUMENTS
+    DEPENDS "WT_POSIX"
+)
+
+define_c_test(
     TARGET test_wt17597_backup_force_stop_race
     SOURCES wt17597_backup_force_stop_race/main.c
     DIR_NAME wt17597_backup_force_stop_race
