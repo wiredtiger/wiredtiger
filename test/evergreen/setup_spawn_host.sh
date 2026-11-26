@@ -45,14 +45,14 @@ EOF
 
 fi
 
-# Install CMake into the machine.
-. test/evergreen/find_cmake.sh
+./tools/bootstrap.py --recreate || exit 1
 
 cat >> ~/.profile << EOF
 # Prepend the toolchain to the PATH environment and export the TCMALLOC and WT library into the
 # library path.
 export PATH="${TOOLCHAIN_ROOT}/bin:\$PATH"
 export LD_LIBRARY_PATH="${HOME}/wiredtiger/cmake_build:${HOME}/wiredtiger/TCMALLOC_LIB/lib:\$LD_LIBRARY_PATH"
+source "${HOME}/wiredtiger/.venv/bin/activate"
 EOF
 
 echo 'if [ -f ~/.profile ]; then
