@@ -69,6 +69,7 @@ if (-not (Test-Path cmake_build)) {
     mkdir cmake_build
 }
 
+.\.venv\Scripts\Activate.ps1
 cd cmake_build
 
 # Configure build with CMake.
