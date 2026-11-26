@@ -149,7 +149,6 @@ build_branch()
     build_system=$(get_build_system $1)
     config=""
     if [ "$build_system" == "cmake" ]; then
-        . ./test/evergreen/find_cmake.sh
         config+="-DENABLE_SNAPPY=1 "
         # Need to disable configs since WT-9455 enabled additional items by default.
         # Old releases didn't have these enabled, need to make it consistent.
@@ -171,7 +170,7 @@ build_branch()
 
         (
             mkdir -p build && cd build &&
-                $CMAKE --preset "$cmake_preset" $config ../. && make -j $(grep -c ^processor /proc/cpuinfo)
+                cmake --preset "$cmake_preset" $config ../. && make -j $(grep -c ^processor /proc/cpuinfo)
         ) > /dev/null
     else
         config+="--enable-snappy "
