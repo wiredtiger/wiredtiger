@@ -14,8 +14,6 @@ num_jobs=$2
 base_branch=$3
 echo "is_patch = ${is_patch}, num_jobs = ${num_jobs}, base_branch = ${base_branch}"
 
-test/evergreen/find_cmake.sh
-
 echo "Disk usage and free space for the current drive (pre-test):"
 df -h .
 
