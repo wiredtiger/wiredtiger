@@ -114,6 +114,18 @@ functions:
 
             echo "Dump Environment"
             printenv | sort
+        - key: BOOTSTRAP_BUILD_TOOLS
+          value: |
+            "${python_binary|python3}" "${workdir}/wiredtiger/tools/bootstrap.py" --recreate
+        - key: PREPARE_BUILD_TOOLS_PATH
+          value: |
+            venv_dir="${workdir}/wiredtiger/.venv"
+            if [ "$OS" = "Windows_NT" ]; then
+              tools_bin="$(cygpath -u "$venv_dir/Scripts")"
+            else
+              tools_bin="$venv_dir/bin"
+            fi
+            export PATH="$tools_bin:$PATH"
 
   "pin mongo toolchain":
     - command: shell.exec
@@ -356,6 +368,7 @@ functions:
       script: |
         set -o errexit
         ${PREPARE_PATH}
+        ${BOOTSTRAP_BUILD_TOOLS}
         # Not setting verbose mode as we have sensitive keys that could be logged.
 
         # Define common config flags for the tasks to make it cleaner when configuring the tasks.
@@ -394,6 +407,7 @@ functions:
           source venv/bin/activate
           pip3 install find_libpython==0.4.0
           SYSPYLIB=`find_libpython`
+          deactivate
           SYSPYINCDEF=
 
           # We have the shared library to link to, it may be named simply 'Python3' or 'Python'.
@@ -418,6 +432,7 @@ functions:
           fi
         fi
 
+        ${PREPARE_BUILD_TOOLS_PATH}
         if [ "$OS" = "Windows_NT" ]; then
           # Use the Windows powershell script to configure the CMake build.
           # We execute it in a powershell environment as its easier to detect and source the Visual Studio
@@ -453,8 +468,7 @@ functions:
           fi
 
           # Compiling with CMake.
-          echo "Find CMake"
-          . test/evergreen/find_cmake.sh
+          cmake --version
           # If we've fetched the wiredtiger artifact from a previous compilation/build, it's best to remove
           # the previous build directory so we can create a fresh configuration. We can't use the previous
           # CMake Cache configuration as its likely it will have absolute paths related to the previous build machine.
@@ -465,8 +479,8 @@ functions:
           cd cmake_build
 
           echo "Calling CMake with command:"
-          echo $CMAKE $CMAKE_PRESET_FLAG $DEFINED_EVERGREEN_CONFIG_FLAGS ${posix_configure_flags|} -G "${cmake_generator|Ninja}" ./..
-          $CMAKE $CMAKE_PRESET_FLAG $DEFINED_EVERGREEN_CONFIG_FLAGS ${posix_configure_flags|} -G "${cmake_generator|Ninja}" ./..
+          echo cmake $CMAKE_PRESET_FLAG $DEFINED_EVERGREEN_CONFIG_FLAGS ${posix_configure_flags|} -G "${cmake_generator|Ninja}" ./..
+          cmake $CMAKE_PRESET_FLAG $DEFINED_EVERGREEN_CONFIG_FLAGS ${posix_configure_flags|} -G "${cmake_generator|Ninja}" ./..
           echo "Completed CMake"
         fi
   "python config check":
@@ -489,6 +503,7 @@ functions:
         set -o verbose
         echo "Starting 'make wiredtiger' step"
         ${PREPARE_PATH}
+        ${PREPARE_BUILD_TOOLS_PATH}
 
         if ! command -v swig >/dev/null 2>&1; then
             echo "SWIG is not installed. Skipping check ..."
@@ -620,6 +635,9 @@ functions:
           set -o errexit
           set -o verbose
 
+          ${BOOTSTRAP_BUILD_TOOLS}
+          ${PREPARE_BUILD_TOOLS_PATH}
+
           # Check if specific branches are provided to the function through the expansion variable
           # defined in the documentation-update build variant. If none are specified, use the
           # current branch.
@@ -636,12 +654,11 @@ functions:
             echo "Checking out branch $branch ..."
             git checkout $branch
 
-            . test/evergreen/find_cmake.sh
             if [ -d cmake_build ]; then rm -r cmake_build; fi
             mkdir -p cmake_build
             pushd cmake_build
             # Adding -DENABLE_PYTHON=1 -DENABLE_STRICT=1 as 6.0 does not default these like develop.
-            $CMAKE -DCMAKE_C_FLAGS="-DMIGHT_NOT_RUN -Wno-error" -DENABLE_PYTHON=1 -DENABLE_STRICT=1 ../.
+            cmake -DCMAKE_C_FLAGS="-DMIGHT_NOT_RUN -Wno-error" -DENABLE_PYTHON=1 -DENABLE_STRICT=1 ../.
             make -C lang/python -j ${num_jobs}
             # Pop to root project directory.
             popd
@@ -732,9 +749,9 @@ functions:
         set -o errexit
         set -o verbose
         ${PREPARE_TEST_ENV}
-        . test/evergreen/find_cmake.sh
+        ${PREPARE_BUILD_TOOLS_PATH}
         cd cmake_build/${directory}
-        $CTEST ${ctest_extra_args} --output-on-failure 2>&1
+        ctest ${ctest_extra_args} --output-on-failure 2>&1
 
   "make check all":
     command: shell.exec
@@ -745,10 +762,10 @@ functions:
         set -o errexit
         set -o verbose
         ${PREPARE_TEST_ENV}
-        . test/evergreen/find_cmake.sh
+        ${PREPARE_BUILD_TOOLS_PATH}
         cd cmake_build
         echo "Using number of parallel processes '-j ${num_jobs}' for 'make check all'"
-        $CTEST -L "^check$" -j ${num_jobs} --output-on-failure ${ctest_extra_args|} 2>&1
+        ctest -L "^check$" -j ${num_jobs} --output-on-failure ${ctest_extra_args|} 2>&1
 
   # The following cppsuite tasks define a greater overall task.
   "cppsuite test run": &cppsuite_test_run
@@ -1024,8 +1041,9 @@ functions:
       script: |
         set -o errexit
         set -o verbose
+        ${BOOTSTRAP_BUILD_TOOLS}
         ${PREPARE_TEST_ENV}
-        test/evergreen/find_cmake.sh
+        ${PREPARE_BUILD_TOOLS_PATH}
 
         # Record the start time, in seconds
         date +%s > time.txt
@@ -1418,6 +1436,8 @@ functions:
         script: |
           set -o errexit
           set -o verbose
+          ${BOOTSTRAP_BUILD_TOOLS}
+          ${PREPARE_BUILD_TOOLS_PATH}
           test/compatibility/compatibility_test_for_releases.sh ${compat_test_args}
 
   "run-perf-test":
@@ -4209,6 +4229,8 @@ tasks:
           script: |
             set -o errexit
             set -o verbose
+            ${BOOTSTRAP_BUILD_TOOLS}
+            ${PREPARE_BUILD_TOOLS_PATH}
             test/compatibility/compatibility_test_for_releases.sh -p
 
   - name: compatibility-test-suite-daily
@@ -4281,6 +4303,8 @@ tasks:
           script: |
             set -o errexit
             set -o verbose
+            ${BOOTSTRAP_BUILD_TOOLS}
+            ${PREPARE_BUILD_TOOLS_PATH}
             test/compatibility/compatibility_test_for_releases.sh -i
 
   - name: generate-datafile-little-endian
@@ -4402,6 +4426,8 @@ tasks:
             set -o errexit
             set -o verbose
             ${PREPARE_PATH}
+            ${BOOTSTRAP_BUILD_TOOLS}
+            ${PREPARE_BUILD_TOOLS_PATH}
             bash s_clang_scan 2>&1
 
   - name: configure-combinations
@@ -4417,10 +4443,11 @@ tasks:
             set -o errexit
             set -o verbose
             ${PREPARE_PATH}
-            . test/evergreen/find_cmake.sh
+            ${BOOTSTRAP_BUILD_TOOLS}
+            ${PREPARE_BUILD_TOOLS_PATH}
             cd test/evergreen
             source ensure_swig_version.sh
-            CMAKE_BIN=$CMAKE ./configure_combinations.sh -g="${cmake_generator|Ninja}" -j=$(grep -c ^processor /proc/cpuinfo) 2>&1
+            ./configure_combinations.sh -g="${cmake_generator|Ninja}" -j=$(grep -c ^processor /proc/cpuinfo) 2>&1
       # Handle special build combination for running all the diagnostic tests.
       - func: "configure wiredtiger"
       - func: "make wiredtiger"
@@ -4597,7 +4624,9 @@ tasks:
           script: |
             set -o errexit
             set -o verbose
+            ${BOOTSTRAP_BUILD_TOOLS}
             ${PREPARE_TEST_ENV}
+            ${PREPARE_BUILD_TOOLS_PATH}
 
             if [ ${is_patch|false} = true ]; then
               test/evergreen/code_coverage/coverage-report-per-test.sh true ${num_jobs|1} "${branch_name}"
