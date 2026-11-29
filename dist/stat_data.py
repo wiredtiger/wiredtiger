@@ -540,6 +540,7 @@ conn_stats = [
     CheckpointStat('checkpoint_handle_skipped', 'most recent handles skipped'),
     CheckpointStat('checkpoint_handle_walked', 'most recent handles walked'),
     CheckpointStat('checkpoint_hs_pages_reconciled', 'number of history store pages reconciled'),
+    CheckpointStat('checkpoint_hs_pages_skipped_new_dirty', 'number of history store pages skipped because they were first dirtied after the history store pass started'),
     CheckpointStat('checkpoint_pages_reconciled', 'number of pages reconciled'),
     CheckpointStat('checkpoint_pages_reconciled_bytes', 'number of bytes reconciled'),
     CheckpointStat('checkpoint_pages_reconciliation_skipped_evict_snapshot', 'number of pages whose reconciliation was skipped because eviction already reconciled them under the checkpoint snapshot'),
