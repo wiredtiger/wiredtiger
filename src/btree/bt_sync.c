@@ -204,7 +204,7 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * can only make it smaller and cause a write, never a wrong skip.
      */
     if (is_hs) {
-        if (__wt_tsan_suppress_load_uint64(&mod->first_dirty_txn) > hs_pass_start_id) {
+        if (__wt_atomic_load_uint64_relaxed(&mod->first_dirty_txn) > hs_pass_start_id) {
             WT_STAT_CONN_INCR(session, checkpoint_hs_pages_skipped_new_dirty);
             return (true);
         }
@@ -316,7 +316,7 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
     WT_REF *prev, *walk;
     WT_TXN *txn;
     uint64_t hs_pass_start_id, reconcile_time_pct, reconcile_time, reconcile_start;
-    uint64_t internal_bytes, internal_pages, leaf_bytes, leaf_pages, oldest_id;
+    uint64_t internal_bytes, internal_pages, last_running, leaf_bytes, leaf_pages, oldest_id;
     uint64_t saved_pinned_id, t, time_start, time_stop;
     uint64_t walk_start, walk_time, wait_start, wait_time;
     uint32_t flags, rec_flags;
@@ -462,9 +462,18 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
          * history store is deliberately left out: the safety of skipping its pages has not been
          * established for disaggregated storage, so do not extend this condition to it without that
          * analysis.
+         *
+         * A page's first dirty ID is an oldest running ID, so the start ID must not be below any
+         * oldest running ID read by a thread that inserted content this checkpoint needs. The
+         * oldest running ID only grows and those threads finished before this point, so reading it
+         * here gives that bound without relying on the ordering between two variables. The current
+         * ID is normally the larger of the two and is what makes the skip effective.
          */
-        if (is_hs && !WT_IS_SHARED_HS(btree))
+        if (is_hs && !WT_IS_SHARED_HS(btree)) {
             hs_pass_start_id = __wt_atomic_load_uint64_v_relaxed(&conn->txn_global.current);
+            last_running = __wt_atomic_load_uint64_v_relaxed(&conn->txn_global.last_running);
+            hs_pass_start_id = WT_MAX(hs_pass_start_id, last_running);
+        }
 
         /* Add in history store reconciliation for standard files. */
         rec_flags = WT_REC_CHECKPOINT;
