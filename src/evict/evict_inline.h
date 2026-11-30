@@ -20,13 +20,13 @@
  *     sizes are sampled separately.
  */
 static WT_INLINE uint64_t
-__evict_min_walk_pages(uint32_t target_pages, bool clean, bool clean_only, bool enabled,
-  uint64_t tree_inuse, uint64_t cache_inuse)
+__evict_min_walk_pages(uint32_t target_pages, bool clean, bool clean_only,
+  bool cache_share_walk_budget, uint64_t tree_inuse, uint64_t cache_inuse)
 {
     uint64_t min_pages;
 
     min_pages = (clean_only ? 10 : 100) * (uint64_t)target_pages;
-    if (clean && enabled && cache_inuse != 0)
+    if (clean && cache_share_walk_budget && cache_inuse != 0)
         min_pages = WT_MAX(min_pages,
           100 + (uint64_t)(900.0 * WT_MIN((double)tree_inuse / (double)cache_inuse, 1.0)));
     return (min_pages);
