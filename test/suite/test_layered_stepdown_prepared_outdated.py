@@ -26,7 +26,7 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-import errno, time, wiredtiger, wttest
+import time, wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
@@ -93,13 +93,12 @@ class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.Wired
             'outdated tree discarded while a prepared transaction holds it')
         self.conn.reconfigure(self.eviction_relaxed)
 
-        # The debug bypass can leave a live stable tree that a follower cannot open for rollback.
-        try:
-            prepare_session.rollback_transaction('rollback_timestamp=' + self.timestamp_str(30))
-        except wiredtiger.WiredTigerError:
-            err, sub_err, _ = prepare_session.get_last_error()
-            self.assertEqual(err, errno.EBUSY)
-            self.assertEqual(sub_err, wiredtiger.WT_CONFLICT_DISAGG)
+        rolled_back = self.get_stat(wiredtiger.stat.conn.txn_prepared_updates_rolledback)
+        self.assertEqual(prepare_session.rollback_transaction(
+            'rollback_timestamp=' + self.timestamp_str(30)), 0)
+        self.assertGreaterEqual(
+            self.get_stat(wiredtiger.stat.conn.txn_prepared_updates_rolledback),
+            rolled_back + self.nitems)
         prepare_session.begin_transaction()
         prepare_session.rollback_transaction()
         prepare_session.close()

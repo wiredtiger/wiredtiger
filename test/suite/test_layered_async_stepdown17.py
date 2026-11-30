@@ -26,7 +26,7 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-import errno, wiredtiger, wttest
+import wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
@@ -66,14 +66,8 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
     uri = f'layered:{test_name}'
 
     def check_prepared_cleanup(self, session):
-        # The debug bypass can leave a live stable tree that a follower cannot open for rollback.
         if not self.resolve_before_demotion:
-            try:
-                session.rollback_transaction()
-            except wiredtiger.WiredTigerError:
-                err, sub_err, _ = session.get_last_error()
-                self.assertEqual(err, errno.EBUSY)
-                self.assertEqual(sub_err, wiredtiger.WT_CONFLICT_DISAGG)
+            self.assertEqual(session.rollback_transaction(), 0)
         session.begin_transaction()
         session.rollback_transaction()
 

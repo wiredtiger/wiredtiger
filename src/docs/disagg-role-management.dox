@@ -233,10 +233,10 @@ Leaving a prepared write transaction unresolved through demotion violates the ap
 contract. Diagnostic builds check for active write transactions at demotion using their
 outstanding operations; preparing a transaction does not release those operations. The
 <code>debug_mode=(disagg_stepdown_prepare=true)</code> test bypass disables that check, not the
-requirement. A follower cannot open the old live stable table to resolve such a transaction,
-so test cleanup may return EBUSY with WT_CONFLICT_DISAGG. Rollback still releases the
-transaction's operations and ends the transaction; this is not supported post-demotion
-prepared resolution.
+requirement. Rollback in these tests uses the old tree held by the prepared transaction rather
+than opening a live stable table by name on the follower. It must resolve the prepared updates
+successfully before releasing the transaction's operations. This cleanup does not make leaving
+prepared write transactions open through demotion a supported step-down sequence.
 
 @subsection disagg_role_management_schema Schema operations during step-down
 
