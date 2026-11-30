@@ -14,9 +14,9 @@
 
 /*
  * [test_session_prefetch_check]: session_prefetch.c
- * Test the parts of the cursor's pre-fetch setting the Python suite cannot reach: forcing the
- * session's sequential-read counter and declaring a scan, to pin which checks the cursor setting
- * does and does not bypass.
+ * Test the parts of the pre-fetch precedence the Python suite cannot reach: forcing the session's
+ * sequential-read counter, declaring a scan, and holding both session pre-fetch flags at once, to
+ * pin which checks the cursor setting does and does not bypass.
  */
 
 TEST_CASE("Session check: __wt_session_prefetch_check", "[prefetch]")
@@ -62,6 +62,12 @@ TEST_CASE("Session check: __wt_session_prefetch_check", "[prefetch]")
     REQUIRE(__wt_session_prefetch_check(session, ref, 0) == true);
     REQUIRE(__wt_session_prefetch_check(session, ref, WT_READ_PREFETCH_DISABLED) == false);
     session->pf.scan_hint = false;
+
+    /* An explicitly disabled session wins over the cursor, even with the enabled flag also set. */
+    F_SET(session, WT_SESSION_PREFETCH_DISABLED);
+    REQUIRE(__wt_session_prefetch_check(session, ref, WT_READ_PREFETCH_ENABLED) == false);
+    REQUIRE(__wt_session_prefetch_check(session, ref, 0) == false);
+    F_CLR(session, WT_SESSION_PREFETCH_DISABLED);
 
     session->dhandle = saved_dhandle;
 
