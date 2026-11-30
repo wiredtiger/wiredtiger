@@ -145,6 +145,7 @@ typedef enum __wt_dhandle_close_action {
  *	A handle for a generic named data source.
  */
 struct __wt_data_handle {
+    WT_CONDVAR *test_cond; /* Waiters for the dhandle lock */
     WT_RWLOCK rwlock; /* Lock for shared/exclusive ops */
     TAILQ_ENTRY(__wt_data_handle) q;
     TAILQ_ENTRY(__wt_data_handle) hashq;

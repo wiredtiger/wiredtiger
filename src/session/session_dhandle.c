@@ -72,6 +72,7 @@ __wt_session_dhandle_writeunlock(WT_SESSION_IMPL *session)
     WT_ASSERT(session, FLD_ISSET(session->dhandle->lock_flags, WT_DHANDLE_LOCK_WRITE));
     FLD_CLR(session->dhandle->lock_flags, WT_DHANDLE_LOCK_WRITE);
     __wt_writeunlock(session, &session->dhandle->rwlock);
+    __wt_cond_signal(session, session->dhandle->test_cond);
 }
 
 /*
@@ -202,10 +203,12 @@ __wt_session_lock_dhandle(WT_SESSION_IMPL *session, uint32_t flags, bool *is_dea
     WT_BTREE *btree;
     WT_DATA_HANDLE *dhandle;
     WT_DECL_RET;
+    int yield_count;
     bool is_open, lock_busy, no_wait, want_exclusive;
 
     *is_deadp = false;
 
+    yield_count = 0;
     dhandle = session->dhandle;
     btree = dhandle->handle;
     lock_busy = false;
@@ -329,13 +332,10 @@ __wt_session_lock_dhandle(WT_SESSION_IMPL *session, uint32_t flags, bool *is_dea
 
         /* Give other threads a chance to make progress. */
         WT_STAT_CONN_INCR(session, dhandle_lock_blocked);
-
-#ifdef _WIN32
-        /* FIXME-WT-12037 Use a sleep to work around a Windows-specific scheduling issue. */
-        __wt_sleep(0, 1);
-#else
-        __wt_yield();
-#endif
+        if (++yield_count < WT_THOUSAND)
+            __wt_yield();
+        else
+            __wt_cond_wait(session, dhandle->test_cond, WT_THOUSAND, NULL);
     }
 }
 
