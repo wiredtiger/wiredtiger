@@ -1247,7 +1247,8 @@ err:
 
 /*
  * __wt_curfile_open_from_handle --
- *     Open a non-cacheable cursor on an open data handle held by the caller.
+ *     Open a non-cacheable cursor on a pinned data handle, keeping its read lock until cursor
+ *     close.
  */
 int
 __wt_curfile_open_from_handle(WT_SESSION_IMPL *session, const char *cfg[], WT_CURSOR **cursorp)
@@ -1261,6 +1262,7 @@ __wt_curfile_open_from_handle(WT_SESSION_IMPL *session, const char *cfg[], WT_CU
     __wt_readlock(session, &session->dhandle->rwlock);
     WT_ASSERT(session, F_ISSET(session->dhandle, WT_DHANDLE_OPEN));
     WT_ASSERT(session, session->dhandle->checkpoint == NULL);
+    /* Cursor creation expects an empty snapshot even when not opening a checkpoint. */
     __wt_checkpoint_snapshot_clear(&ckpt_snapshot);
     if ((ret = __curfile_create(session, NULL, cfg, false, NULL, &ckpt_snapshot, cursorp)) != 0) {
         WT_TRET(__wt_session_release_dhandle(session));

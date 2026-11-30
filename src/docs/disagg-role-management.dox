@@ -171,9 +171,8 @@ in WT_CONNECTION::set_timestamp:
 - Operations on layered tables must use explicit snapshot-isolation transactions. Auto-commit,
   read-committed, and read-uncommitted operations must not occur while N is set.
 - WT_SESSION::reset_snapshot must not be called while N is set.
-- Truncate operations must finish before N is set and must not occur while it is set.
-- Prepared transactions must follow @ref disagg_role_management_prepared and finish before
-  the step-down reconfiguration.
+- Prepared transactions and truncate operations must finish before N is set and must not occur
+  while it is set.
 - The stable timestamp must not advance above N. Both the stable timestamp and the timestamp of
   the last completed shared checkpoint must equal N at the step-down reconfiguration.
 - All write transactions must finish, and cursors used for writes must be reset or closed,
@@ -192,8 +191,8 @@ The usual flow of asynchronous step-down is:
    call WT_CONNECTION::set_timestamp.
 2. <b>Create the concluding checkpoint:</b> advance <code>stable_timestamp</code> to N once every
    commit at or below N has completed, and call WT_SESSION::checkpoint. WiredTiger rolls back
-   non-prepared write transactions that began before N was set, so the only such commits are
-   those already in progress when N was set and prepared commits as described below.
+   write transactions that began before N was set, so the only such commits are those already
+   in progress when N was set.
 3. <b>Hand off the concluding checkpoint:</b> writes can continue while the next leader adopts
    it.
 4. <b>Stop serving write operations:</b> stop new writes, wait for all ongoing write transactions
@@ -207,36 +206,13 @@ The usual flow of asynchronous step-down is:
 
 Some transactions that overlap an asynchronous step-down receive WT_ROLLBACK:
 
-- A non-prepared write transaction that began before N was set receives WT_ROLLBACK if it
-  straddles setting the step-down timestamp.
+- A write transaction that began before N was set receives WT_ROLLBACK if it straddles setting the
+step-down timestamp.
 - A transaction without a read timestamp whose snapshot spans the step-down reconfiguration
   receives WT_ROLLBACK. Transactions with a read timestamp continue across the reconfiguration,
   and positioned read cursors remain usable.
 
 See @ref error_handling for rollback handling.
-
-@subsubsection disagg_role_management_prepared Prepared transactions during step-down
-
-A prepared transaction may resolve while N is set, including after the concluding checkpoint,
-but must finish before WT_CONNECTION::reconfigure changes the role to follower. Stopping new
-writes is not sufficient: the application must also commit or roll back every outstanding
-prepared write transaction before demotion. This requirement applies to blocking step-down too.
-
-For row-store layered tables, a transaction that prepared before N was set and commits with a
-durable timestamp above N has its prepared updates copied from stable to ingest before both
-copies are resolved. With <code>preserve_prepared=true</code>, a rollback above N similarly
-records the resolution in ingest when a <code>rollback_timestamp</code> above N is supplied,
-so step-up does not rediscover the preserved prepare. Prepared straddlers on column-store
-layered tables do not have this relocation support.
-
-Leaving a prepared write transaction unresolved through demotion violates the application
-contract. Diagnostic builds check for active write transactions at demotion using their
-outstanding operations; preparing a transaction does not release those operations. The
-<code>debug_mode=(disagg_stepdown_prepare=true)</code> test bypass disables that check, not the
-requirement. Rollback in these tests uses the old tree held by the prepared transaction rather
-than opening a live stable table by name on the follower. It must resolve the prepared updates
-successfully before releasing the transaction's operations. This cleanup does not make leaving
-prepared write transactions open through demotion a supported step-down sequence.
 
 @subsection disagg_role_management_schema Schema operations during step-down
 

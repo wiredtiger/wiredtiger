@@ -68,8 +68,6 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
     def check_prepared_cleanup(self, session):
         if not self.resolve_before_demotion:
             self.assertEqual(session.rollback_transaction(), 0)
-        session.begin_transaction()
-        session.rollback_transaction()
 
     def test_walk_blocked_across_step_down(self):
         self.set_global_ts(1, 1)

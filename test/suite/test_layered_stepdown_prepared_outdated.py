@@ -37,7 +37,11 @@ from wtscenario import make_scenarios
 @disagg_test_class
 class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     disagg_storages = gen_disagg_storages(disagg_only=True)
-    scenarios = make_scenarios(disagg_storages)
+    resolutions = [
+        ('commit', dict(commit=True)),
+        ('rollback', dict(commit=False)),
+    ]
+    scenarios = make_scenarios(disagg_storages, resolutions)
 
     uri = 'layered:test_layered_stepdown_prepared_outdated'
     nitems = 5000
@@ -93,14 +97,17 @@ class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.Wired
             'outdated tree discarded while a prepared transaction holds it')
         self.conn.reconfigure(self.eviction_relaxed)
 
-        rolled_back = self.get_stat(wiredtiger.stat.conn.txn_prepared_updates_rolledback)
-        self.assertEqual(prepare_session.rollback_transaction(
-            'rollback_timestamp=' + self.timestamp_str(30)), 0)
-        self.assertGreaterEqual(
-            self.get_stat(wiredtiger.stat.conn.txn_prepared_updates_rolledback),
-            rolled_back + self.nitems)
-        prepare_session.begin_transaction()
-        prepare_session.rollback_transaction()
+        resolved_stat = wiredtiger.stat.conn.txn_prepared_updates_committed if self.commit else \
+            wiredtiger.stat.conn.txn_prepared_updates_rolledback
+        resolved_before = self.get_stat(resolved_stat)
+        if self.commit:
+            self.assertEqual(prepare_session.commit_transaction(
+                'commit_timestamp=' + self.timestamp_str(30) +
+                ',durable_timestamp=' + self.timestamp_str(30)), 0)
+        else:
+            self.assertEqual(prepare_session.rollback_transaction(
+                'rollback_timestamp=' + self.timestamp_str(30)), 0)
+        self.assertGreaterEqual(self.get_stat(resolved_stat), resolved_before + self.nitems)
         prepare_session.close()
 
         # With the transaction gone, sweep closes the outdated tree and discards its pages.
