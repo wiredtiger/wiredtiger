@@ -197,15 +197,25 @@ table_verify_mirror(
     u_int failures, i, last_failures;
     int base_ret, pinned_ret, table_ret;
     uint64_t range_begin, range_end;
-    char buf[256], tagbuf[128];
+    char buf[256], session_cfg[128], tagbuf[128];
+    const char *prefetch_cfg;
 
     base_id = base_keyno = table_id = table_keyno = 0; /* -Wconditional-uninitialized */
     base_ret = table_ret = 0;
     last_match = 0;
     failures = 0;
 
+    /*
+     * Verification only reads. It doesn't create cache pressure, and it must not be pulled into
+     * application eviction: it has no transaction to roll back, so it could wait there forever
+     * while it holds back the timestamps the cache needs to advance to make progress.
+     */
+    prefetch_cfg = session_prefetch_cfg();
+    testutil_snprintf(session_cfg, sizeof(session_cfg), "%s%signore_cache_size=true",
+      prefetch_cfg == NULL ? "" : prefetch_cfg, prefetch_cfg == NULL ? "" : ",");
+
     memset(&sap, 0, sizeof(sap));
-    wt_wrap_open_session(conn, &sap, NULL, session_prefetch_cfg(), &session);
+    wt_wrap_open_session(conn, &sap, NULL, session_cfg, &session);
 
     /* Optionally open a checkpoint to verify. */
     if (checkpoint != NULL)
