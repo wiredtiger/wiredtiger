@@ -846,7 +846,11 @@ __clayered_open_stable_int(WTI_CURSOR_LAYERED *clayered, const char *stable_uri)
     if (F_ISSET(clayered, WTI_CLAYERED_SIZE_STAT))
         cfg[cfg_cnt++] = "debug=(size_stats=true)";
 
-    /* Forward the pre-fetch setting to the stable cursor, which is the one that reads from disk. */
+    /*
+     * Forward the pre-fetch setting to the stable cursor, which is the one that reads from disk. An
+     * unset cursor forwards nothing, so the stable cursor inherits the session's setting rather
+     * than being disabled.
+     */
     if (F_ISSET(clayered, WTI_CLAYERED_PREFETCH_ENABLED))
         cfg[cfg_cnt++] = "prefetch=(enabled=true)";
     else if (F_ISSET(clayered, WTI_CLAYERED_PREFETCH_DISABLED))
