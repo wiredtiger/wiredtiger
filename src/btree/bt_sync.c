@@ -131,7 +131,8 @@ __sync_page_rec_flags(
 /*
  * __sync_checkpoint_can_skip --
  *     There are limited conditions under which we can skip writing a dirty page during checkpoint.
- *     The history store pass start ID is WT_TXN_NONE unless this is the local history store.
+ *     For a history store tree, a start ID of WT_TXN_NONE disables skipping pages first dirtied
+ *     during the history store pass; a real start ID is never WT_TXN_NONE.
  */
 static WT_INLINE bool
 __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pass_start_id)
@@ -157,8 +158,9 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * This is the history store btree. As part of the checkpointing the data store, we will move
      * the older values into the history store without using any transactions, we shouldn't ignore
      * them for consistency, unless the page was first dirtied after the history store pass started
-     * (see below). The shared history store is never skipped. Same goes for disaggregated storage
-     * metadata.
+     * (see below). The caller only enables that for the local history store; the start ID stays
+     * WT_TXN_NONE for the shared history store, which is never skipped. Same goes for disaggregated
+     * storage metadata.
      */
     if (is_hs && hs_pass_start_id == WT_TXN_NONE)
         return (false);
@@ -455,7 +457,11 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
 
         /*
          * Record where the history store pass starts, so history store pages first dirtied after
-         * this point can be left for the next checkpoint. The shared history store is excluded.
+         * this point can be left for the next checkpoint. Transaction IDs start at WT_TXN_FIRST, so
+         * a recorded start ID is never WT_TXN_NONE, which is what disables the skip. The shared
+         * history store is deliberately left out: the safety of skipping its pages has not been
+         * established for disaggregated storage, so do not extend this condition to it without that
+         * analysis.
          */
         if (is_hs && !WT_IS_SHARED_HS(btree))
             hs_pass_start_id = __wt_atomic_load_uint64_v_relaxed(&conn->txn_global.current);
