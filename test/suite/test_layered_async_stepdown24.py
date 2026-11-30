@@ -38,7 +38,6 @@ from wtscenario import make_scenarios
 class BlockedWalkMixin(LayeredStepdownMixin):
     write_mirroring = False
     conn_config = 'statistics=(all),precise_checkpoint=true,' \
-        'debug_mode=(disagg_stepdown_prepare=true),' \
         'disaggregated=(role="leader",stepdown_write_mirroring=false)'
 
     directions = [

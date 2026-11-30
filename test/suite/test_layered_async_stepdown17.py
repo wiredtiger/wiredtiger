@@ -38,7 +38,6 @@ from wtscenario import make_scenarios
 class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     def conn_config(self):
         return 'statistics=(all),precise_checkpoint=true,' \
-            'debug_mode=(disagg_stepdown_prepare=true),' \
             'disaggregated=(role="leader",stepdown_write_mirroring=' + \
             str(self.write_mirroring).lower() + ')'
 
