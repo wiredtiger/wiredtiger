@@ -10,13 +10,13 @@
 # binary, for any purpose, commercial or non-commercial, and by any
 # means.
 #
-# In jurisdictions that recognize copyright laws, the author or authors of
-# this software dedicate any and all copyright interest in the software
-# to the public domain. We make this dedication for the benefit of the
-# public at large and to the detriment of our heirs and successors. We
-# intend this dedication to be an overt act of relinquishment in
-# perpetuity, subject to all future rights that could be granted to
-# copyright law.
+# In jurisdictions that recognize copyright laws, the author or authors
+# of this software dedicate any and all copyright interest in the
+# software to the public domain. We make this dedication for the benefit
+# of the public at large and to the detriment of our heirs and
+# successors. We intend this dedication to be an overt act of
+# relinquishment in perpetuity of all present and future rights to this
+# software under copyright law.
 #
 # THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
 # EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
@@ -35,10 +35,9 @@ from helper import WiredTigerCursor, statistic_uri
 # Keep the connection default off: with default=true, internal sessions also pre-fetch and bump
 # the connection-wide counters, breaking the == 0 checks.
 
-ENABLED, DISABLED = 'prefetch=(enabled=true)', 'prefetch=(enabled=false)'
-
 class test_prefetch04(wttest.WiredTigerTestCase):
     conn_config = 'statistics=(all),cache_size=2GB,prefetch=(available=true,default=false)'
+    ENABLED, DISABLED = 'prefetch=(enabled=true)', 'prefetch=(enabled=false)'
 
     def stat(self, key):
         with WiredTigerCursor(self.session, statistic_uri()) as c:
@@ -81,14 +80,14 @@ class test_prefetch04(wttest.WiredTigerTestCase):
         self.populate(uri)
         # Every combination of session setting, cursor setting and scan direction.
         for session_on, cursor_cfg, backward in product(
-                (False, True), (None, ENABLED, DISABLED), (False, True)):
+                (False, True), (None, self.ENABLED, self.DISABLED), (False, True)):
             # Reopen for a cold cache, so the scan reads from disk and can queue pages.
             self.reopen_conn('.', self.conn_config)
-            session = self.conn.open_session(ENABLED if session_on else None)
+            session = self.conn.open_session(self.ENABLED if session_on else None)
             attempts, queued = self.scan(session, uri, cursor_cfg, backward)
             session.close()
 
-            expect = session_on if cursor_cfg is None else cursor_cfg == ENABLED
+            expect = session_on if cursor_cfg is None else cursor_cfg == self.ENABLED
             msg = f'session_on={session_on}, cursor={cursor_cfg}, backward={backward}'
             if expect:
                 self.assertGreater(queued, 0, msg)
@@ -100,8 +99,8 @@ class test_prefetch04(wttest.WiredTigerTestCase):
     # leaked disabled setting fails step 4.
     def test_reuse(self):
         # (session on, cursor config, expect pre-fetch)
-        steps = [(False, ENABLED, True), (False, None, False),
-                 (True, DISABLED, False), (True, None, True)]
+        steps = [(False, self.ENABLED, True), (False, None, False),
+                 (True, self.DISABLED, False), (True, None, True)]
         tables = [
             ('file:reuse', False),
             ('table:reuse', False),
@@ -110,7 +109,7 @@ class test_prefetch04(wttest.WiredTigerTestCase):
         for uri, colgroups in tables:
             self.populate(uri, colgroups)
             for session_on, cursor_cfg, expect in steps:
-                self.session.reconfigure(ENABLED if session_on else DISABLED)
+                self.session.reconfigure(self.ENABLED if session_on else self.DISABLED)
                 reopens = self.stat(wiredtiger.stat.conn.cursor_reopen)
                 attempts, _ = self.scan(self.session, uri, cursor_cfg)
 
@@ -135,13 +134,14 @@ class test_prefetch04(wttest.WiredTigerTestCase):
         for conn_cfg in ('prefetch=(available=false,default=false)',
                          'in_memory=true,prefetch=(available=true,default=true)'):
             self.reopen_conn('.', conn_cfg)
-            self.assert_einval(lambda: self.conn.open_session(ENABLED), 'session')
+            self.assert_einval(lambda: self.conn.open_session(self.ENABLED), 'session')
             self.session.create(uri, 'key_format=i')
 
-            self.assert_einval(lambda: self.session.open_cursor(uri, None, ENABLED), 'cursor')  # Fresh open.
-            self.session.open_cursor(uri, None, DISABLED).close()   # Always allowed.
+            self.assert_einval(lambda: self.session.open_cursor(uri, None, self.ENABLED), 'cursor')  # Fresh open.
+            self.session.open_cursor(uri, None, self.DISABLED).close()   # Always allowed.
+            self.session.open_cursor(uri, None, 'prefetch=(enabled=0)').close()   # Boolean form.
             self.session.open_cursor(uri).close()                   # Caches the cursor.
-            self.assert_einval(lambda: self.session.open_cursor(uri, None, ENABLED), 'cursor')  # Cache reuse.
+            self.assert_einval(lambda: self.session.open_cursor(uri, None, self.ENABLED), 'cursor')  # Cache reuse.
 
             # The cached cursor must still be usable, not leaked or half-initialised.
             c = self.session.open_cursor(uri)
