@@ -1081,8 +1081,8 @@ struct __wt_session {
      * cursor., a set of related configuration options defined as follows.}
      * @config{&nbsp;&nbsp;&nbsp;&nbsp;enabled, whether pre-fetch is enabled for this cursor.  If
      * not set\, the cursor uses the session's \c prefetch setting.  Pre-fetching cannot be enabled
-     * if it is configured as unavailable at the connection level., a string\, chosen from the
-     * following options: \c "false"\, \c "true"; default empty.}
+     * on the session or a cursor if it is configured as unavailable on the connection., a boolean
+     * flag; default empty.}
      * @config{ ),,}
      * @config{raw, ignore the encodings for the key and value\, manage data as if the formats were
      * \c "u". See @ref cursor_raw for details., a boolean flag; default \c false.}

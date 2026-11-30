@@ -1073,7 +1073,7 @@ __wti_cursor_config_prefetch(
         return (0);
 
     *setp = true;
-    *enabledp = WT_CONFIG_LIT_MATCH("true", cval);
+    *enabledp = cval.val != 0;
     if (*enabledp && !S2C(session)->prefetch.available)
         WT_RET_MSG(session, EINVAL,
           "pre-fetching cannot be enabled for the cursor if pre-fetching is configured as "

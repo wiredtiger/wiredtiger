@@ -1680,12 +1680,9 @@ static const uint8_t
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 1, 1, 2, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7};
 
-static const char *confchk_enabled_choices[] = {
-  __WT_CONFIG_CHOICE_false, __WT_CONFIG_CHOICE_true, NULL};
-
 static const WT_CONFIG_CHECK confchk_WT_SESSION_open_cursor_prefetch_subconfigs[] = {
-  {"enabled", "string", NULL, "choices=[\"false\",\"true\"]", NULL, 0, NULL,
-    WT_CONFIG_COMPILED_TYPE_STRING, 42, INT64_MIN, INT64_MAX, confchk_enabled_choices},
+  {"enabled", "boolean", NULL, NULL, NULL, 0, NULL, WT_CONFIG_COMPILED_TYPE_BOOLEAN, 42, INT64_MIN,
+    INT64_MAX, NULL},
   {NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL}};
 
 static const uint8_t
