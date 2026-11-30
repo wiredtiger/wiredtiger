@@ -49,7 +49,7 @@
  * dirty thresholds entirely and let the cache fill. This is the absolute ceiling; the discount is
  * additionally tapered as the cache fills, see __wti_evict_ckpt_dirty_discount.
  */
-#define WT_EVICT_CKPT_DIRTY_DISCOUNT_MAX_PCT 15
+#define WT_EVICT_CKPT_DIRTY_DISCOUNT_MAX_PCT 5
 
 /* DO NOT EDIT: automatically built by prototypes.py: BEGIN */
 
