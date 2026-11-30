@@ -1248,11 +1248,11 @@ __btree_page_sizes(WT_SESSION_IMPL *session)
 
     /* A disaggregated page must fit in a single page log message. */
     if (F_ISSET(btree, WT_BTREE_DISAGGREGATED) &&
-      (btree->maxintlpage > WT_BLOCK_DISAGG_MAX_PAGE_SIZE ||
-        btree->maxleafpage > WT_BLOCK_DISAGG_MAX_PAGE_SIZE))
+      (btree->maxintlpage > WT_BLOCK_DISAGG_MAX_WRITE_SIZE ||
+        btree->maxleafpage > WT_BLOCK_DISAGG_MAX_WRITE_SIZE))
         WT_RET_MSG(session, EINVAL,
           "page sizes for disaggregated tables must not exceed %" PRIu32 "B",
-          (uint32_t)WT_BLOCK_DISAGG_MAX_PAGE_SIZE);
+          (uint32_t)WT_BLOCK_DISAGG_MAX_WRITE_SIZE);
 
     /*
      * Default in-memory page image size for compression is 4x the maximum internal or leaf page

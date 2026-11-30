@@ -42,8 +42,7 @@ class test_disagg_internal_page_size01(wttest.WiredTigerTestCase):
     # With 8MB keys, forty children would form a single internal page of well over 32MB.
     nkeys = 40
     key_size = 8 * 1024 * 1024
-    max_page_size = 32 * 1024 * 1024
-    max_write_size = max_page_size + 64 * 1024
+    max_write_size = 32 * 1024 * 1024 + 64 * 1024
 
     def make_key(self, i):
         # The keys differ only in their tail, so the key promoted to the parent is nearly as large
@@ -91,7 +90,7 @@ class test_disagg_internal_page_size01(wttest.WiredTigerTestCase):
     def test_page_max_at_limit(self):
         self.session.create('table:at_limit',
             'key_format=S,value_format=S,block_manager=disagg,type=file,' +
-            'internal_page_max=32MB,leaf_page_max=32MB')
+            'internal_page_max=%d,leaf_page_max=%d' % (self.max_write_size, self.max_write_size))
         with wttest.open_cursor(self.session, 'table:at_limit') as cursor:
             with self.transaction(commit_timestamp=1):
                 cursor['key'] = 'value'
