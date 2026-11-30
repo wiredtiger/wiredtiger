@@ -200,8 +200,10 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * which finishes before the history store pass starts. A history store page first dirtied after
      * the pass started holds no such content, so leave it for the next checkpoint. Writing it would
      * let the pass chase concurrent history store inserts, keeping the tree pinned in cache. The
-     * first dirty ID comes from the oldest running ID read before the page was dirtied, so a race
-     * can only make it smaller and cause a write, never a wrong skip.
+     * first dirty ID is an oldest running ID read by a thread before it dirtied the page. A race
+     * can leave a value from an earlier time the page was dirtied, but every such value was read
+     * before the pass started, so it is not above the start ID: the page is written, never wrongly
+     * skipped.
      */
     if (is_hs) {
         if (__wt_atomic_load_uint64_relaxed(&mod->first_dirty_txn) > hs_pass_start_id) {
