@@ -463,11 +463,15 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
          * established for disaggregated storage, so do not extend this condition to it without that
          * analysis.
          *
-         * A page's first dirty ID is an oldest running ID, so the start ID must not be below any
-         * oldest running ID read by a thread that inserted content this checkpoint needs. The
-         * oldest running ID only grows and those threads finished before this point, so reading it
-         * here gives that bound without relying on the ordering between two variables. The current
-         * ID is normally the larger of the two and is what makes the skip effective.
+         * The start ID is compared with a page's first dirty ID, which is a copy of the oldest
+         * running ID, not of the current ID. The current ID is never below the oldest running ID,
+         * so taking the larger of the two looks redundant, and on most hardware it changes nothing.
+         * It is there because both are read without synchronization: where a write can become
+         * visible to different threads at different times, the read of the current ID here could
+         * return a value older than the one some oldest running ID was computed from. Reading the
+         * oldest running ID as well compares like with like: it only grows, so this read is not
+         * below the value read earlier by any thread that dirtied a page before this point. The
+         * current ID is what makes the skip effective.
          */
         if (is_hs && !WT_IS_SHARED_HS(btree)) {
             hs_pass_start_id = __wt_atomic_load_uint64_v_relaxed(&conn->txn_global.current);
