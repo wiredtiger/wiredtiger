@@ -1173,7 +1173,7 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
              */
             if (WT_BTREE_PREFIX(cursor->internal_uri)) {
                 cbt = (WT_CURSOR_BTREE *)cursor;
-                F_CLR(cbt, WT_CBT_PREFETCH_DISABLED | WT_CBT_PREFETCH_ENABLED | WT_CBT_READ_ONCE);
+                F_CLR(cbt, WT_CBT_CONFIG_FLAGS);
             } else {
                 cbt = NULL;
             }

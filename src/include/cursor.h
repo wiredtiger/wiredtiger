@@ -296,6 +296,12 @@ struct __wt_cursor_btree {
       WT_CBT_ITERATE_RETRY_NEXT | WT_CBT_ITERATE_RETRY_PREV | WT_CBT_SEARCH_SMALLEST | \
       WT_CBT_VAR_ONPAGE_MATCH)
 
+/*
+ * Flags set from a cursor's configuration, cleared and re-parsed whenever the cursor is reused from
+ * the cache.
+ */
+#define WT_CBT_CONFIG_FLAGS (WT_CBT_PREFETCH_DISABLED | WT_CBT_PREFETCH_ENABLED | WT_CBT_READ_ONCE)
+
     uint32_t flags;
 };
 
