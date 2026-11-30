@@ -2392,10 +2392,8 @@ __disagg_assert_no_active_writes_callback(
     WT_UNUSED(exit_walkp);
     WT_UNUSED(cookiep);
 
-    /* FIXME-WT-18723: Remove the test bypass once the remaining fixtures no longer need it. */
-    if (!FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_DISAGG_STEPDOWN_PREPARE))
-        WT_ASSERT_ALWAYS(session, txn_session->txn->mod_count == 0,
-          "application write transaction is active during disaggregated step-down");
+    WT_ASSERT_ALWAYS(session, txn_session->txn->mod_count == 0,
+      "application write transaction is active during disaggregated step-down");
     return (0);
 }
 #endif

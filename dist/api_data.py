@@ -729,11 +729,6 @@ connection_runtime_config = [
             instead of the optimized range delete. Intended for debugging the disaggregated
             slow/fast truncate split; leader always uses fast truncate.''',
             type='boolean', undoc=True),
-        # FIXME-WT-18723: Remove once the remaining fixtures no longer need the bypass.
-        Config('disagg_stepdown_prepare', 'false', r'''
-            !!! FOR INTERNAL TESTING ONLY. Bypass the late-prepare check and the diagnostic check
-            for active writes during step-down.''',
-            type='boolean', undoc=True),
         Config('eviction', 'false', r'''
             if true, modify internal algorithms to change skew to force history store eviction
             to happen more aggressively. This includes but is not limited to not skewing newest,
