@@ -76,15 +76,11 @@ class test_layered_async_stepdown25(LayeredStepdownMixin, wttest.WiredTigerTestC
         for _ in range(2):
             self.assertRaisesException(wiredtiger.WiredTigerError, step, '/WT_PREPARE_CONFLICT/')
 
-        if self.step_down:
-            self.complete_step_down(15)
-        try:
-            prepared.rollback_transaction()
-        except wiredtiger.WiredTigerError:
-            self.assertTrue(self.step_down)
-            self.assertEqual(prepared.get_last_error()[1], wiredtiger.WT_CONFLICT_DISAGG)
+        prepared.rollback_transaction()
         prepare_cursor.close()
         prepared.close()
+        if self.step_down:
+            self.complete_step_down(15)
 
         for rank in (3, 4):
             self.assertEqual(step(), 0)
