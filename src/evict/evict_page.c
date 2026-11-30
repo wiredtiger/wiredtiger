@@ -759,12 +759,16 @@ __wt_evict(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF_STATE previous_state, u
 
     if (0) {
 err:
-        ++page->evict_page_attempts;
-        __wt_atomic_stats_max_uint16(
-          &conn->evict->evict_max_evict_page_attempts, page->evict_page_attempts);
+        /* If the page was discarded, we're about to panic: leave the page and its ref alone. */
+        WT_ASSERT(session, ref->page != NULL || (ebusy_only && ret != EBUSY));
+        if (ref->page != NULL) {
+            ++page->evict_page_attempts;
+            __wt_atomic_stats_max_uint16(
+              &conn->evict->evict_max_evict_page_attempts, page->evict_page_attempts);
 
-        if (!closing)
-            __evict_exclusive_clear(session, ref, previous_state);
+            if (!closing)
+                __evict_exclusive_clear(session, ref, previous_state);
+        }
 
         if (ebusy_only && ret != EBUSY)
             WT_RET_PANIC(session, ret, "eviction failed when only EBUSY is allowed");
@@ -811,9 +815,9 @@ __evict_delete_ref(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
          * if there is a single deleted reference: the internal page is empty and we have to wait
          * for eviction to notice.
          *
-         * This will consume the deleted ref (and eventually free it). If the reverse split can't
-         * get the access it needs because something is busy, be sure that the page still ends up
-         * marked deleted.
+         * This will consume the deleted ref (and eventually free it). The reverse split is only an
+         * optimization: if it fails for any reason short of a panic, be sure that the page still
+         * ends up marked deleted.
          *
          * Don't do it if we are a VLCS tree and the child we're deleting is the leftmost child. The
          * reverse split will automatically remove the page entirely, creating a namespace gap at
@@ -829,7 +833,10 @@ __evict_delete_ref(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
                     WT_STAT_CONN_DSRC_INCR(session, cache_reverse_splits);
                     return (0);
                 }
-                WT_RET_BUSY_OK(ret);
+                if (ret == WT_PANIC)
+                    return (ret);
+                if (ret != EBUSY)
+                    __wt_err(session, ret, "ignoring not-fatal error during reverse split");
 
                 /*
                  * The child must be locked after a failed reverse split.
