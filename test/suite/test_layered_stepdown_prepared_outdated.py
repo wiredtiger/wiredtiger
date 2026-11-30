@@ -26,13 +26,14 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-import time, wiredtiger, wttest
+import errno, time, wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
 
 # A prepared transaction left open across step-down keeps the outdated stable tree's dirty pages in
 # cache under eviction and sweep pressure, and the pages are discarded once the transaction ends.
+# This deliberately bypasses the requirement to finish all write transactions before demotion.
 @disagg_test_class
 class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     disagg_storages = gen_disagg_storages(disagg_only=True)
@@ -92,12 +93,15 @@ class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.Wired
             'outdated tree discarded while a prepared transaction holds it')
         self.conn.reconfigure(self.eviction_relaxed)
 
-        # FIXME-WT-19187: a follower cannot yet resolve a prepared update on the outdated stable
-        # tree. Once it can, require the rollback to succeed.
+        # The debug bypass can leave a live stable tree that a follower cannot open for rollback.
         try:
             prepare_session.rollback_transaction('rollback_timestamp=' + self.timestamp_str(30))
         except wiredtiger.WiredTigerError:
-            self.assertEqual(prepare_session.get_last_error()[1], wiredtiger.WT_CONFLICT_DISAGG)
+            err, sub_err, _ = prepare_session.get_last_error()
+            self.assertEqual(err, errno.EBUSY)
+            self.assertEqual(sub_err, wiredtiger.WT_CONFLICT_DISAGG)
+        prepare_session.begin_transaction()
+        prepare_session.rollback_transaction()
         prepare_session.close()
 
         # With the transaction gone, sweep closes the outdated tree and discards its pages.
