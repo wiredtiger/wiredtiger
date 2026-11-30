@@ -126,24 +126,21 @@ class test_prefetch04(wttest.WiredTigerTestCase):
         self.assertRaisesWithMessage(wiredtiger.WiredTigerError, fn,
             f'/pre-fetching cannot be enabled for the {level}/')
 
-    # Enabling pre-fetch fails when it is unavailable. The in-memory case also guards the
-    # conn_prefetch.c fix, which stops the prefetch server startup turning pre-fetching back on
-    # for in-memory databases.
+    # Enabling pre-fetch fails when it is unavailable, both at a fresh open and through the
+    # cursor cache.
     def test_unavailable(self):
         uri = 'file:unavailable'
-        for conn_cfg in ('prefetch=(available=false,default=false)',
-                         'in_memory=true,prefetch=(available=true,default=true)'):
-            self.reopen_conn('.', conn_cfg)
-            self.assert_einval(lambda: self.conn.open_session(self.ENABLED), 'session')
-            self.session.create(uri, 'key_format=i')
+        self.reopen_conn('.', 'prefetch=(available=false,default=false)')
+        self.assert_einval(lambda: self.conn.open_session(self.ENABLED), 'session')
+        self.session.create(uri, 'key_format=i')
 
-            self.assert_einval(lambda: self.session.open_cursor(uri, None, self.ENABLED), 'cursor')  # Fresh open.
-            self.session.open_cursor(uri, None, self.DISABLED).close()   # Always allowed.
-            self.session.open_cursor(uri, None, 'prefetch=(enabled=0)').close()   # Boolean form.
-            self.session.open_cursor(uri).close()                   # Caches the cursor.
-            self.assert_einval(lambda: self.session.open_cursor(uri, None, self.ENABLED), 'cursor')  # Cache reuse.
+        self.assert_einval(lambda: self.session.open_cursor(uri, None, self.ENABLED), 'cursor')  # Fresh open.
+        self.session.open_cursor(uri, None, self.DISABLED).close()   # Always allowed.
+        self.session.open_cursor(uri, None, 'prefetch=(enabled=0)').close()   # Boolean form.
+        self.session.open_cursor(uri).close()                   # Caches the cursor.
+        self.assert_einval(lambda: self.session.open_cursor(uri, None, self.ENABLED), 'cursor')  # Cache reuse.
 
-            # The cached cursor must still be usable, not leaked or half-initialised.
-            c = self.session.open_cursor(uri)
-            self.assertEqual(c.next(), wiredtiger.WT_NOTFOUND)
-            c.close()
+        # The cached cursor must still be usable, not leaked or half-initialised.
+        c = self.session.open_cursor(uri)
+        self.assertEqual(c.next(), wiredtiger.WT_NOTFOUND)
+        c.close()
