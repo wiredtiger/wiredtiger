@@ -1797,7 +1797,7 @@ __evict_stat_eligible_levels(WT_SESSION_IMPL *session, const u_int *levels, u_in
  *     Build the set of bucketset levels eligible for eviction given the current pressure flags.
  */
 static WT_INLINE u_int
-__evict_eligible_levels(WT_EVICT *evict, u_int *levels, bool checkpoint_running)
+__evict_eligible_levels(WT_EVICT *evict, u_int *levels)
 {
     u_int n;
     bool evict_dirty, evict_updates;
@@ -1807,10 +1807,10 @@ __evict_eligible_levels(WT_EVICT *evict, u_int *levels, bool checkpoint_running)
     evict_updates = F_ISSET(evict, WT_EVICT_CACHE_UPDATES);
 
     /*
-     * Internal pages are normally not scheduled for eviction, with the exception of dirty pages
-     * during checkpoint (see above). Internal pages don't contribute to cache resident bytes counts
-     * used for computing thresholds and evicting them does not alleviate the pressure or unblock
-     * application workers. Checkpoint or forced eviction will take care of them if needed.
+     * Internal pages are not scheduled for eviction. Internal pages don't contribute to cache
+     * resident bytes counts used for computing thresholds and evicting them does not alleviate the
+     * pressure or unblock application workers. Checkpoint or forced eviction will take care of them
+     * if needed.
      *
      * The dirty leaf levels are eligible under updates pressure as well as dirty pressure. A page's
      * update bytes are counted from the moment its modify structure exists, so almost every dirty
@@ -1823,16 +1823,6 @@ __evict_eligible_levels(WT_EVICT *evict, u_int *levels, bool checkpoint_running)
     if (evict_dirty || evict_updates) {
         levels[n++] = WT_EVICT_LEVEL_WONT_NEED_DIRTY_LEAF;
         levels[n++] = WT_EVICT_LEVEL_DIRTY_LEAF;
-        /*
-         * When the checkpoint is running we allow limited eviction
-         * of internal pages, because this shortens the checkpoint.
-         * We help the checkpoint reconcile internal pages, even though
-         * evicting internal pages does not reduce dirty bytes count.
-         *
-         * Only do this for dirty pressure: internal pages hold no update bytes.
-         */
-        if (evict_dirty && checkpoint_running)
-            levels[n++] = WT_EVICT_LEVEL_DIRTY_INTERNAL;
     }
     if (F_ISSET(evict, WT_EVICT_CACHE_CLEAN)) {
         levels[n++] = WT_EVICT_LEVEL_WONT_NEED_CLEAN_LEAF;
@@ -1984,7 +1974,6 @@ __evict_get_ref(
     WT_REF *ref;
     WT_REF_STATE previous_state;
     WT_TXN *txn;
-    bool checkpoint_running;
     u_int eligible[WT_EVICT_LEVELS], k, n_eligible, start;
     uint32_t i, iter, j, num_buckets, total_iter;
     uint64_t cumulative, rand_val, total_items, weights[WT_EVICT_LEVELS];
@@ -1992,8 +1981,6 @@ __evict_get_ref(
     *btreep = NULL;
     bucketset = NULL;
     conn = S2C(session);
-    checkpoint_running =
-        __wt_atomic_load_bool_v_relaxed(&(&(S2C(session))->txn_global)->checkpoint_running);
     evict = conn->evict;
     i = iter = previous_state = total_iter = 0;
     txn = session->txn;
@@ -2009,7 +1996,7 @@ __evict_get_ref(
         goto done;
 
     /* Find eligible eviction levels depending on flags set */
-    n_eligible = __evict_eligible_levels(evict, eligible, checkpoint_running);
+    n_eligible = __evict_eligible_levels(evict, eligible);
 
     /*
      * Application threads only evict clean leaf pages unless we are struggling: reconciling a dirty
