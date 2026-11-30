@@ -759,7 +759,7 @@ __wt_evict(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF_STATE previous_state, u
 
     if (0) {
 err:
-        /* If the page was discarded, we're about to panic: leave the page and its ref alone. */
+        /* If the page was discarded, leave the page and its ref alone. */
         WT_ASSERT(session, ref->page != NULL || (ebusy_only && ret != EBUSY));
         if (ref->page != NULL) {
             ++page->evict_page_attempts;
