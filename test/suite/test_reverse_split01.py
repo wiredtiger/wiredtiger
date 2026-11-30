@@ -65,17 +65,19 @@ class test_reverse_split01(wttest.WiredTigerTestCase):
         # Evict the emptied leaves so their parent accumulates enough deleted children to attempt
         # reverse splits.
         evict = self.session.open_cursor(self.uri, None, 'debug=(release_evict=true)')
-        with self.expectedStderrPattern(self.failure_msg):
-            deadline = time.time() + self.timeout
-            i = 0
-            while self.failure_msg not in self.readStderr():
-                self.assertLess(time.time(), deadline, 'no reverse split failed before the deadline')
-                evict.set_key(self.key(i))
-                evict.search()
-                i = (i + 5) % self.nremoved
+        deadline = time.time() + self.timeout
+        i = 0
+        while self.failure_msg not in self.readStderr():
+            self.assertLess(time.time(), deadline, 'no reverse split failed before the deadline')
+            evict.set_key(self.key(i))
+            evict.search()
+            i = (i + 5) % self.nremoved
         evict.close()
 
         self.verifyUntilSuccess(self.session, self.uri)
+
+        # Background eviction can also log the failure; verify has closed the tree, so none follow.
+        self.ignoreStderrPatternIfExists(self.failure_msg)
 
 if __name__ == '__main__':
     wttest.run()
