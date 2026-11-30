@@ -177,6 +177,11 @@ create_test_executable(catch2-unittests
     CXX
 )
 
+# FIXME-WT-18597: Catch2 v2 uses std::nothrow without including <new>.
+target_compile_options(catch2-unittests
+    PRIVATE $<IF:$<BOOL:${MSVC_CXX_COMPILER}>,/FInew,-include new>
+)
+
 if(NOT HAVE_BUILTIN_EXTENSION_KEY_PROVIDER)
     target_compile_definitions(catch2-unittests
         PRIVATE
