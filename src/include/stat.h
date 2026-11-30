@@ -871,6 +871,7 @@ struct __wt_connection_stats {
     int64_t checkpoint_sync;
     int64_t checkpoint_presync;
     int64_t checkpoint_hs_pages_reconciled;
+    int64_t checkpoint_hs_pages_skipped_new_dirty;
     int64_t checkpoint_pages_visited_internal;
     int64_t checkpoint_pages_visited_leaf;
     int64_t checkpoint_pages_reconciled;

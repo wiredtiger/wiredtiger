@@ -1177,6 +1177,16 @@ __wti_rec_hs_insert_updates(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_MULTI
     bool error_on_ts_ordering;
 
     conn = S2C(session);
+
+    /*
+     * Checkpoint writes the data store before the history store, and the history store pass relies
+     * on that: it skips history store pages first dirtied after it started, so any history store
+     * content this checkpoint writes must be inserted before then.
+     */
+    WT_ASSERT(session,
+      !WT_SESSION_IS_CHECKPOINT(session) || !F_ISSET(r, WT_REC_CHECKPOINT) ||
+        !__wt_tsan_suppress_load_bool_v(&conn->txn_global.checkpoint_running_hs));
+
     FLD_CLR(r->state_flags, WTI_REC_CACHE_WRITE_HS);
     btree = S2BT(session);
     ref = r->ref;
