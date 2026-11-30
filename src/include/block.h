@@ -603,11 +603,19 @@ static_assert(sizeof(WT_BLOCK_DISAGG_HEADER) == WT_BLOCK_DISAGG_HEADER_WRITE_SIZ
 #define WT_BLOCK_DISAGG_CHECKPOINT_BUFFER (1024)
 
 /*
+ * The largest page size that can be configured for a disaggregated table. A key and value of this
+ * size, together with the oplog entry that duplicates the document key, must still be writable, so
+ * the largest block is allowed to exceed it by a margin for headers, cells and the history store
+ * record.
+ */
+#define WT_BLOCK_DISAGG_MAX_PAGE_SIZE (32 * WT_MEGABYTE)
+
+/*
  * The largest block we will write to the page log. The page log carries each block in a single
  * message of at most 33MB (the page server's maximum message size), and the message holds more than
- * the block, so keep 1MB of headroom. Keep this below the page log's limit if that changes.
+ * the block, so keep headroom. Keep this below the page log's limit if that changes.
  */
-#define WT_BLOCK_DISAGG_MAX_WRITE_SIZE (32 * WT_MEGABYTE)
+#define WT_BLOCK_DISAGG_MAX_WRITE_SIZE (WT_BLOCK_DISAGG_MAX_PAGE_SIZE + 64 * WT_KILOBYTE)
 
 /*
  * WT_BLOCK_DISAGG_ADDRESS_COOKIE --
