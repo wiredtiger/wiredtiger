@@ -320,7 +320,7 @@ def session_compact_replace(orig_session_compact, session_self, uri, config):
 
 # Called to replace Session.create
 # Disaggregated tables don't support page sizes above this limit.
-DISAGG_MAX_PAGE_SIZE = 32 * 1024 * 1024
+DISAGG_MAX_PAGE_SIZE = 32 * 1024 * 1024 + 64 * 1024
 
 # Return whether a table config has an internal_page_max or leaf_page_max above the disagg limit.
 def has_page_size_over_limit(config_str):
@@ -353,7 +353,7 @@ def session_create_replace(orig_session_create, session_self, uri, config):
     if mark_table_as_layered:
         mark_as_layered(uri)
         if has_page_size_over_limit(config_str):
-            skip_test('page sizes above 32MB are not supported in disagg storage')
+            skip_test('page sizes above the disagg limit are not supported in disagg storage')
         if (disagg_parameters.table_prefix == "layered"):
             WiredTigerTestCase.verbose(None, 2, f'    Replacing, old uri = "{uri}"')
             uri = replace_uri(uri)

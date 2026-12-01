@@ -42,7 +42,7 @@ class test_disagg_internal_page_size01(wttest.WiredTigerTestCase):
     # With 8MB keys, forty children would form a single internal page of well over 32MB.
     nkeys = 40
     key_size = 8 * 1024 * 1024
-    max_write_size = 32 * 1024 * 1024
+    max_write_size = 32 * 1024 * 1024 + 64 * 1024
 
     def make_key(self, i):
         # The keys differ only in their tail, so the key promoted to the parent is nearly as large
@@ -90,7 +90,7 @@ class test_disagg_internal_page_size01(wttest.WiredTigerTestCase):
     def test_page_max_at_limit(self):
         self.session.create('table:at_limit',
             'key_format=S,value_format=S,block_manager=disagg,type=file,' +
-            'internal_page_max=32MB,leaf_page_max=32MB')
+            'internal_page_max=%d,leaf_page_max=%d' % (self.max_write_size, self.max_write_size))
         with wttest.open_cursor(self.session, 'table:at_limit') as cursor:
             with self.transaction(commit_timestamp=1):
                 cursor['key'] = 'value'
@@ -102,7 +102,7 @@ class test_disagg_internal_page_size01(wttest.WiredTigerTestCase):
     def test_oversized_item_rejected(self):
         self.session.create(self.uri, self.table_config)
         mb = 1024 * 1024
-        limit = 32 * mb
+        limit = self.max_write_size
         too_large = '/exceeds the maximum size/'
         with wttest.open_cursor(self.session, self.uri) as cursor:
             # A value at the limit, one that leaves no room for the headers, one that fits a page
@@ -129,6 +129,10 @@ class test_disagg_internal_page_size01(wttest.WiredTigerTestCase):
             with self.transaction(commit_timestamp=2):
                 cursor['max'] = 'x' * (16 * mb)
 
+            # So is an oplog entry for it, which holds the document and its maximum-size _id.
+            with self.transaction(commit_timestamp=2):
+                cursor['oplog'] = 'x' * (32 * mb + 200)
+
             # A modify that grows the value past the limit.
             with self.transaction(commit_timestamp=3):
                 cursor['key'] = 'x' * (20 * mb)
@@ -145,7 +149,7 @@ class test_disagg_internal_page_size01(wttest.WiredTigerTestCase):
         # A leaf chunk that is still small must be split off before an item that would take the
         # page past the maximum write size.
         small_rows = 10
-        large_value_size = 32 * 1024 * 1024 - 512
+        large_value_size = self.max_write_size - 512
         self.session.create(self.uri, self.table_config)
         with wttest.open_cursor(self.session, self.uri) as cursor:
             for i in range(small_rows):

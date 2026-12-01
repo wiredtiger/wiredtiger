@@ -44,11 +44,11 @@ class test_layered_delta_chain_size01(wttest.WiredTigerTestCase):
         'page_delta=(leaf_page_delta=true,internal_page_delta=false,delta_pct=100),'
 
     disagg_storages = gen_disagg_storages(disagg_only=True)
-    # The large value is added to the same page as the small rows, leaving about 30KB of the 32MB
-    # limit for deltas, which is several of the deltas written by each round below.
+    # The large value is added to the same page as the small rows, leaving about 30KB of the
+    # maximum write size for deltas, which is several of the deltas written by each round below.
     page_kinds = [
         ('small_page', dict(large_value_size=0, expect_rejected=False)),
-        ('near_limit', dict(large_value_size=32 * 1024 * 1024 - 40 * 1024, expect_rejected=True)),
+        ('near_limit', dict(large_value_size=(32 * 1024 + 64) * 1024 - 40 * 1024, expect_rejected=True)),
     ]
     scenarios = make_scenarios(disagg_storages, page_kinds)
 

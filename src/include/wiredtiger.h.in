@@ -8176,7 +8176,10 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
 #define	WT_STAT_CONN_DISAGG_STEP_UP_CLEAR_INGEST_RETRY	1645
 /*! disagg: step up ingest table drain bytes moved to stable tables */
 #define	WT_STAT_CONN_DISAGG_STEP_UP_INGEST_DRAIN_BYTES	1646
-/*! disagg: step up ingest table drain keys with orphan removes skipped */
+/*!
+ * disagg: step up ingest table drain keys with orphan removes skipped,
+ * OTel type: otel_counter
+ */
 #define	WT_STAT_CONN_DISAGG_STEP_UP_INGEST_DRAIN_ORPHAN_REMOVE	1647
 /*! disagg: step up ingest table drain most recent time (msecs) */
 #define	WT_STAT_CONN_DISAGG_STEP_UP_INGEST_DRAIN_TIME	1648
@@ -8209,11 +8212,14 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
 #define	WT_STAT_CONN_DISAGG_CHECKPOINT_DEFER_ADOPT_WAIT	1657
 /*! disagg: unpublished schema operations canceled by a drop */
 #define	WT_STAT_CONN_DISAGG_SCHEMA_CANCELED		1658
-/*! layered: Layered table cursor blind remove operations on a follower */
+/*!
+ * layered: Layered table cursor blind remove operations on a follower,
+ * OTel type: otel_counter
+ */
 #define	WT_STAT_CONN_LAYERED_CURS_BLIND_REMOVE_FOLLOWER	1659
 /*!
  * layered: Layered table cursor blind remove operations on a key already
- * removed locally
+ * removed locally, OTel type: otel_counter
  */
 #define	WT_STAT_CONN_LAYERED_CURS_BLIND_REMOVE_INGEST_DELETED	1660
 /*! layered: Layered table cursor insert operations */
@@ -10563,11 +10569,14 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
  * size
  */
 #define	WT_STAT_DSRC_CURSOR_WRITE_EXCEEDS_DISAGG_PAGE_LIMIT	2332
-/*! layered: Layered table cursor blind remove operations on a follower */
+/*!
+ * layered: Layered table cursor blind remove operations on a follower,
+ * OTel type: otel_counter
+ */
 #define	WT_STAT_DSRC_LAYERED_CURS_BLIND_REMOVE_FOLLOWER	2333
 /*!
  * layered: Layered table cursor blind remove operations on a key already
- * removed locally
+ * removed locally, OTel type: otel_counter
  */
 #define	WT_STAT_DSRC_LAYERED_CURS_BLIND_REMOVE_INGEST_DELETED	2334
 /*! layered: Layered table cursor insert operations */
