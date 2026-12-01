@@ -742,9 +742,6 @@ __split_parent(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF **ref_new, uint32_t
               __wti_delete_page_skip(session, next_ref, true)) {
                 /* Allocate before locking: on error, only recorded pages are unlocked. */
                 if (scr == NULL) {
-                    if (new_entries == 0 &&
-                      __wt_failpoint(session, WT_TIMING_STRESS_FAILPOINT_REVERSE_SPLIT_ALLOC, 100))
-                        WT_ERR(ENOMEM);
                     WT_ERR(__wt_scr_alloc(session, parent_entries * sizeof(uint32_t), &scr));
                     deleted_refs = scr->mem;
                 }

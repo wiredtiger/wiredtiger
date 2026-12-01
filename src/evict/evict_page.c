@@ -815,9 +815,9 @@ __evict_delete_ref(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
          * if there is a single deleted reference: the internal page is empty and we have to wait
          * for eviction to notice.
          *
-         * This will consume the deleted ref (and eventually free it). The reverse split is only an
-         * optimization: if it fails for any reason short of a panic, be sure that the page still
-         * ends up marked deleted.
+         * This will consume the deleted ref (and eventually free it). If the reverse split can't
+         * get the access it needs because something is busy, be sure that the page still ends up
+         * marked deleted.
          *
          * Don't do it if we are a VLCS tree and the child we're deleting is the leftmost child. The
          * reverse split will automatically remove the page entirely, creating a namespace gap at
@@ -833,10 +833,7 @@ __evict_delete_ref(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
                     WT_STAT_CONN_DSRC_INCR(session, cache_reverse_splits);
                     return (0);
                 }
-                if (ret == WT_PANIC)
-                    return (ret);
-                if (ret != EBUSY)
-                    __wt_err(session, ret, "ignoring not-fatal error during reverse split");
+                WT_RET_BUSY_OK(ret);
 
                 /*
                  * The child must be locked after a failed reverse split.
