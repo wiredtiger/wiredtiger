@@ -43,23 +43,22 @@ class test_prefetch04(wttest.WiredTigerTestCase):
         with WiredTigerCursor(self.session, statistic_uri()) as c:
             return c[key][2]
 
-    def populate(self, uri, colgroups=False, session=None):
-        session = session if session is not None else self.session
+    def populate(self, uri, colgroups=False):
         cfg = 'allocation_size=512,leaf_page_max=512,key_format=i,'
         if colgroups:
-            session.create(uri, cfg + 'value_format=ii,columns=(k,v1,v2),colgroups=(c1,c2)')
+            self.session.create(uri, cfg + 'value_format=ii,columns=(k,v1,v2),colgroups=(c1,c2)')
             name = uri.split(':')[1]
-            session.create(f'colgroup:{name}:c1', 'columns=(v1)')
-            session.create(f'colgroup:{name}:c2', 'columns=(v2)')
+            self.session.create(f'colgroup:{name}:c1', 'columns=(v1)')
+            self.session.create(f'colgroup:{name}:c2', 'columns=(v2)')
         else:
-            session.create(uri, cfg + 'value_format=i')
-        c = session.open_cursor(uri)
-        session.begin_transaction()
+            self.session.create(uri, cfg + 'value_format=i')
+        c = self.session.open_cursor(uri)
+        self.session.begin_transaction()
         for i in range(1, 10001):
             c[i] = (1, 2) if colgroups else 1
-        session.commit_transaction()
+        self.session.commit_transaction()
         c.close()
-        session.checkpoint()
+        self.session.checkpoint()
 
     # Scan the whole table, returning the change in pre-fetch attempts and pages queued.
     def scan(self, session, uri, cursor_cfg, backward=False):
@@ -79,60 +78,42 @@ class test_prefetch04(wttest.WiredTigerTestCase):
     def test_precedence(self):
         uri = 'file:precedence'
         self.populate(uri)
-        # Every combination of session setting, cursor setting and scan direction. An unset
-        # session inherits the connection default, which is off here.
-        for session_cfg, cursor_cfg, backward in product(
-                (None, self.ENABLED, self.DISABLED), (None, self.ENABLED, self.DISABLED),
-                (False, True)):
+        # Every combination of session setting, cursor setting and scan direction.
+        for session_on, cursor_cfg, backward in product(
+                (False, True), (None, self.ENABLED, self.DISABLED), (False, True)):
             # Reopen for a cold cache, so the scan reads from disk and can queue pages.
             self.reopen_conn('.', self.conn_config)
-            session = self.conn.open_session(session_cfg)
+            session = self.conn.open_session(self.ENABLED if session_on else None)
             attempts, queued = self.scan(session, uri, cursor_cfg, backward)
             session.close()
 
-            # An explicit disable wins at either level, otherwise an explicit enable does.
-            if session_cfg == self.DISABLED or cursor_cfg == self.DISABLED:
-                expect = False
-            else:
-                expect = session_cfg == self.ENABLED or cursor_cfg == self.ENABLED
-            msg = f'session={session_cfg}, cursor={cursor_cfg}, backward={backward}'
+            expect = session_on if cursor_cfg is None else cursor_cfg == self.ENABLED
+            msg = f'session_on={session_on}, cursor={cursor_cfg}, backward={backward}'
             if expect:
                 self.assertGreater(queued, 0, msg)
             else:
                 self.assertEqual(attempts, 0, msg)
 
-    # A cached cursor re-parses its setting on reuse, and an explicitly disabled session cannot
-    # be re-enabled per cursor.
+    # A cached cursor re-parses its setting on reuse. Each step reuses the cursor the previous
+    # step cached (populate caches the first), so a leaked enabled setting fails step 2 and a
+    # leaked disabled setting fails step 4.
     def test_reuse(self):
-        # (session reconfigure, cursor config, expect pre-fetch). The session starts unset, so
-        # off via the connection default. Each step reuses the cursor the previous step cached
-        # (populate caches the first), so a leaked enabled setting fails step 2 and a leaked
-        # disabled setting fails step 5.
-        steps = [
-            (None,         self.ENABLED, True),   # Cursor beats a session that only defaulted off.
-            (None,         None,         False),  # Unset inherits the session.
-            (self.ENABLED, None,         True),   # Re-enable the session.
-            (None,         self.DISABLED, False), # Cursor off beats session on.
-            (None,         None,         True),   # Unset inherits the session again.
-            (self.DISABLED, self.ENABLED, False), # Explicit session off beats cursor on.
-            (None,         None,         False),  # Unset inherits the explicit off.
-        ]
+        # (session on, cursor config, expect pre-fetch)
+        steps = [(False, self.ENABLED, True), (False, None, False),
+                 (True, self.DISABLED, False), (True, None, True)]
         tables = [
             ('file:reuse', False),
             ('table:reuse', False),
             ('table:reuse_cg', True),  # Column groups: never cached, so every open is fresh.
         ]
         for uri, colgroups in tables:
-            # A fresh session per table, so each ladder starts with no pre-fetch setting.
-            session = self.conn.open_session()
-            self.populate(uri, colgroups, session)
-            for step, (reconfigure, cursor_cfg, expect) in enumerate(steps):
-                if reconfigure is not None:
-                    session.reconfigure(reconfigure)
+            self.populate(uri, colgroups)
+            for session_on, cursor_cfg, expect in steps:
+                self.session.reconfigure(self.ENABLED if session_on else self.DISABLED)
                 reopens = self.stat(wiredtiger.stat.conn.cursor_reopen)
-                attempts, _ = self.scan(session, uri, cursor_cfg)
+                attempts, _ = self.scan(self.session, uri, cursor_cfg)
 
-                msg = f'{uri}: step {step} cursor={cursor_cfg}'
+                msg = f'{uri}: session_on={session_on}, cursor={cursor_cfg}'
                 if not colgroups:
                     self.assertGreater(self.stat(wiredtiger.stat.conn.cursor_reopen), reopens,
                         f'{msg}: cursor not reused from the cache')
@@ -140,7 +121,6 @@ class test_prefetch04(wttest.WiredTigerTestCase):
                     self.assertGreater(attempts, 0, msg)
                 else:
                     self.assertEqual(attempts, 0, msg)
-            session.close()
 
     def assert_einval(self, fn, level):
         self.assertRaisesWithMessage(wiredtiger.WiredTigerError, fn,

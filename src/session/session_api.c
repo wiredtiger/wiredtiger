@@ -494,21 +494,19 @@ __session_config_prefetch(WT_SESSION_IMPL *session, WT_CONF *conf)
 
     /*
      * Override any connection-level pre-fetch settings if a specific session-level setting was
-     * provided. An explicit setting is recorded as its own flag: an explicitly disabled session
-     * cannot be re-enabled per cursor, while a session that only inherited the connection default
-     * can.
+     * provided.
      */
     if (__wt_conf_getones(session, conf, Prefetch.enabled, &cval) == 0) {
-        F_CLR(session, WT_SESSION_PREFETCH_DISABLED | WT_SESSION_PREFETCH_ENABLED);
         if (cval.val) {
             if (!S2C(session)->prefetch.available) {
+                F_CLR(session, WT_SESSION_PREFETCH_ENABLED);
                 WT_RET_MSG(session, EINVAL,
                   "pre-fetching cannot be enabled for the session if pre-fetching is configured as "
                   "unavailable");
             } else
                 F_SET(session, WT_SESSION_PREFETCH_ENABLED);
         } else
-            F_SET(session, WT_SESSION_PREFETCH_DISABLED);
+            F_CLR(session, WT_SESSION_PREFETCH_ENABLED);
     }
 
     return (0);

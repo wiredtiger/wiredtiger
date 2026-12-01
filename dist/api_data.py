@@ -1396,9 +1396,7 @@ session_config = [
         content into the cache''',
         type='category', subconfig=[
         Config('enabled', 'false', r'''
-            whether pre-fetch is enabled for this session. Setting this explicitly to
-            false keeps pre-fetching off for the session, including for cursors that
-            would otherwise enable it''',
+            whether pre-fetch is enabled for this session''',
             type='boolean'),
         ]),
 ]
@@ -1895,10 +1893,8 @@ methods = {
         type='category', subconfig=[
         Config('enabled', '', r'''
             whether pre-fetch is enabled for this cursor. If not set, the cursor uses the
-            session's \c prefetch setting, unless the session was explicitly configured
-            with pre-fetching disabled, which a cursor cannot override. Pre-fetching cannot
-            be enabled on the session or a cursor if it is configured as unavailable on
-            the connection''',
+            session's \c prefetch setting. Pre-fetching cannot be enabled on the session or
+            a cursor if it is configured as unavailable on the connection''',
             type='boolean'),
         ]),
     Config('raw', 'false', r'''
