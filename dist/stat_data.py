@@ -400,7 +400,6 @@ conn_stats = [
     EvictStat('eviction_bucket_wont_need_internal_items', 'eviction bucket items won\'t need internal', 'no_clear,no_scale'),
     EvictStat('eviction_clear_ordinary', 'pages removed from the ordinary queue to be queued for urgent eviction'),
     EvictStat('eviction_consider_prefetch', 'pages considered for eviction that were brought in by pre-fetch', 'no_clear,no_scale'),
-    EvictStat('eviction_dirty_leaf_checkpoint', 'dirty leaf bytes discounted from the eviction thresholds because a checkpoint is syncing the tree', 'no_clear,no_scale,size'),
     EvictStat('eviction_eligible_clean_internal', 'eviction eligible bucketset clean internal'),
     EvictStat('eviction_eligible_clean_leaf', 'eviction eligible bucketset clean leaf'),
     EvictStat('eviction_eligible_dirty_internal', 'eviction eligible bucketset dirty internal'),

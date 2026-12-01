@@ -2042,8 +2042,6 @@ static const char *const __stats_connection_desc[] = {
   "use",
   "cache: dirty bytes belonging to the history store table in the cache",
   "cache: dirty internal page cannot be evicted in disaggregated storage",
-  "cache: dirty leaf bytes discounted from the eviction thresholds because a checkpoint is syncing "
-  "the tree",
   "cache: enqueue found the page already in place without locking the ref",
   "cache: enqueue moved a page whose level changed while the ref was locked",
   "cache: enqueue skipped because another thread held the ref lock",
@@ -3190,7 +3188,6 @@ __wt_stat_connection_clear_single(WT_CONNECTION_STATS *stats)
     stats->cache_eviction_age_lt1 = 0;
     /* not clearing cache_bytes_hs_dirty */
     stats->cache_eviction_blocked_disagg_dirty_internal_page = 0;
-    /* not clearing eviction_dirty_leaf_checkpoint */
     stats->eviction_enqueue_already_placed = 0;
     stats->eviction_enqueue_reclassified = 0;
     stats->eviction_enqueue_skipped_locked = 0;
@@ -4326,7 +4323,6 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->cache_bytes_hs_dirty += WT_STAT_CONN_READ(from, cache_bytes_hs_dirty);
     to->cache_eviction_blocked_disagg_dirty_internal_page +=
       WT_STAT_CONN_READ(from, cache_eviction_blocked_disagg_dirty_internal_page);
-    to->eviction_dirty_leaf_checkpoint += WT_STAT_CONN_READ(from, eviction_dirty_leaf_checkpoint);
     to->eviction_enqueue_already_placed += WT_STAT_CONN_READ(from, eviction_enqueue_already_placed);
     to->eviction_enqueue_reclassified += WT_STAT_CONN_READ(from, eviction_enqueue_reclassified);
     to->eviction_enqueue_skipped_locked += WT_STAT_CONN_READ(from, eviction_enqueue_skipped_locked);
