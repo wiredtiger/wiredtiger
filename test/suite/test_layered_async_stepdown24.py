@@ -446,21 +446,29 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         self.session.rollback_transaction()
         self.assertEqual(actual, [(self.key(4), 'v'), (self.key(5), 'v')])
 
-    # A new walk blocks on both constituents, and ingest holds the stopped key. With a later read
-    # timestamp, reversing encounters another prepared key on stable. Once the stable conflicts
-    # are resolved, the reversal must finish without reading the still-prepared ingest key again.
+    # A new walk blocks on both constituents, and ingest holds the stopped key. Reversing steps
+    # ingest back, then conflicts when stable steps back onto a prepared key at a later read
+    # timestamp. Once that key, and any stable key the reversal reads behind it, are
+    # resolved the reversal completes, although the stopped key is still prepared in ingest: a
+    # retry must not read it again.
     def test_reverse_retry_after_partial_progress(self):
         self.set_global_ts(1, 1)
         self.session.create(self.uri, 'key_format=S,value_format=S')
         self.write_at(self.uri, {self.key(3): 'v'}, 10)
         self.set_global_ts(1, 10)
         stable_prepare = self.prepare(3, 12)
-        higher_prepare = self.prepare(1, 40)
+
+        # The prepare at 40 only conflicts with the later read at 45.
+        late_session = self.conn.open_session()
+        late_cursor = late_session.open_cursor(self.uri, None, None)
+        late_session.begin_transaction()
+        late_cursor[self.key(1)] = 'late'
+        late_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(40))
 
         self.set_step_down_ts(15)
         ingest_prepare = self.prepare(2, 22)
 
-        # Only the second read timestamp can encounter the prepare at 40.
+        # Neither prepared key is the first key the walk sees: the late insert is not visible yet.
         cursor = self.session.open_cursor(self.uri, None, None)
         self.session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
         self.assert_conflict(cursor)
@@ -469,25 +477,34 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         self.session.begin_transaction('read_timestamp=' + self.timestamp_str(45))
         self.assert_conflict(cursor, back=True)
 
-        self.resolve(higher_prepare)
+        late_session.rollback_transaction()
         prepares = [stable_prepare]
         actual = self.walk_back_resolving(cursor, prepares, expected_conflicts=1)
         self.session.rollback_transaction()
         cursor.close()
+        late_cursor.close()
+        late_session.close()
         for session in prepares:
             self.resolve(session)
         self.resolve(ingest_prepare)
         self.assertEqual(actual, [])
 
-    # At a later read timestamp, a reversal moves ingest back onto the last returned key, then
-    # conflicts on stable. The retry must see the walk's own update to the last returned key.
+    # A reversal at a later read timestamp moves ingest back onto the last returned key, then
+    # conflicts on a prepared key on stable. Before the retry the walk's own
+    # transaction updates the last returned key. The retry does not return the value ingest held
+    # before the update.
     def test_reverse_retry_after_context_change(self):
         self.set_global_ts(1, 1)
         self.session.create(self.uri, 'key_format=S,value_format=S')
         self.write_at(self.uri, {self.key(5): 'v'}, 10)
         self.set_global_ts(1, 10)
 
-        higher_prepare = self.prepare(3, 40)
+        # The prepare at 40 only conflicts with the later read at 45.
+        late_session = self.conn.open_session()
+        late_cursor = late_session.open_cursor(self.uri, None, None)
+        late_session.begin_transaction()
+        late_cursor[self.key(3)] = 'late'
+        late_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(40))
 
         self.set_step_down_ts(15)
         self.write_at(self.uri, {self.key(1): 'v-ingest', self.key(2): 'v-ingest'}, 18)
@@ -506,11 +523,13 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         writer = self.session.open_cursor(self.uri, None, None)
         writer[self.key(2)] = 'new'
         writer.close()
-        self.resolve(higher_prepare)
+        late_session.rollback_transaction()
         self.resolve(ingest_prepare)
         actual = self.walk_back(cursor)
         self.session.rollback_transaction()
         cursor.close()
+        late_cursor.close()
+        late_session.close()
         self.assertEqual(actual, [(self.key(2), 'new'), (self.key(1), 'v-ingest')])
 
     # As above, but the last returned key is in stable, which returned it before the reversal conflicts
@@ -523,7 +542,11 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         self.write_at(self.uri, {self.key(2): 'v'}, 10)
         self.set_global_ts(1, 10)
         stable_prepare = self.prepare(6, 12)
-        higher_prepare = self.prepare(3, 40)
+        late_session = self.conn.open_session()
+        late_cursor = late_session.open_cursor(self.uri, None, None)
+        late_session.begin_transaction()
+        late_cursor[self.key(3)] = 'late'
+        late_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(40))
         self.set_step_down_ts(15)
         self.write_at(self.uri, {self.key(1): 'vi'}, 18)
         ingest_prepare = self.prepare(5, 22)
@@ -542,12 +565,14 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         writer[self.key(1)] = 'new'
         writer.close()
         self.assert_conflict(cursor, back=True)
-        self.resolve(higher_prepare)
+        late_session.rollback_transaction()
         prepares = [ingest_prepare, stable_prepare]
         actual = self.walk_back_resolving(cursor, prepares,
                                          expected_conflicts=2 if self.forward else 0)
         self.session.rollback_transaction()
         cursor.close()
+        late_cursor.close()
+        late_session.close()
         for session in prepares:
             self.resolve(session)
         self.assertEqual(actual, [(self.key(2), 'v'), (self.key(1), 'new')])
@@ -683,7 +708,6 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
             self.assert_returns(cursor, rank, 'v')
         self.assert_conflict(cursor)
 
-        self.resolve(stable_prepare)
         self.complete_step_down(15)
         self.assertEqual(self.step_back(cursor), 0)
         self.assertEqual(cursor.get_key(), self.key(3))
@@ -696,6 +720,8 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         read_cursor.close()
         self.session.rollback_transaction()
         cursor.close()
+        self.assertEqual(stable_prepare.rollback_transaction(), 0)
+        stable_prepare.close()
 
     # The walk returns an ingest key while stable is already blocked on a later prepared key. After
     # the step-down, the walk continues or reverses from the returned key without skipping stable.
@@ -713,11 +739,12 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         for rank in (1, 2, 3, 4):
             self.assert_returns(cursor, rank, 'v')
 
-        self.resolve(stable_prepare)
         self.complete_step_down(15)
         actual = self.walk_back(cursor) if reverse else self.rest_of_walk(cursor)
         self.session.rollback_transaction()
         cursor.close()
+        self.assertEqual(stable_prepare.rollback_transaction(), 0)
+        stable_prepare.close()
         expected = (3, 2, 1) if reverse else (5, 6)
         self.assertEqual(actual, [(self.key(r), 'v') for r in expected])
 

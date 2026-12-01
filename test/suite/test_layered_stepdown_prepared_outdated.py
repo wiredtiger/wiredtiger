@@ -33,7 +33,6 @@ from wtscenario import make_scenarios
 
 # A prepared transaction left open across step-down keeps the outdated stable tree's dirty pages in
 # cache under eviction and sweep pressure, and the pages are discarded once all users release it.
-# This deliberately bypasses the requirement to finish all write transactions before demotion.
 @disagg_test_class
 class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     disagg_storages = gen_disagg_storages(disagg_only=True)

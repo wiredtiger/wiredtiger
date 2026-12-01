@@ -31,8 +31,10 @@ from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
 
-# A walk blocked on a stable prepared update resumes from the key it stopped at when the writer
-# rolls back before demotion and the reader next advances on the follower.
+# A walk blocked on a stable prepared update, whose node then steps down, resumes from the key it
+# stopped at. The stable cursor is reopened on the follower's checkpoint like any other, which holds
+# no prepared update, so the walk returns the stopped key with its value from before the update.
+# The writer rolls back either before or after demotion.
 @disagg_test_class
 class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     def conn_config(self):
@@ -51,10 +53,18 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
         ('unmirrored', dict(write_mirroring=False)),
         ('mirrored', dict(write_mirroring=True)),
     ]
-    scenarios = make_scenarios(disagg_storages, directions, mirroring_modes)
+    resolution_times = [
+        ('before_demotion', dict(resolve_before_demotion=True)),
+        ('after_demotion', dict(resolve_before_demotion=False)),
+    ]
+    scenarios = make_scenarios(disagg_storages, directions, mirroring_modes, resolution_times)
 
     test_name = __qualname__
     uri = f'layered:{test_name}'
+
+    def check_prepared_cleanup(self, session):
+        if not self.resolve_before_demotion:
+            self.assertEqual(session.rollback_transaction(), 0)
 
     def test_walk_blocked_across_step_down(self):
         self.set_global_ts(1, 1)
@@ -78,9 +88,8 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
             '/conflict with a prepared update/')
 
         self.set_step_down_ts(15)
-        prepare_session.rollback_transaction()
-        prepare_cursor.close()
-        prepare_session.close()
+        if self.resolve_before_demotion:
+            prepare_session.rollback_transaction()
         self.complete_step_down(15)
 
         restore_before = self.get_stat(wiredtiger.stat.conn.layered_curs_restore_walk)
@@ -91,8 +100,13 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
             [('key20', 'v'), ('key30', 'v')] if self.forward else [('key20', 'v'), ('key10', 'v')])
         restore_after = self.get_stat(wiredtiger.stat.conn.layered_curs_restore_walk)
 
+        # Resetting releases the position, which pins the live stable table.
+        cursor.reset()
         self.session.rollback_transaction()
         cursor.close()
+        self.check_prepared_cleanup(prepare_session)
+        prepare_cursor.close()
+        prepare_session.close()
         self.assertEqual(restore_after, restore_before + 1)
 
     # The walk blocks on a prepared update, then a reversal hits a prepare conflict on the key it
@@ -135,9 +149,8 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
         second.close()
 
         self.set_step_down_ts(32)
-        first.rollback_transaction()
-        first_cursor.close()
-        first.close()
+        if self.resolve_before_demotion:
+            first.rollback_transaction()
         self.complete_step_down(32)
 
         returned = []
@@ -145,8 +158,13 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
             returned.append(cursor.get_key())
         self.assertEqual(returned, ['key4', 'key2'] if self.forward else ['key6', 'key8'])
 
+        # Resetting releases the position, which pins the live stable table.
+        cursor.reset()
         self.session.rollback_transaction()
         cursor.close()
+        self.check_prepared_cleanup(first)
+        first_cursor.close()
+        first.close()
 
 if __name__ == '__main__':
     wttest.run()
