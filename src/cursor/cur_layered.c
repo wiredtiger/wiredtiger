@@ -761,7 +761,7 @@ __clayered_leave(WTI_CURSOR_LAYERED *clayered)
     session = CUR2S(clayered);
 
     if (F_ISSET(clayered, WTI_CLAYERED_ACTIVE)) {
-        clayered->txn_mod_count_leave = session->txn->mod_count;
+        clayered->txn_mod_count = session->txn->mod_count;
         __cursor_leave(session);
         F_CLR(clayered, WTI_CLAYERED_ACTIVE);
     }
@@ -1334,7 +1334,6 @@ __clayered_update_state(
 
     clayered->snapshot_gen = snapshot_gen;
     clayered->read_timestamp = read_timestamp;
-    clayered->txn_mod_count = txn_mod_count;
     clayered->last_role = role;
 }
 
@@ -3646,7 +3645,7 @@ __clayered_remove_from_ingest(WTI_CLAYERED_OP *op, const WT_ITEM *key, bool posi
      */
     bool hold_value = clayered->current_cursor != NULL &&
       F_ISSET(clayered->current_cursor, WT_CURSTD_VALUE_INT) &&
-      clayered->txn_mod_count_leave == session->txn->mod_count;
+      clayered->txn_mod_count == session->txn->mod_count;
 
     bool removed_local = false;
     if (!positioned || !hold_value) {
