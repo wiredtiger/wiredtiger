@@ -32,7 +32,7 @@ from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
 
 # A prepared transaction left open across step-down keeps the outdated stable tree's dirty pages in
-# cache under eviction and sweep pressure, and the pages are discarded once the transaction ends.
+# cache under eviction and sweep pressure, and the pages are discarded once all users release it.
 # This deliberately bypasses the requirement to finish all write transactions before demotion.
 @disagg_test_class
 class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.WiredTigerTestCase):
@@ -41,7 +41,11 @@ class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.Wired
         ('commit', dict(commit=True)),
         ('rollback', dict(commit=False)),
     ]
-    scenarios = make_scenarios(disagg_storages, resolutions)
+    readers = [
+        ('no_reader', dict(with_reader=False)),
+        ('reader', dict(with_reader=True)),
+    ]
+    scenarios = make_scenarios(disagg_storages, resolutions, readers)
 
     uri = 'layered:test_layered_stepdown_prepared_outdated'
     nitems = 5000
@@ -67,7 +71,7 @@ class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.Wired
         self.set_global_ts(10, 10)
         self.session.checkpoint()
 
-        # Close the cursor before preparing: from here only the transaction holds the stable tree.
+        # Without a reader, only the prepared transaction holds the stable tree.
         prepare_session = self.conn.open_session()
         cursor = prepare_session.open_cursor(self.uri)
         prepare_session.begin_transaction()
@@ -76,6 +80,15 @@ class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.Wired
         cursor.close()
         prepare_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(20) +
             ',prepared_id=' + self.prepared_id_str(1))
+
+        if self.with_reader:
+            # Open the live constituent before demotion so reads cannot switch to a checkpoint.
+            reader_session = self.conn.open_session()
+            reader = reader_session.open_cursor(self.stable_uri(self.uri))
+            reader_session.begin_transaction('read_timestamp=' + self.timestamp_str(15))
+            original_rows = [[f'key{i:06d}', 'v'] for i in range(self.nitems)]
+            self.assertEqual(list(reader), original_rows)
+            reader.reset()
 
         self.conn.reconfigure('disaggregated=(role="follower")')
         baseline = self.dirty_stable()
@@ -97,6 +110,10 @@ class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.Wired
             'outdated tree discarded while a prepared transaction holds it')
         self.conn.reconfigure(self.eviction_relaxed)
 
+        if self.with_reader:
+            self.assertEqual(list(reader), original_rows)
+            reader.reset()
+
         resolved_stat = wiredtiger.stat.conn.txn_prepared_updates_committed if self.commit else \
             wiredtiger.stat.conn.txn_prepared_updates_rolledback
         resolved_before = self.get_stat(resolved_stat)
@@ -110,7 +127,19 @@ class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.Wired
         self.assertGreaterEqual(self.get_stat(resolved_stat), resolved_before + self.nitems)
         prepare_session.close()
 
-        # With the transaction gone, sweep closes the outdated tree and discards its pages.
+        if self.with_reader:
+            self.assertEqual(list(reader), original_rows)
+            reader_session.rollback_transaction()
+
+            reader_session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
+            expected_value = 'p' * 1024 if self.commit else 'v'
+            self.assertEqual(list(reader),
+                [[f'key{i:06d}', expected_value] for i in range(self.nitems)])
+            reader_session.rollback_transaction()
+            reader.close()
+            reader_session.close()
+
+        # With all users gone, sweep closes the outdated tree and discards its pages.
         deadline = time.time() + self.timeout
         while self.dirty_stable() > threshold:
             self.assertLess(time.time(), deadline, 'outdated tree was not discarded')
