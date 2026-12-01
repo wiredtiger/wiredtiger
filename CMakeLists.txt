@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 
+option(WT_USE_VCPKG "Use vcpkg to manage dependencies" OFF)
+if(WT_USE_VCPKG)
+    include(cmake/bootstrap_vcpkg.cmake)
+endif()
+
 if(HAVE_UNITTEST)
     list(APPEND VCPKG_MANIFEST_FEATURES unit-tests)
 endif()
