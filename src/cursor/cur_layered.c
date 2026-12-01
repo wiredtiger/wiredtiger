@@ -825,6 +825,26 @@ __clayered_seed_random(
 }
 
 /*
+ * __wti_clayered_config_prefetch --
+ *     Set a layered cursor's pre-fetch flags from its configuration; the stable cursor picks them
+ *     up when it is next opened. A NULL configuration only clears them.
+ */
+int
+__wti_clayered_config_prefetch(WT_SESSION_IMPL *session, WT_CURSOR *cursor, const char *cfg[])
+{
+    WTI_CURSOR_LAYERED *clayered = (WTI_CURSOR_LAYERED *)cursor;
+    bool enabled, set;
+
+    F_CLR(clayered, WTI_CLAYERED_PREFETCH_DISABLED | WTI_CLAYERED_PREFETCH_ENABLED);
+    if (cfg == NULL)
+        return (0);
+    WT_RET(__wti_cursor_config_prefetch(session, cfg, &set, &enabled));
+    if (set)
+        F_SET(clayered, enabled ? WTI_CLAYERED_PREFETCH_ENABLED : WTI_CLAYERED_PREFETCH_DISABLED);
+    return (0);
+}
+
+/*
  * __clayered_open_stable_int --
  *     Open the stable cursor for the given URI.
  */
@@ -4672,7 +4692,7 @@ __wt_clayered_open(WT_SESSION_IMPL *session, const char *uri, WT_CURSOR *owner, 
     WTI_CURSOR_LAYERED *clayered;
     WT_DECL_RET;
     WT_LAYERED_TABLE *layered;
-    bool cacheable, prefetch_enabled, prefetch_set;
+    bool cacheable;
 
     WT_VERIFY_OPAQUE_POINTER(WTI_CURSOR_LAYERED);
 
@@ -4742,17 +4762,8 @@ __wt_clayered_open(WT_SESSION_IMPL *session, const char *uri, WT_CURSOR *owner, 
         cacheable = false;
     }
 
-    /*
-     * Remember the pre-fetch setting so the stable btree inherits it each time it is opened or
-     * reopened. As with the size summary, disable caching so the cursor is never handed back to an
-     * open with a different setting.
-     */
-    WT_ERR(__wti_cursor_config_prefetch(session, cfg, &prefetch_set, &prefetch_enabled));
-    if (prefetch_set) {
-        F_SET(clayered,
-          prefetch_enabled ? WTI_CLAYERED_PREFETCH_ENABLED : WTI_CLAYERED_PREFETCH_DISABLED);
-        cacheable = false;
-    }
+    /* Remember the pre-fetch setting for the stable cursor. Cache reuse re-parses it. */
+    WT_ERR(__wti_clayered_config_prefetch(session, cursor, cfg));
 
     /* Set the cache flag before finding a cursor handle. */
     if (cacheable)

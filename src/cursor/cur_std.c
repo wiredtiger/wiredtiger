@@ -1169,13 +1169,16 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
               WT_CURSTD_APPEND | WT_CURSTD_BLIND_REMOVE | WT_CURSTD_OVERWRITE | WT_CURSTD_RAW);
             F_SET(cursor, overwrite_flag);
             /*
-             * If this is a btree cursor, clear its read_once and pre-fetch flags.
+             * If this is a btree cursor, clear its read_once and pre-fetch flags. A layered cursor
+             * clears and re-parses its pre-fetch setting here.
              */
             if (WT_BTREE_PREFIX(cursor->internal_uri)) {
                 cbt = (WT_CURSOR_BTREE *)cursor;
                 F_CLR(cbt, WT_CBT_CONFIG_FLAGS);
             } else {
                 cbt = NULL;
+                if (WT_PREFIX_MATCH(cursor->internal_uri, "layered:"))
+                    WT_ERR(__wti_clayered_config_prefetch(session, cursor, cfg));
             }
 
             cdump = NULL;

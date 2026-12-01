@@ -127,9 +127,9 @@ class test_prefetch04(wttest.WiredTigerTestCase):
             f'/pre-fetching cannot be enabled for the {level}/')
 
     # Enabling pre-fetch fails when it is unavailable, both at a fresh open and through the
-    # cursor cache.
+    # cursor cache. A table URI also covers the layered path in disagg builds.
     def test_unavailable(self):
-        uri = 'file:unavailable'
+        uri = 'table:unavailable'
         self.reopen_conn('.', 'prefetch=(available=false,default=false)')
         self.assert_einval(lambda: self.conn.open_session(self.ENABLED), 'session')
         self.session.create(uri, 'key_format=i')
