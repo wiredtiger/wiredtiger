@@ -20,7 +20,7 @@ TEST_CASE("next_raw_key_value_batch_column_store", "[cursor]")
     connection_wrapper conn(DB_HOME);
     WT_SESSION *session = &conn.create_session()->iface;
 
-    for (const char *uri : {"file:vlcs.wt", "table:vlcs"}) {
+    for (const char *uri : {"file:column_store.wt", "table:column_store"}) {
         INFO(uri);
         REQUIRE(session->create(session, uri, "key_format=r,value_format=S") == 0);
 

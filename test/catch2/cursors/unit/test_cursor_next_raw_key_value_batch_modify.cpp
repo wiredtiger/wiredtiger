@@ -24,7 +24,7 @@ static std::string
 make_key(size_t i)
 {
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "k%08zu", i);
+    std::snprintf(buf, sizeof(buf), "k%08" WT_SIZET_FMT, i);
     return buf;
 }
 
@@ -33,15 +33,15 @@ static std::string
 make_value(size_t i)
 {
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "row%08zu_", i);
+    std::snprintf(buf, sizeof(buf), "row%08" WT_SIZET_FMT "_", i);
     return std::string(buf) + std::string(100, 'x');
 }
 
 static std::string
 apply_modify(std::string value, size_t round)
 {
-    value.replace(modify_offset + round * modify_len, modify_len, modify_len,
-      static_cast<char>('A' + round));
+    value.replace(
+      modify_offset + round * modify_len, modify_len, modify_len, static_cast<char>('A' + round));
     return value;
 }
 
@@ -105,8 +105,7 @@ check_batches(WT_CURSOR *cursor, size_t batch_size, const std::vector<std::strin
     int ret = 0;
     for (;;) {
         size_t n = 0;
-        ret = cursor->next_raw_key_value_batch(
-          cursor, keys.data(), values.data(), batch_size, &n);
+        ret = cursor->next_raw_key_value_batch(cursor, keys.data(), values.data(), batch_size, &n);
         if (ret != 0)
             break;
 
