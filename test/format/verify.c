@@ -197,25 +197,15 @@ table_verify_mirror(
     u_int failures, i, last_failures;
     int base_ret, pinned_ret, table_ret;
     uint64_t range_begin, range_end;
-    char buf[256], session_cfg[128], tagbuf[128];
-    const char *prefetch_cfg;
+    char buf[256], tagbuf[128];
 
     base_id = base_keyno = table_id = table_keyno = 0; /* -Wconditional-uninitialized */
     base_ret = table_ret = 0;
     last_match = 0;
     failures = 0;
 
-    /*
-     * Verification only reads. It doesn't create cache pressure, and it must not be pulled into
-     * application eviction: it has no transaction to roll back, so it could wait there forever
-     * while it holds back the timestamps the cache needs to advance to make progress.
-     */
-    prefetch_cfg = session_prefetch_cfg();
-    testutil_snprintf(session_cfg, sizeof(session_cfg), "%s%signore_cache_size=true",
-      prefetch_cfg == NULL ? "" : prefetch_cfg, prefetch_cfg == NULL ? "" : ",");
-
     memset(&sap, 0, sizeof(sap));
-    wt_wrap_open_session(conn, &sap, NULL, session_cfg, &session);
+    wt_wrap_open_session(conn, &sap, NULL, session_prefetch_cfg(), &session);
 
     /* Optionally open a checkpoint to verify. */
     if (checkpoint != NULL)
@@ -466,11 +456,21 @@ wts_verify_mirrored_truncate(TINFO *tinfo)
     range_begin = tinfo->keyno != 0 ? tinfo->keyno : 1;
     range_end = tinfo->last != 0 ? tinfo->last : NTV(g.base_mirror, RUNS_ROWS);
 
-    if ((range_end - range_begin) < 10000)
-        wts_verify_mirrors(g.wts_conn, NULL, tinfo);
-    else if (mmrand(&tinfo->data_rnd, 0, 10) == 1)
-        /* 10% of the time verify large ranges. */
-        wts_verify_mirrors(g.wts_conn, NULL, tinfo);
+    /* Verify small ranges always, and 10% of the time verify large ranges. */
+    if ((range_end - range_begin) >= 10000 && mmrand(&tinfo->data_rnd, 0, 10) != 1)
+        return;
+
+    /*
+     * Verification only reads, so it must not hold back the stable timestamp: it can wait in
+     * application eviction for the cache to drain, and the cache can only drain once the stable
+     * timestamp advances past this thread's last commit. Exclude the thread from the minimum
+     * committed timestamp while it verifies, then restore it to the current timestamp before it
+     * allocates its next commit timestamp, which will be larger.
+     */
+    __wt_atomic_store_uint64_release(&tinfo->commit_ts, WT_TS_MAX);
+    wts_verify_mirrors(g.wts_conn, NULL, tinfo);
+    __wt_atomic_store_uint64_release(
+      &tinfo->commit_ts, __wt_atomic_load_uint64_acquire(&g.timestamp));
 }
 
 /*
