@@ -50,8 +50,10 @@ insert_all(WT_SESSION *session, WT_CURSOR *cursor, size_t nrows)
 {
     REQUIRE(session->begin_transaction(session, nullptr) == 0);
     for (size_t i = 0; i < nrows; i++) {
-        cursor->set_key(cursor, make_key(i).c_str());
-        cursor->set_value(cursor, make_value(i).c_str());
+        auto key = make_key(i);
+        auto value = make_value(i);
+        cursor->set_key(cursor, key.c_str());
+        cursor->set_value(cursor, value.c_str());
         REQUIRE(cursor->insert(cursor) == 0);
     }
     REQUIRE(session->commit_transaction(session, nullptr) == 0);
@@ -69,7 +71,8 @@ modify_all(WT_SESSION *session, WT_CURSOR *cursor, size_t nrows, size_t round)
 
     REQUIRE(session->begin_transaction(session, nullptr) == 0);
     for (size_t i = 0; i < nrows; i++) {
-        cursor->set_key(cursor, make_key(i).c_str());
+        auto key = make_key(i);
+        cursor->set_key(cursor, key.c_str());
         REQUIRE(cursor->modify(cursor, &mod, 1) == 0);
     }
     REQUIRE(session->commit_transaction(session, nullptr) == 0);
