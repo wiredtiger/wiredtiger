@@ -18,61 +18,21 @@ if(_vcpkg_root)
     return()
 endif()
 
-# Vcpkg is not installed. First, determine the host platform.
-cmake_host_system_information(RESULT _platform QUERY OS_PLATFORM)
-
-if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
-    set(_vcpkg_download vcpkg-macos)
-
-elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    if(_platform STREQUAL "aarch64")
-        set(_vcpkg_download vcpkg-glibc-arm64)
-    elseif(_platform STREQUAL "x86_64")
-        set(_vcpkg_download vcpkg-glibc)
-    endif()
-
-elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
-    if(_platform STREQUAL "AMD64")
-        set(_vcpkg_download vcpkg.exe)
-    elseif(_platform STREQUAL "ARM64")
-        set(_vcpkg_download vcpkg-arm64.exe)
-    endif()
-
-endif()
-
-if(NOT _vcpkg_download)
-    message(FATAL_ERROR "Unsupported platform")
-endif()
-
-# Download vcpkg for the platform.
-set(_vcpkg_release "2026-10-29")
-string(CONCAT _vcpkg_url
-              "https://github.com/microsoft/vcpkg-tool/releases/download/"
-              "${_vcpkg_release}/" "${_vcpkg_download}")
-
+# Fetch the vcpkg registry.
 include(FetchContent)
+set(_vcpkg_release "2026.10.16")
 FetchContent_Populate(
     vcpkg
-    URL "${_vcpkg_url}"
-    DOWNLOAD_NO_PROGRESS TRUE
-    DOWNLOAD_NO_EXTRACT TRUE)
+    GIT_REPOSITORY https://github.com/microsoft/vcpkg.git
+    GIT_TAG "${_vcpkg_release}")
 
-# Rename binary to what CMake expects.
+# Bootstrap vcpkg. This script downloads a pre-built binary if available,
+# otherwise builds it from source.
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
-    set(_vcpkg "${vcpkg_SOURCE_DIR}/vcpkg.exe")
+    set(_vcpkg_bootstrap "${vcpkg_SOURCE_DIR}/bootstrap-vcpkg.bat")
 else()
-    set(_vcpkg "${vcpkg_SOURCE_DIR}/vcpkg")
+    set(_vcpkg_bootstrap "${vcpkg_SOURCE_DIR}/bootstrap-vcpkg.sh")
 endif()
 
-file(RENAME "${vcpkg_SOURCE_DIR}/${_vcpkg_download}" "${_vcpkg}")
-
-# Make the binary executable.
-file(CHMOD "${_vcpkg}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
-
-set(ENV{VCPKG_ROOT} "${vcpkg_SOURCE_DIR}")
-
-# Finally, bootstrap vcpkg.
-execute_process(COMMAND "${_vcpkg}" bootstrap-standalone COMMAND_ERROR_IS_FATAL
-                        ANY)
-
+execute_process(COMMAND "${_vcpkg_bootstrap}" COMMAND_ERROR_IS_FATAL ANY)
 set(CMAKE_TOOLCHAIN_FILE "${vcpkg_SOURCE_DIR}/scripts/buildsystems/vcpkg.cmake")

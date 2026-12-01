@@ -76,7 +76,7 @@ if ($configure -eq $true) {
     cmake --version
     # Note that ${args} are all the command line options that are not automatically parsed by the param function.
     # MSVC is provided by vcvars (sourced above); CMake auto-detects cl.exe with the Ninja generator.
-    cmake --no-warn-unused-cli -DSWIG_EXECUTABLE="$SWIG_EXECUTABLE" ${args} -G "Ninja" ..\.
+    cmake --preset default --no-warn-unused-cli -DSWIG_EXECUTABLE="$SWIG_EXECUTABLE" ${args} -G "Ninja" ..\.
     Die-On-Failure($LastExitCode)
 }
 
