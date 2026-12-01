@@ -120,7 +120,8 @@ check_batches(WT_CURSOR *cursor, size_t batch_size, const std::vector<std::strin
             REQUIRE(memcmp(values[i].data, value.c_str(), values[i].size) == 0);
         }
         total += n;
-        high_water_mark = std::max(high_water_mark, n);
+        if (n > high_water_mark)
+            high_water_mark = n;
     }
     REQUIRE(ret == WT_NOTFOUND);
     REQUIRE(total == expected.size());
