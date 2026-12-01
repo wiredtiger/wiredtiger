@@ -179,7 +179,7 @@ snap_track(TINFO *tinfo, thread_op op)
 
     switch (op) {
     case READ:
-        /* Only file cursors can participate in rollback-to-stable verification. */
+        /* Record the returned version's durable timestamp on runs that roll back to stable. */
         if (tinfo->repeatable_reads && !g.disagg_storage_config && !GV(PRECISE_CHECKPOINT)) {
             testutil_assert(WT_PREFIX_MATCH(tinfo->cursor->internal_uri, "file:"));
             snap->durable_ts = ((WT_CURSOR_BTREE *)tinfo->cursor)->upd_value->tw.durable_start_ts;
@@ -218,52 +218,41 @@ snap_track(TINFO *tinfo, thread_op op)
 typedef struct {
     SNAP_OPS *snap;
     TABLE *table;
-    TINFO *tinfo;
     WT_CURSOR *cursor;
     WT_ITEM *key;
     uint64_t keyno;
 } SEARCH_CALLBACK;
 
 /*
- * snap_verify_callback --
- *     Callback from inside the WiredTiger library.
+ * snap_verify_result --
+ *     Compare a search result with the saved operation.
  */
 static void
-snap_verify_callback(WT_CURSOR *cursor, int ret, void *arg)
+snap_verify_result(SEARCH_CALLBACK *callback, int ret)
 {
-    SEARCH_CALLBACK *callback;
     SNAP_OPS *snap;
     TABLE *table;
-    TINFO *tinfo;
-    WT_ITEM *key, *value;
+    WT_CURSOR *cursor;
+    WT_ITEM *key, value;
     uint64_t keyno;
+    bool file_cursor;
 
     /* We only handle success and not-found. */
     if (ret != 0 && ret != WT_NOTFOUND)
         return;
 
-    callback = arg;
-
-    /*
-     * It's possible that our cursor operation triggered another internal cursor operation (on the
-     * history store or metadata). Make sure it's the cursor we started with.
-     */
-    if (cursor != callback->cursor)
-        return;
-
     snap = callback->snap;
     table = callback->table;
-    tinfo = callback->tinfo;
+    cursor = callback->cursor;
     key = callback->key;
     keyno = callback->keyno;
 
-    value = tinfo->value;
-
     /* Get the value and check for matches. */
+    WT_CLEAR(value);
     if (ret == 0) {
-        testutil_check(cursor->get_value(cursor, value));
-        if (snap->op != REMOVE && value->size == snap->value.size &&
-          (value->size == 0 || memcmp(value->data, snap->value.data, snap->value.size) == 0))
+        testutil_check(cursor->get_value(cursor, &value));
+        if (snap->op != REMOVE && value.size == snap->value.size &&
+          (value.size == 0 || memcmp(value.data, snap->value.data, snap->value.size) == 0))
             return;
     }
 
@@ -271,14 +260,12 @@ snap_verify_callback(WT_CURSOR *cursor, int ret, void *arg)
     if (ret == WT_NOTFOUND && snap->op == REMOVE)
         return;
 
-    /*
-     * Things went pear-shaped.
-     *
-     * Dump the WiredTiger handle ID, it's useful in selecting trace records from the log. We have
-     * an open cursor on the handle, so while this is pretty ugly, I don't think it's unsafe.
-     */
-    fprintf(stderr, "%s: WiredTiger trace ID: %u\n", table->uri,
-      (u_int)((WT_BTREE *)((WT_CURSOR_BTREE *)cursor)->dhandle->handle)->id);
+    /* The B-tree ID identifies the file's trace records. */
+    file_cursor = WT_PREFIX_MATCH(cursor->internal_uri, "file:");
+    if (file_cursor)
+        fprintf(stderr, "%s: WiredTiger trace ID: %u\n", table->uri, (u_int)CUR2BT(cursor)->id);
+    else
+        fprintf(stderr, "%s:\n", table->uri);
     switch (table->type) {
     case ROW:
         fprintf(
@@ -291,7 +278,7 @@ snap_verify_callback(WT_CURSOR *cursor, int ret, void *arg)
         if (ret == WT_NOTFOUND)
             fprintf(stderr, "   found {deleted}\n");
         else
-            fprintf(stderr, "   found {%.*s}\n", (int)value->size, (char *)value->data);
+            fprintf(stderr, "   found {%.*s}\n", (int)value.size, (const char *)value.data);
         break;
     case VAR:
         fprintf(stderr, "snapshot-isolation %" PRIu64 " search mismatch\n", keyno);
@@ -303,14 +290,28 @@ snap_verify_callback(WT_CURSOR *cursor, int ret, void *arg)
         if (ret == WT_NOTFOUND)
             fprintf(stderr, "   found {deleted}\n");
         else
-            fprintf(stderr, "   found {%.*s}\n", (int)value->size, (char *)value->data);
+            fprintf(stderr, "   found {%.*s}\n", (int)value.size, (const char *)value.data);
         break;
     }
     fflush(stderr);
 
-    /* We have a mismatch, dump WiredTiger datastore pages. */
-    cursor_dump_page(cursor, "snapshot-isolation error");
+    if (file_cursor)
+        cursor_dump_page(cursor, "snapshot-isolation error");
     testutil_assert(0);
+}
+
+/*
+ * snap_verify_callback --
+ *     Verify the original file cursor before search releases its page.
+ */
+static void
+snap_verify_callback(WT_CURSOR *cursor, int ret, void *arg)
+{
+    SEARCH_CALLBACK *callback;
+
+    callback = arg;
+    if (cursor == callback->cursor)
+        snap_verify_result(callback, ret);
 }
 
 /*
@@ -366,20 +367,24 @@ snap_verify(TINFO *tinfo, SNAP_OPS *snap)
         break;
     }
 
-    /*
-     * Hook into the WiredTiger library with a callback function. That allows us to dump information
-     * before any failing operation releases its underlying pages.
-     */
     callback.snap = snap;
     callback.table = table;
-    callback.tinfo = tinfo;
     callback.cursor = cursor;
     callback.key = key;
     callback.keyno = keyno;
-    CUR2S(cursor)->format_private = snap_verify_callback;
-    CUR2S(cursor)->format_private_arg = &callback;
-    ret = read_op(cursor, SEARCH, NULL);
-    CUR2S(cursor)->format_private = NULL;
+
+    if (WT_PREFIX_MATCH(cursor->internal_uri, "file:")) {
+        /* Verify before a failed search can release the page needed for the dump. */
+        CUR2S(cursor)->format_private = snap_verify_callback;
+        CUR2S(cursor)->format_private_arg = &callback;
+        ret = read_op(cursor, SEARCH, NULL);
+        CUR2S(cursor)->format_private = NULL;
+        CUR2S(cursor)->format_private_arg = NULL;
+    } else {
+        /* A constituent search may not reflect the layered cursor's final result. */
+        ret = read_op(cursor, SEARCH, NULL);
+        snap_verify_result(&callback, ret);
+    }
 
     testutil_assert(ret == 0 || ret == WT_NOTFOUND || ret == WT_ROLLBACK);
     return (ret == WT_NOTFOUND ? 0 : ret);
