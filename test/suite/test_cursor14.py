@@ -51,7 +51,7 @@ class test_cursor14(wttest.WiredTigerTestCase):
         ds = self.dataset(self, uri, 100, key_format=self.keyfmt, value_format=self.valfmt)
         ds.populate()
 
-        # The TSan tracing limits prevent retaining the full number of cursors.
+        # Limit simultaneous cursors under TSan to stay within its read-lock tracing capacity.
         ncursors = 1000 if os.environ.get("TESTUTIL_TSAN") == "1" else 66000
         for i in range(ncursors):
             cursor = self.session.open_cursor(uri, None, None)

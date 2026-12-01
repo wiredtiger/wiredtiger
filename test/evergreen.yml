@@ -1224,7 +1224,7 @@ functions:
         ${additional_san_vars}
         # The full mode matrix in short runs: single node, lone follower, role switches, kills,
         # and both two-node topologies.
-        bash ./smoke.sh
+        bash ./smoke.sh ${schema_smoke_args|}
   "upload artifact":
     - command: archive.targz_pack
       type: setup
@@ -7477,6 +7477,8 @@ buildvariants:
     REQUIRE_MDB_TOOLCHAIN: "1"
     CMAKE_PRESET: linux-clang
     CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=TSan
+    # Limit the schema smoke pool to fit the TSan distinct-lock tracking capacity.
+    schema_smoke_args: -u 8
     ENABLE_TCMALLOC: 0
     additional_env_vars: |
       export TSAN_OPTIONS="$COMMON_SAN_OPTIONS:history_size=7:print_suppressions=0:suppressions=$(git rev-parse --show-toplevel)/test/evergreen/tsan_warnings.supp"
@@ -8300,6 +8302,8 @@ buildvariants:
     REQUIRE_MDB_TOOLCHAIN: "1"
     CMAKE_PRESET: linux-clang
     CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=TSan
+    # Limit the schema smoke pool to fit the TSan distinct-lock tracking capacity.
+    schema_smoke_args: -u 8
     ENABLE_TCMALLOC: 0
     additional_env_vars: |
       export TSAN_OPTIONS="$COMMON_SAN_OPTIONS:history_size=7:print_suppressions=0:suppressions=$(git rev-parse --show-toplevel)/test/evergreen/tsan_warnings.supp"

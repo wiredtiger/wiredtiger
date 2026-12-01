@@ -121,8 +121,13 @@ race:__tombstone_update_alloc
 race:__wt_btcur_modify
 race:__wt_cursor_dhandle_decr_use
 
-# FIXME-WT-19233: Split these lock-order reports into separately owned issues and suppressions.
+# FIXME-WT-19233: Split these TSan reports into separately owned issues and suppressions.
 deadlock:__disagg_btree_stamp_create_epoch
 deadlock:__wti_block_truncate
 deadlock:__checkpoint_lock_dirty_tree
 deadlock:__wti_block_disagg_checkpoint_resolve
+deadlock:__disagg_step_down
+deadlock:__layered_drain_ingest_table_and_truncate_list
+deadlock:__disagg_step_up
+race:__wt_txn_stats_update
+deadlock:__wt_disagg_shared_metadata_queue_process

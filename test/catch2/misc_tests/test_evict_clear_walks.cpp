@@ -28,7 +28,8 @@
  * checks that it lets a waiting writer take the handle list lock.
  */
 
-#if READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_CUSTOM
+/* The pthread implementation does not report the queued-writer state used by these tests. */
+#if READ_WRITE_LOCK_TYPE != READ_WRITE_LOCK_PTHREAD
 namespace {
 
 const int NTABLES = 10;

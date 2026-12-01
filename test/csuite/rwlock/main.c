@@ -161,7 +161,7 @@ thread_rwlock(void *arg)
 
 /*
  * thread_dump --
- *     TODO: Add a comment describing this function.
+ *     Periodically print read/write lock state when verbose output is enabled.
  */
 void *
 thread_dump(void *arg)
@@ -172,6 +172,7 @@ thread_dump(void *arg)
 
     while (running) {
         sleep(1);
+        /* The pthread implementation does not expose the queue fields displayed by other types. */
 #if READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_PTHREAD
         if (opts->verbose)
             printf("\nrwlock { pthread }\n");

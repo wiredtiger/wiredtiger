@@ -43,7 +43,7 @@ class test_hazard(wttest.WiredTigerTestCase):
         ds = SimpleDataSet(self, uri, 1000)
         ds.populate()
 
-        # Retain fewer cursors under TSan to stay within its tracing limits.
+        # Limit simultaneous cursors under TSan to stay within its read-lock tracing capacity.
         ncursors = 1000 if os.environ.get("TESTUTIL_TSAN") == "1" else 10000
 
         # Open cursors and pin a page to set a hazard pointer.

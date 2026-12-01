@@ -177,7 +177,8 @@ TEST_CASE(
     CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
 }
 
-#if READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_CUSTOM
+/* The pthread implementation does not collect lock statistics. */
+#if READ_WRITE_LOCK_TYPE != READ_WRITE_LOCK_PTHREAD
 TEST_CASE("Tracked read/write lock counts uncontended writer acquisitions", "[rwlock]")
 {
     connection_wrapper connection("WT_TEST_RWLOCK_COUNTS", "create,statistics=(all)");
