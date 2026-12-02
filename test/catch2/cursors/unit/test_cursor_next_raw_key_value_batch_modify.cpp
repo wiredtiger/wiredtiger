@@ -17,8 +17,8 @@
 #include "../../utils.h"
 #include "../../wrappers/connection_wrapper.h"
 
-static const size_t modify_offset = 12;
-static const size_t modify_len = 4;
+constexpr size_t first_modify_offset = 12;
+constexpr size_t modify_len = 4;
 
 static std::string
 make_key(size_t i)
@@ -40,8 +40,8 @@ make_value(size_t i)
 static std::string
 apply_modify(std::string value, size_t round)
 {
-    value.replace(
-      modify_offset + round * modify_len, modify_len, modify_len, static_cast<char>('A' + round));
+    value.replace(first_modify_offset + round * modify_len, modify_len, modify_len,
+      static_cast<char>('A' + round));
     return value;
 }
 
@@ -66,7 +66,7 @@ modify_all(WT_SESSION *session, WT_CURSOR *cursor, size_t nrows, size_t round)
     WT_MODIFY mod = {};
     mod.data.data = replacement.data();
     mod.data.size = replacement.size();
-    mod.offset = modify_offset + round * modify_len;
+    mod.offset = first_modify_offset + round * modify_len;
     mod.size = modify_len;
 
     REQUIRE(session->begin_transaction(session, nullptr) == 0);
@@ -112,6 +112,10 @@ check_batches(WT_CURSOR *cursor, size_t batch_size, const std::vector<std::strin
         REQUIRE(total + n <= expected.size());
         for (size_t i = 0; i < n; i++) {
             const std::string key = make_key(total + i);
+            /*
+             * The bare item is unaware it's a C-style string and counts the trailing NULL. Same for
+             * the value comparison below.
+             */
             REQUIRE(keys[i].size == key.size() + 1);
             REQUIRE(memcmp(keys[i].data, key.c_str(), keys[i].size) == 0);
 
