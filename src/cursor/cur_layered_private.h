@@ -46,19 +46,18 @@ struct __wti_cursor_layered {
     uint64_t stable_checkpoint_meta_lsn; /* Checkpoint LSN stable cursor is on */
     WTI_CLAYERED_ROLE last_role;         /* Last-observed leader/follower role (change-detection) */
     uint64_t last_role_gen;              /* Role-change generation on last access */
-    WT_ITEM prepare_blocked_key;         /* Walk anchor saved after a prepare conflict */
-    bool prepare_blocked_next;           /* Anchor is included by next, excluded by prev */
+    WT_ITEM prepare_blocked_key;         /* Prepare-blocked stable key saved across reopening */
+    bool prepare_blocked_next;           /* Saved key was blocked by next, not prev */
 
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */
-#define WTI_CLAYERED_ACTIVE 0x01u              /* Incremented the session count */
-#define WTI_CLAYERED_ITERATE_ALT_PENDING 0x02u /* Alternate to probe from the current key */
-#define WTI_CLAYERED_ITERATE_NEXT 0x04u        /* Forward iteration */
-#define WTI_CLAYERED_ITERATE_PREV 0x08u        /* Backward iteration */
-#define WTI_CLAYERED_PREFETCH_DISABLED 0x10u   /* Pre-fetch disabled on the stable cursor */
-#define WTI_CLAYERED_PREFETCH_ENABLED 0x20u    /* Pre-fetch enabled on the stable cursor */
-#define WTI_CLAYERED_RANDOM 0x40u              /* Random cursor operations only */
-#define WTI_CLAYERED_SIZE_STAT 0x80u           /* Accumulate the size summary on the active btree */
-                                               /* AUTOMATIC FLAG VALUE GENERATION STOP 32 */
+#define WTI_CLAYERED_ACTIVE 0x01u            /* Incremented the session count */
+#define WTI_CLAYERED_ITERATE_NEXT 0x02u      /* Forward iteration */
+#define WTI_CLAYERED_ITERATE_PREV 0x04u      /* Backward iteration */
+#define WTI_CLAYERED_PREFETCH_DISABLED 0x08u /* Pre-fetch disabled on the stable cursor */
+#define WTI_CLAYERED_PREFETCH_ENABLED 0x10u  /* Pre-fetch enabled on the stable cursor */
+#define WTI_CLAYERED_RANDOM 0x20u            /* Random cursor operations only */
+#define WTI_CLAYERED_SIZE_STAT 0x40u         /* Accumulate the size summary on the active btree */
+                                             /* AUTOMATIC FLAG VALUE GENERATION STOP 32 */
     uint32_t flags;
 };
 
@@ -93,7 +92,4 @@ struct __wti_clayered_op {
     bool follower_blind_remove;
     bool ingest_refreshed; /* Ingest positioned or stepped in this merge pass */
     bool stable_refreshed; /* Stable positioned or stepped in this merge pass */
-    bool ingest_pending;   /* Ingest to probe from the walk anchor */
-    bool stable_pending;   /* Stable to probe from the walk anchor */
-    bool alt_deferred;     /* Probe found no alternate key up to the other constituent's key */
 };
