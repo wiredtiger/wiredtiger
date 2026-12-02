@@ -389,7 +389,8 @@ __clayered_cursor_compare(WTI_CLAYERED_OP *op, WT_CURSOR *c1, WT_CURSOR *c2, int
 static WT_INLINE void
 __clayered_clear_iteration_context(WTI_CURSOR_LAYERED *clayered)
 {
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    F_CLR(clayered,
+      WTI_CLAYERED_ITERATE_ALT_PENDING | WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
 }
 
 /*
@@ -400,7 +401,6 @@ static WT_INLINE void
 __clayered_clear_walk(WTI_CURSOR_LAYERED *clayered)
 {
     __clayered_clear_iteration_context(clayered);
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_ALT_BLOCKED_NEXT | WTI_CLAYERED_ITERATE_ALT_BLOCKED_PREV);
     /* FIXME-WT-19099: Use a buffer-reset helper that preserves allocated storage. */
     clayered->prepare_blocked_key.size = 0;
 }
@@ -580,6 +580,7 @@ __clayered_op_init(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP *op, uint32_t f
     op->collator = table->collator;
     op->follower_blind_remove = LF_ISSET(CLAYERED_ENTER_FOLLOWER_BLIND_REMOVE);
     op->ingest_refreshed = op->stable_refreshed = false;
+    op->ingest_pending = op->stable_pending = op->alt_deferred = false;
 
     /*
      * Every operation needs a constituent. A transaction older than a step-down-created table,
@@ -1245,6 +1246,9 @@ __clayered_reopen_stable(
 {
     WT_CURSOR *old_stable;
     WT_DECL_RET;
+    bool saved_anchor;
+
+    saved_anchor = false;
 
     /*
      * We can't just close the stable cursor here, as we need to retain any position that the
@@ -1288,15 +1292,16 @@ __clayered_reopen_stable(
          * This branch handles a situation when stable is blocked on a prepare conflict. If stable
          * is not current we simply invalidate the alternate and the scan logic will re-search it.
          * If it is current, then we remember it and the special handling will happen later during
-         * the scan.
+         * the scan. An existing walk anchor already repositions both constituents.
          */
         if (clayered->current_cursor == clayered->ingest_cursor)
             __clayered_clear_iteration_context(clayered);
-        else {
+        else if (clayered->prepare_blocked_key.size == 0) {
             WT_ERR(__wt_buf_set(
               session, &clayered->prepare_blocked_key, old_stable->key.data, old_stable->key.size));
             clayered->prepare_blocked_next =
               F_ISSET((WT_CURSOR_BTREE *)old_stable, WT_CBT_ITERATE_RETRY_NEXT);
+            saved_anchor = true;
         }
     } else if (F_ISSET(old_stable, WT_CURSTD_KEY_EXT)) {
         WT_ITEM_SET(clayered->stable_cursor->key, old_stable->key);
@@ -1329,7 +1334,8 @@ err:
         if (clayered->stable_cursor != NULL)
             WT_TRET(clayered->stable_cursor->close(clayered->stable_cursor));
         clayered->stable_cursor = old_stable;
-        clayered->prepare_blocked_key.size = 0;
+        if (saved_anchor)
+            clayered->prepare_blocked_key.size = 0;
     }
 
     return (ret);
@@ -1923,15 +1929,45 @@ __wt_layered_truncate(WT_TRUNCATE_INFO *trunc_info)
 }
 
 /*
- * __clayered_position_constituent_at --
- *     Position a constituent cursor at, or strictly past, a key in the walk direction.
+ * __clayered_set_pending --
+ *     Leave a constituent unpositioned, to be probed from a walk anchor after the other constituent
+ *     moves. The anchor doubles as the walk's restore point if the probe conflicts.
  */
 static int
-__clayered_position_constituent_at(
-  WTI_CLAYERED_OP *op, const WT_ITEM *key, WT_CURSOR *constituent, bool forward, bool inclusive)
+__clayered_set_pending(
+  WTI_CLAYERED_OP *op, const WT_ITEM *anchor, WT_CURSOR *constituent, bool forward, bool inclusive)
+{
+    WTI_CURSOR_LAYERED *clayered = op->clayered;
+
+    if (__clayered_constituent_needs_reset(constituent))
+        WT_RET(constituent->reset(constituent));
+
+    /* Copy the anchor: it can point into the other constituent, which steps before the probe. */
+    if (anchor != &clayered->prepare_blocked_key)
+        WT_RET(__wt_buf_set(
+          CUR2S(clayered), &clayered->prepare_blocked_key, anchor->data, anchor->size));
+    clayered->prepare_blocked_next = inclusive ? forward : !forward;
+
+    if (constituent == op->ingest)
+        op->ingest_pending = true;
+    else
+        op->stable_pending = true;
+    return (0);
+}
+
+/*
+ * __clayered_position_constituent_at --
+ *     Position a constituent cursor at, or strictly past, a key in the walk direction. A prepare
+ *     conflict joins the merge as a blocked candidate if the position is retained in the walk
+ *     direction; otherwise the constituent is left pending, to be probed from the key.
+ */
+static int
+__clayered_position_constituent_at(WTI_CLAYERED_OP *op, const WT_ITEM *key, WT_CURSOR *constituent,
+  bool forward, bool inclusive, bool pending_inclusive)
 {
     WTI_CURSOR_LAYERED *clayered = op->clayered;
     WT_SESSION_IMPL *session = CUR2S(clayered);
+    WT_DECL_RET;
     int cmp;
 
     if (constituent == op->ingest)
@@ -1940,10 +1976,11 @@ __clayered_position_constituent_at(
         op->stable_refreshed = true;
 
     constituent->set_key(constituent, key);
-    WT_RET(constituent->search_near(constituent, &cmp));
+    ret = constituent->search_near(constituent, &cmp);
 
-    while (forward ? (inclusive ? cmp < 0 : cmp <= 0) : (inclusive ? cmp > 0 : cmp >= 0)) {
-        WT_RET(forward ? constituent->next(constituent) : constituent->prev(constituent));
+    while (
+      ret == 0 && (forward ? (inclusive ? cmp < 0 : cmp <= 0) : (inclusive ? cmp > 0 : cmp >= 0))) {
+        ret = forward ? constituent->next(constituent) : constituent->prev(constituent);
 
         /*
          * With higher isolation levels, the cursor is now positioned as expected; break out to
@@ -1953,11 +1990,25 @@ __clayered_position_constituent_at(
          * and stepping forward / back. In that case, keep going until we see a key in the expected
          * range.
          */
-        if (session->txn->isolation != WT_ISO_READ_UNCOMMITTED)
+        if (ret != 0 || session->txn->isolation != WT_ISO_READ_UNCOMMITTED)
             break;
 
         WT_RET(__wt_compare(session, op->collator, &constituent->key, key, &cmp));
     }
+
+    /*
+     * Btree search_near drops its position on a prepare conflict, which it can hit on either side
+     * of the key, and a read-uncommitted step can stop short of the key.
+     */
+    if (ret == WT_PREPARE_CONFLICT) {
+        if (__clayered_constituent_positioned(constituent)) {
+            WT_RET(__wt_compare(session, op->collator, &constituent->key, key, &cmp));
+            if (forward ? (inclusive ? cmp >= 0 : cmp > 0) : (inclusive ? cmp <= 0 : cmp < 0))
+                return (0);
+        }
+        return (__clayered_set_pending(op, key, constituent, forward, pending_inclusive));
+    }
+    WT_RET(ret);
 
     /*
      * If the constituent is stable, advance past the keys that fall inside a committed truncate
@@ -1974,11 +2025,12 @@ __clayered_position_constituent_at(
  *     Position an alternate cursor to the right position according to the current one.
  */
 static int
-__clayered_position_alternate(
-  WTI_CLAYERED_OP *op, WT_CURSOR *current, WT_CURSOR *alternate, bool forward)
+__clayered_position_alternate(WTI_CLAYERED_OP *op, WT_CURSOR *current, WT_CURSOR *alternate,
+  bool forward, bool pending_inclusive)
 {
     WT_ASSERT(CUR2S(op->clayered), __clayered_constituent_positioned(current));
-    return (__clayered_position_constituent_at(op, &current->key, alternate, forward, true));
+    return (__clayered_position_constituent_at(
+      op, &current->key, alternate, forward, true, pending_inclusive));
 }
 
 /*
@@ -1989,6 +2041,171 @@ static int
 __clayered_constituent_iter(WT_CURSOR *constituent, bool forward)
 {
     return (forward ? constituent->next(constituent) : constituent->prev(constituent));
+}
+
+/*
+ * __clayered_probe_pending --
+ *     Position a pending constituent on its first key from the walk anchor, reading no key past the
+ *     limit. Ties go to ingest, so only an ingest probe includes the limit. A probe that finds
+ *     nothing or conflicts leaves the constituent unpositioned.
+ */
+static int
+__clayered_probe_pending(
+  WTI_CLAYERED_OP *op, WT_CURSOR *constituent, const WT_ITEM *limit, bool forward)
+{
+    WTI_CURSOR_LAYERED *clayered = op->clayered;
+    WT_SESSION_IMPL *session = CUR2S(clayered);
+    WT_DECL_ITEM(far);
+    WT_DECL_ITEM(near);
+    WT_DECL_RET;
+    WT_ITEM *anchor, *far_bound, *near_bound, saved_lower, saved_upper;
+    uint64_t far_flag, far_inclusive_flag, near_flag, near_inclusive_flag, saved_flags;
+    int cmp;
+    const bool anchor_inclusive = forward == clayered->prepare_blocked_next;
+    const bool limit_inclusive = constituent == op->ingest;
+
+    anchor = &clayered->prepare_blocked_key;
+    if (constituent == op->ingest) {
+        op->ingest_pending = false;
+        op->ingest_refreshed = true;
+    } else {
+        op->stable_pending = false;
+        op->stable_refreshed = true;
+    }
+
+    if (limit != NULL) {
+        WT_RET(__wt_compare(session, op->collator, anchor, limit, &cmp));
+        if ((forward ? cmp > 0 : cmp < 0) || (cmp == 0 && (!anchor_inclusive || !limit_inclusive)))
+            return (WT_NOTFOUND);
+    }
+
+    /* Bounded positioning only happens on an unpositioned cursor. */
+    WT_ASSERT(session, !WT_CURSOR_IS_POSITIONED(((WT_CURSOR_BTREE *)constituent)));
+
+    /*
+     * Narrow the bounds to the probed range: the anchor and limit lie within any bounds the
+     * application set. Swap owned copies into the bound items, so swapping the application's bounds
+     * back cannot fail.
+     */
+    WT_ERR(__wt_scr_alloc(session, anchor->size, &near));
+    WT_ERR(__wt_buf_set(session, near, anchor->data, anchor->size));
+    if (limit != NULL) {
+        WT_ERR(__wt_scr_alloc(session, limit->size, &far));
+        WT_ERR(__wt_buf_set(session, far, limit->data, limit->size));
+    }
+
+    if (forward) {
+        near_bound = &constituent->lower_bound;
+        near_flag = WT_CURSTD_BOUND_LOWER;
+        near_inclusive_flag = WT_CURSTD_BOUND_LOWER_INCLUSIVE;
+        far_bound = &constituent->upper_bound;
+        far_flag = WT_CURSTD_BOUND_UPPER;
+        far_inclusive_flag = WT_CURSTD_BOUND_UPPER_INCLUSIVE;
+    } else {
+        near_bound = &constituent->upper_bound;
+        near_flag = WT_CURSTD_BOUND_UPPER;
+        near_inclusive_flag = WT_CURSTD_BOUND_UPPER_INCLUSIVE;
+        far_bound = &constituent->lower_bound;
+        far_flag = WT_CURSTD_BOUND_LOWER;
+        far_inclusive_flag = WT_CURSTD_BOUND_LOWER_INCLUSIVE;
+    }
+
+    saved_flags = F_MASK(constituent, WT_CURSTD_BOUND_ALL);
+    saved_lower = constituent->lower_bound;
+    saved_upper = constituent->upper_bound;
+
+    *near_bound = *near;
+    F_CLR(constituent, near_inclusive_flag);
+    F_SET(constituent, near_flag);
+    if (anchor_inclusive)
+        F_SET(constituent, near_inclusive_flag);
+    if (far != NULL) {
+        *far_bound = *far;
+        F_CLR(constituent, far_inclusive_flag);
+        F_SET(constituent, far_flag);
+        if (limit_inclusive)
+            F_SET(constituent, far_inclusive_flag);
+    }
+
+    ret = __clayered_constituent_iter(constituent, forward);
+
+    constituent->lower_bound = saved_lower;
+    constituent->upper_bound = saved_upper;
+    F_CLR(constituent, WT_CURSTD_BOUND_ALL);
+    F_SET(constituent, saved_flags);
+
+    /* Skip committed truncate ranges only once the probe bounds no longer clamp the search. */
+    if (ret == 0 && constituent == op->stable)
+        ret = __clayered_reposition_truncate_iterate(op, constituent, forward);
+    if (ret != 0)
+        WT_TRET(constituent->reset(constituent));
+
+err:
+    __wt_scr_free(session, &near);
+    __wt_scr_free(session, &far);
+    return (ret);
+}
+
+/*
+ * __clayered_probe_pending_bounded --
+ *     Probe a pending constituent, treating nothing found up to a limit as an alternate to probe
+ *     again from the next current key.
+ */
+static int
+__clayered_probe_pending_bounded(
+  WTI_CLAYERED_OP *op, WT_CURSOR *constituent, const WT_ITEM *limit, bool forward)
+{
+    WT_DECL_RET;
+
+    ret = __clayered_probe_pending(op, constituent, limit, forward);
+    if (ret == WT_NOTFOUND) {
+        op->alt_deferred = limit != NULL;
+        ret = 0;
+    }
+    return (ret);
+}
+
+/*
+ * __clayered_resolve_pending --
+ *     Probe constituents left pending by a positioning conflict, limited by the other constituent's
+ *     key, so a prepare conflict is reported only when the blocked key is the next merge result.
+ *     The walk anchor is kept for the retry, as the other constituent may have stepped past the
+ *     last returned key.
+ */
+static int
+__clayered_resolve_pending(WTI_CLAYERED_OP *op, bool forward)
+{
+    WT_CURSOR *other, *pending;
+    WT_DECL_RET;
+
+    if (op->ingest_pending && op->stable_pending) {
+        /*
+         * Neither constituent has a key to limit the other's probe: find stable's first key, then
+         * probe ingest up to it. A blocked stable key only wins if ingest has no readable key
+         * before it.
+         */
+        ret = __clayered_probe_pending(op, op->stable, NULL, forward);
+        if (ret == 0)
+            ret = __clayered_probe_pending_bounded(op, op->ingest, &op->stable->key, forward);
+        else if (ret == WT_NOTFOUND)
+            ret = __clayered_probe_pending_bounded(op, op->ingest, NULL, forward);
+        else if (ret == WT_PREPARE_CONFLICT) {
+            if ((ret = __clayered_probe_pending(op, op->ingest, NULL, forward)) == 0)
+                ret = __clayered_probe_pending_bounded(op, op->stable, &op->ingest->key, forward);
+            else if (ret == WT_NOTFOUND)
+                ret = WT_PREPARE_CONFLICT;
+        }
+    } else if (op->ingest_pending || op->stable_pending) {
+        pending = op->ingest_pending ? op->ingest : op->stable;
+        other = pending == op->ingest ? op->stable : op->ingest;
+        ret = __clayered_probe_pending_bounded(
+          op, pending, __clayered_constituent_positioned(other) ? &other->key : NULL, forward);
+    }
+
+    /* The current may have stepped past the last returned key: restore from the anchor. */
+    if (ret == WT_PREPARE_CONFLICT)
+        op->clayered->current_cursor = NULL;
+    return (ret);
 }
 
 /*
@@ -2075,11 +2292,10 @@ __clayered_restore_walk(WTI_CLAYERED_OP *op, bool forward)
     WT_STAT_CONN_DSRC_INCR(CUR2S(clayered), layered_curs_restore_walk);
     if (op->stable != NULL)
         WT_RET_NOTFOUND_OK(__clayered_position_constituent_at(
-          op, &clayered->prepare_blocked_key, op->stable, forward, inclusive));
+          op, &clayered->prepare_blocked_key, op->stable, forward, inclusive, inclusive));
     if (op->ingest != NULL)
         WT_RET_NOTFOUND_OK(__clayered_position_constituent_at(
-          op, &clayered->prepare_blocked_key, op->ingest, forward, inclusive));
-    clayered->prepare_blocked_key.size = 0;
+          op, &clayered->prepare_blocked_key, op->ingest, forward, inclusive, inclusive));
     return (0);
 }
 
@@ -2115,6 +2331,19 @@ __clayered_select_current(WTI_CLAYERED_OP *op, WT_CURSOR **currentp, WT_CURSOR *
 }
 
 /*
+ * __clayered_keeps_equal_alternate --
+ *     Return whether an alternate on the current key stays there when the current advances: the
+ *     current is blocked and the walk is not reversing away from it.
+ */
+static WT_INLINE bool
+__clayered_keeps_equal_alternate(WT_CURSOR *c_current, bool forward)
+{
+    return (!F_ISSET(c_current, WT_CURSTD_KEY_INT) &&
+      !F_ISSET((WT_CURSOR_BTREE *)c_current,
+        forward ? WT_CBT_ITERATE_RETRY_PREV : WT_CBT_ITERATE_RETRY_NEXT));
+}
+
+/*
  * __clayered_advance_equal_alternate --
  *     Advance an equal alternate when the current key is readable or the walk reverses away from a
  *     blocked key.
@@ -2130,9 +2359,7 @@ __clayered_advance_equal_alternate(
      * When current is blocked without an opposite-direction retry, retain the alternate: rollback
      * of a prepared ingest insert may expose the stable value at that key.
      */
-    if (!F_ISSET(c_current, WT_CURSTD_KEY_INT) &&
-      !F_ISSET((WT_CURSOR_BTREE *)c_current,
-        forward ? WT_CBT_ITERATE_RETRY_PREV : WT_CBT_ITERATE_RETRY_NEXT))
+    if (__clayered_keeps_equal_alternate(c_current, forward))
         return (0);
 
     int cmp;
@@ -2158,30 +2385,29 @@ __clayered_advance_positioned(WTI_CLAYERED_OP *op, uint32_t iter_flag, bool forw
 {
     WTI_CURSOR_LAYERED *clayered = op->clayered;
     WT_CURSOR *c_alternate, *c_current;
+    bool pending_inclusive;
 
     /* This path handles an already-positioned walk: at least one constituent must be positioned. */
     WT_ASSERT(CUR2S(clayered), __clayered_any_constituent_positioned(op));
 
     __clayered_select_current(op, &c_current, &c_alternate);
 
-    /* Re-read the last returned key on reversal to observe writes through other cursors. */
-    if (F_ISSET(clayered,
-          forward ? WTI_CLAYERED_ITERATE_ALT_BLOCKED_PREV :
-                    WTI_CLAYERED_ITERATE_ALT_BLOCKED_NEXT)) {
-        WT_RET(__wt_buf_set(CUR2S(clayered), &clayered->prepare_blocked_key, c_current->key.data,
-          c_current->key.size));
-        clayered->prepare_blocked_next = forward;
-        return (__clayered_restore_walk(op, forward));
-    }
+    /* A pending alternate includes the current key only where an equal alternate would stay. */
+    pending_inclusive = __clayered_keeps_equal_alternate(c_current, forward);
 
     /*
-     * Reposition the alternate when its cached position cannot be trusted.
+     * Reposition the alternate when its cached position cannot be trusted, or probe it from the
+     * current key after an earlier probe found nothing before the other constituent's key.
      *
      * FIXME-WT-17960: Changing the snapshot or read timestamp during a prepare-conflict stall can
      * still return a stale stable value when reversing.
      */
     if (!F_ISSET(clayered, iter_flag))
-        WT_RET_NOTFOUND_OK(__clayered_position_alternate(op, c_current, c_alternate, forward));
+        WT_RET_NOTFOUND_OK(
+          __clayered_position_alternate(op, c_current, c_alternate, forward, pending_inclusive));
+    else if (F_ISSET(clayered, WTI_CLAYERED_ITERATE_ALT_PENDING))
+        WT_RET(
+          __clayered_set_pending(op, &c_current->key, c_alternate, forward, pending_inclusive));
 
     WT_RET(__clayered_advance_equal_alternate(op, c_current, c_alternate, forward));
     return (__clayered_step(op, c_current, forward));
@@ -2204,28 +2430,21 @@ __clayered_iterate_finish(WTI_CLAYERED_OP *op, uint32_t iter_flag, bool fresh_st
     if (ret == 0) {
         __clayered_clear_walk(clayered);
         F_SET(clayered, iter_flag);
+        if (op->alt_deferred)
+            F_SET(clayered, WTI_CLAYERED_ITERATE_ALT_PENDING);
     } else if (ret == WT_PREPARE_CONFLICT && fresh_start)
         /*
          * Initial bounded positioning can conflict without retaining a key to retry from.
          */
         WT_TRET(__clayered_reset_cursors(clayered, false));
-    else if (ret == WT_PREPARE_CONFLICT) {
-        /* Retain the direction when alternate positioning leaves no key to retry from. */
-        if (clayered->current_cursor != NULL &&
-          F_ISSET(clayered->current_cursor, WT_CURSTD_KEY_INT)) {
-            if (!F_ISSET(clayered,
-                  WTI_CLAYERED_ITERATE_ALT_BLOCKED_NEXT | WTI_CLAYERED_ITERATE_ALT_BLOCKED_PREV))
-                F_SET(clayered,
-                  iter_flag == WTI_CLAYERED_ITERATE_NEXT ? WTI_CLAYERED_ITERATE_ALT_BLOCKED_NEXT :
-                                                           WTI_CLAYERED_ITERATE_ALT_BLOCKED_PREV);
-        }
-        __clayered_clear_iteration_context(clayered);
-    } else {
+    else {
         /*
          * The constituent-stepping helpers map WT_NOTFOUND to 0, so an error reaching here is never
-         * WT_NOTFOUND.
+         * WT_NOTFOUND. A prepare conflict here comes from a probe, which keeps the walk anchor.
          */
         WT_ASSERT(CUR2S(clayered), ret != WT_NOTFOUND);
+        WT_ASSERT(
+          CUR2S(clayered), ret != WT_PREPARE_CONFLICT || clayered->prepare_blocked_key.size != 0);
         __clayered_clear_iteration_context(clayered);
     }
     return (ret);
@@ -2259,7 +2478,10 @@ __clayered_iterate_finish(WTI_CLAYERED_OP *op, uint32_t iter_flag, bool fresh_st
  *     `__clayered_get_current` will determine which constituent cursor to return from.
  *
  * A prepare-blocked constituent participates in the merge with its retained key. Only the winning
- *     constituent can conflict; btree iteration handles retrying or reversing from that key.
+ *     constituent can conflict; btree iteration handles retrying or reversing from that key. A
+ *     constituent whose positioning conflicted without retaining a key is probed between the walk
+ *     anchor and the other constituent's key, and the walk restores from that anchor if the probe
+ *     conflicts.
  */
 static int
 __clayered_iterate_constituents(WTI_CLAYERED_OP *op, uint32_t iter_flag)
@@ -2269,10 +2491,15 @@ __clayered_iterate_constituents(WTI_CLAYERED_OP *op, uint32_t iter_flag)
 
     forward = (iter_flag == WTI_CLAYERED_ITERATE_NEXT);
     op->ingest_refreshed = op->stable_refreshed = false;
+    op->ingest_pending = op->stable_pending = op->alt_deferred = false;
 
     /* Retry a failed restore from its saved anchor before advancing either constituent. */
     if (op->clayered->prepare_blocked_key.size != 0) {
         ret = __clayered_restore_walk(op, forward);
+        if (ret == 0)
+            ret = __clayered_resolve_pending(op, forward);
+        if (ret == 0)
+            op->clayered->prepare_blocked_key.size = 0;
         return (__clayered_iterate_finish(op, iter_flag, false, ret));
     }
 
@@ -2291,8 +2518,11 @@ __clayered_iterate_constituents(WTI_CLAYERED_OP *op, uint32_t iter_flag)
     fresh_start = !__clayered_any_constituent_positioned(op);
     if (fresh_start)
         ret = __clayered_position_both(op, forward);
-    else
+    else {
         ret = __clayered_advance_positioned(op, iter_flag, forward);
+        if (ret == 0)
+            ret = __clayered_resolve_pending(op, forward);
+    }
 
     return (__clayered_iterate_finish(op, iter_flag, fresh_start, ret));
 }
