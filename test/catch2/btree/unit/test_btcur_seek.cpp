@@ -29,8 +29,8 @@ key(int rank)
 
 /*
  * open_with_data --
- *     Open a connection on a table of committed keys. Either leave the keys in the in-memory insert
- *     lists, or checkpoint and reopen so they are read back onto disk-image pages.
+ *     Open a connection on the committed keys, either in insert lists or, after a checkpoint and
+ *     reopen, on disk pages.
  */
 static std::unique_ptr<connection_wrapper>
 open_with_data(bool on_page)
@@ -66,7 +66,7 @@ open_with_data(bool on_page)
 
 /*
  * prepare --
- *     Prepare updates to the given keys in a transaction on its own session.
+ *     Prepare updates to the given keys on a separate session.
  */
 static WT_SESSION *
 prepare(connection_wrapper &conn, std::initializer_list<int> ranks)
@@ -89,7 +89,7 @@ prepare(connection_wrapper &conn, std::initializer_list<int> ranks)
 
 /*
  * reader --
- *     Open a cursor in a transaction reading above the prepare timestamp.
+ *     Open a cursor in a transaction that reads above the prepare timestamp.
  */
 static WT_CURSOR *
 reader(connection_wrapper &conn)
@@ -104,7 +104,7 @@ reader(connection_wrapper &conn)
 
 /*
  * seek --
- *     Seek from a key, returning the error and the key the cursor is on, including a blocked key.
+ *     Seek from a key, returning the error and the key the cursor is on.
  */
 static std::pair<int, std::string>
 seek(WT_CURSOR *cursor, int rank, bool next, bool inclusive)
@@ -140,7 +140,7 @@ TEST_CASE("Seek keeps its position on a prepared record and retries it", "[btcur
 {
     const bool on_page = GENERATE(false, true);
     const bool next = GENERATE(true, false);
-    /* Land on the prepared key exactly, or from a key just before it in the walk direction. */
+    /* Seek from the prepared key itself, or from just before it. */
     const bool exact = GENERATE(true, false);
     const int rank = exact ? 30 : (next ? 25 : 35);
 
@@ -150,7 +150,7 @@ TEST_CASE("Seek keeps its position on a prepared record and retries it", "[btcur
 
     CHECK(seek(cursor, rank, next, true) == std::make_pair(WT_PREPARE_CONFLICT, key(30)));
 
-    /* A retry reads the blocked record again rather than stepping past it. */
+    /* A retry re-reads the blocked record. */
     CHECK(step(cursor, next).first == WT_PREPARE_CONFLICT);
 
     REQUIRE(prepared->rollback_transaction(prepared, nullptr) == 0);
@@ -187,7 +187,7 @@ TEST_CASE("Seek honors the cursor's bounds", "[btcur_seek]")
     cursor->set_key(cursor, upper.c_str());
     REQUIRE(cursor->bound(cursor, "bound=upper,inclusive=true") == 0);
 
-    /* Records outside the bounds are not returned or read, including a prepared one. */
+    /* Nothing outside the bounds is returned or read, including a prepared record. */
     CHECK(seek(cursor, 20, true, true) == std::make_pair(0, key(30)));
     CHECK(seek(cursor, 40, true, false).first == WT_NOTFOUND);
 

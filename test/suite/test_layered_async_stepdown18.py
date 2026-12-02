@@ -31,8 +31,7 @@ from helper_disagg import disagg_test_class, gen_disagg_storages
 from wtscenario import make_scenarios
 
 # A search (or search_near) followed by a walk repositions the constituent the search did not
-# match, from the key the search landed on, regardless of which direction the walk then takes.
-# Searching a key just short of a prepared one, a walk toward it conflicts once, and a walk away
+# match, from the key the search landed on. A walk toward a prepared key conflicts once; a walk away
 # from it never reports it.
 @disagg_test_class
 class test_layered_async_stepdown18(wttest.WiredTigerTestCase):
