@@ -58,24 +58,19 @@ such retry per merge pass.
 When a prepare conflict leaves a constituent positioned, subsequent `next()` or `prev()` calls use
 that constituent's retained position to retry the blocked key or change direction. A conflict during
 initial bounded positioning that retains no key instead resets the walk for a fresh retry.
-Repositioning a constituent with `search_near()` can encounter a prepared key on either side of the
-search key, and the B-tree then drops the position. The constituent is instead probed with bounds
-from the repositioning key up to the other constituent's key, which the probe includes only for
-ingest because ties go to ingest. The probe reads no key the merge would not return first. If it
-finds nothing, the other constituent's key is returned and the next step probes again from that key.
-If it conflicts, the blocked key is the next result: the walk saves the key the probe started from
-and restores both constituents from it on the next attempt. Continuing includes that key only if the
-probe did, and reversing does the opposite, so a key returned before the conflict is read again and
-updates and removals by the same transaction are visible.
+Repositioning a constituent seeks from the key in the walk direction only, so it never reads a key
+on the other side. If the first key it reaches is blocked, the constituent keeps that position and
+joins the merge with it like any other blocked constituent, so readable keys in the other
+constituent that come first are still returned before the conflict.
 
-Setting bounds is rejected while either constituent or a saved walk anchor retains a position,
-including after a prepare conflict; clearing bounds remains allowed. A failed bound change preserves the previous bounds on
+Setting bounds is rejected while either constituent retains a position, including after a prepare
+conflict; clearing bounds remains allowed. A failed bound change preserves the previous bounds on
 the layered cursor and its constituents.
 
 Reopening blocked stable on a role change closes the cursor retaining its key. If ingest is current
 and retains a usable key, readable or prepare-blocked, invalidating the iteration flags makes stable
-reposition from ingest. Otherwise, unless a walk anchor is already saved, the layered cursor saves
-the blocked key and direction until both constituents can be restored.
+reposition from ingest. Otherwise, the layered cursor saves the blocked key and direction until both
+constituents can be restored.
 Resetting or starting a different cursor operation clears this saved walk state, including any key
 saved while reopening stable for that operation.
 

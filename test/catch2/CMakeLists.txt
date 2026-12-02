@@ -89,6 +89,7 @@ else()
         block/unit/test_extent_list_search.cpp
         block/unit/test_extent_list_insert_block.cpp
         block/unit/test_extent_list_merge_last.cpp
+        btree/unit/test_btcur_seek.cpp
         btree/unit/test_btree_cache_resident.cpp
         btree/unit/test_btree_eviction_enabled.cpp
         btree/unit/test_btree_read_trim_image.cpp
