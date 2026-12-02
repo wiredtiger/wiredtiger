@@ -171,6 +171,11 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
                     break
                 if outcome == 'conflict':
                     self.assertFalse(resolved, 'the walk conflicted again after resolution')
+                    # The walk keeps its position across the conflict, so bounds cannot be set.
+                    cursor.set_key(self.key(60))
+                    self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
+                        lambda: cursor.bound('bound=upper' if self.forward else 'bound=lower'),
+                        '/setting bounds on a positioned cursor/')
                     resolve()
 
             expected = [(self.key(50), other_value)]
