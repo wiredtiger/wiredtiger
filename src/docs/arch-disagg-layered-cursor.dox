@@ -64,11 +64,12 @@ from the repositioning key up to the other constituent's key, which the probe in
 ingest because ties go to ingest. The probe reads no key the merge would not return first. If it
 finds nothing, the other constituent's key is returned and the next step probes again from that key.
 If it conflicts, the blocked key is the next result: the walk saves the key the probe started from
-and restores both constituents from it on the next attempt, excluding that key when continuing and
-including it when reversing, so updates and removals by the same transaction are visible.
+and restores both constituents from it on the next attempt. Continuing includes that key only if the
+probe did, and reversing does the opposite, so a key returned before the conflict is read again and
+updates and removals by the same transaction are visible.
 
-Setting bounds is rejected while either constituent retains a position, including after a prepare
-conflict; clearing bounds remains allowed. A failed bound change preserves the previous bounds on
+Setting bounds is rejected while either constituent or a saved walk anchor retains a position,
+including after a prepare conflict; clearing bounds remains allowed. A failed bound change preserves the previous bounds on
 the layered cursor and its constituents.
 
 Reopening blocked stable on a role change closes the cursor retaining its key. If ingest is current
