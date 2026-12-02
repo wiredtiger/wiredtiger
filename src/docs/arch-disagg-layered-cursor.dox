@@ -58,10 +58,9 @@ such retry per merge pass.
 When a prepare conflict leaves a constituent positioned, subsequent `next()` or `prev()` calls use
 that constituent's retained position to retry the blocked key or change direction. A conflict during
 initial bounded positioning that retains no key instead resets the walk for a fresh retry.
-Repositioning a constituent seeks from the key in the walk direction only, so it never reads a key
-on the other side. If the first key it reaches is blocked, the constituent keeps that position and
-joins the merge with it like any other blocked constituent, so readable keys in the other
-constituent that come first are still returned before the conflict.
+Repositioning a constituent only reads keys in the walk direction. If the first key it reaches is
+blocked, the constituent keeps that position and joins the merge like any blocked constituent, so
+earlier readable keys in the other constituent are still returned first.
 
 Setting bounds is rejected while either constituent retains a position, including after a prepare
 conflict; clearing bounds remains allowed. A failed bound change preserves the previous bounds on

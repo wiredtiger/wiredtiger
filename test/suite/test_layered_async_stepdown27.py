@@ -31,10 +31,8 @@ from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
 
-# A walk continuing after a write through another cursor in its transaction, or after a search,
-# reports a prepare conflict only once the prepared key is the next result. A readable key in the
-# other constituent that comes first is returned before the conflict, and a prepared key behind
-# the walk is never reported.
+# After a write through another cursor or a search, a walk reports a prepare conflict only when the
+# prepared key is the next result.
 @disagg_test_class
 class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     conn_config = 'statistics=(all),precise_checkpoint=true,' \
@@ -45,10 +43,8 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
         ('next', dict(forward=True)),
         ('prev', dict(forward=False)),
     ]
-    # Ahead: the prepared key lies past the other constituent's next key, which comes first.
-    # Behind: the prepared key precedes the search key, so the walk never reaches it; a walk from
-    # the start would block on it first, so this only follows a search. A prepare on stable, written
-    # before the step-down timestamp, is resolved by rollback, so commit is covered on ingest.
+    # Ahead: the prepared key follows the other constituent's next key. Behind: it precedes the
+    # search key and is never reached. A stable prepare can only roll back, so commit uses ingest.
     cases = [
         ('write', dict(stable_blocked=True, entry='write', ahead=True, commit=False)),
         ('search', dict(stable_blocked=True, entry='search', ahead=True, commit=False)),
@@ -128,7 +124,7 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
             if self.entry == 'write':
                 for rank, value in ((10, blocked_value), (20, blocked_value), (30, other_value)):
                     self.assertEqual(self.step(cursor), (self.key(rank), value))
-                # Write a key the walk has already passed.
+                # A write through another cursor makes the walk reposition; use a passed key.
                 writer = self.session.open_cursor(self.uri)
                 writer[self.key(1)] = 'written'
                 writer.close()
@@ -150,9 +146,8 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
                 if outcome == 'conflict':
                     self.assertFalse(resolved, 'the walk conflicted again after resolution')
                     if self.write_while_blocked:
-                        # The walk's own transaction writes a key between the last returned key
-                        # and the blocked one. As with a btree cursor blocked there, that key is
-                        # behind the walk's position, so continuing does not return it.
+                        # As with a btree cursor, a key written behind the blocked position is
+                        # not returned.
                         writer = self.session.open_cursor(self.uri)
                         writer[self.key(60)] = 'written'
                         writer.close()
@@ -168,7 +163,7 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
             self.assertEqual(actual, expected)
 
             if self.write_while_blocked:
-                # The write is visible to the transaction; the walk had passed its position.
+                # The write is visible; the walk had already passed it.
                 probe = self.session.open_cursor(self.uri)
                 probe.set_key(self.key(60))
                 self.assertEqual(probe.search(), 0)
