@@ -204,15 +204,13 @@ The usual flow of asynchronous step-down is:
 
 @subsubsection disagg_role_management_rollbacks Rollbacks during step-down
 
-Some transactions that overlap an asynchronous step-down receive WT_ROLLBACK:
+A write transaction that began before N was set receives WT_ROLLBACK if it straddles setting the
+step-down timestamp. See @ref error_handling for rollback handling.
 
-- A write transaction that began before N was set receives WT_ROLLBACK if it straddles setting the
-step-down timestamp.
-- A transaction without a read timestamp whose snapshot spans the step-down reconfiguration
-  receives WT_ROLLBACK. Transactions with a read timestamp continue across the reconfiguration,
-  and positioned read cursors remain usable.
-
-See @ref error_handling for rollback handling.
+Read transactions continue across the step-down reconfiguration, with or without a read
+timestamp, and positioned read cursors remain usable. While a transaction without a read
+timestamp that began before the reconfiguration is active, the node does not adopt a newer
+checkpoint.
 
 @subsection disagg_role_management_schema Schema operations during step-down
 

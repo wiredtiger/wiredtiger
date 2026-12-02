@@ -1802,10 +1802,6 @@ __wti_disagg_deferred_pickup_server_create(WT_SESSION_IMPL *session)
 
     WT_ERR(__wt_open_internal_session(
       conn, "disagg-pickup-server", false, 0, 0, &disagg->deferred_pickup_session));
-    /* The condition variable survives a server stop: see the comment in the destroy function. */
-    if (disagg->deferred_pickup_cond == NULL)
-        WT_ERR(__wt_cond_alloc(disagg->deferred_pickup_session, "disagg deferred pickup",
-          &disagg->deferred_pickup_cond));
     WT_ERR(__wt_thread_create(disagg->deferred_pickup_session, &disagg->deferred_pickup_tid,
       __disagg_deferred_pickup_server, disagg->deferred_pickup_session));
     disagg->deferred_pickup_tid_set = true;
@@ -2176,9 +2172,10 @@ __disagg_pick_up_checkpoint(
      * so that if this node later steps up its base write generation already sits past the former
      * leader's generations and a checkpoint it then reopens is recognized as belonging to an
      * earlier generation range. A follower reads foreign checkpoints correctly regardless of this
-     * value because it resets their ids on open by role; a checkpoint written before the high-water
-     * mark was recorded (an upgrade) carries no aggregate to adopt, so remember that a node
-     * becoming leader must derive the base write generation from its local metadata instead.
+     * value because it resets the ids of a picked-up checkpoint on open; a checkpoint written
+     * before the high-water mark was recorded (an upgrade) carries no aggregate to adopt, so
+     * remember that a node becoming leader must derive the base write generation from its local
+     * metadata instead.
      *
      * Concurrency: we hold the checkpoint lock, the only writer of the base write generation once
      * followers are active; the base write generation is monotonic.
@@ -2197,6 +2194,9 @@ __disagg_pick_up_checkpoint(
         conn->disaggregated_storage.base_write_gen_missing = false;
     } else
         conn->disaggregated_storage.base_write_gen_missing = true;
+
+    /* The ids of a picked-up checkpoint mean nothing here: views opened from now on reset them. */
+    conn->disaggregated_storage.last_checkpoint_picked_up = true;
 
     /* Load crypt key data with the key provider extension, if any. */
     WT_ERR_MSG_CHK(session, __wti_disagg_load_crypt_key(session, &metadata),
