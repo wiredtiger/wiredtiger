@@ -1890,6 +1890,15 @@ methods = {
     Config('next_random_seed', '0', r'''
         configure the cursor to set an initial random seed when using \c next_random configuration.
         This is used for testing purposes only. See @ref cursor_random for details'''),
+    Config('prefetch', '', r'''
+        configure pre-fetching of pages from disk into the cache for this cursor''',
+        type='category', subconfig=[
+        Config('enabled', '', r'''
+            whether pre-fetch is enabled for this cursor. If not set, the cursor uses the
+            session's \c prefetch setting. Pre-fetching cannot be enabled on the session or
+            a cursor if it is configured as unavailable on the connection''',
+            type='boolean'),
+        ]),
     Config('raw', 'false', r'''
         ignore the encodings for the key and value, manage data as if the formats were \c "u".
         See @ref cursor_raw for details''',
