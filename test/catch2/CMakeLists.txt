@@ -96,6 +96,7 @@ else()
         cursors/unit/test_cursor_next_raw_key_value_batch.cpp
         cursors/unit/test_curstat_size.cpp
         cursors/unit/test_layered_op.cpp
+        cursors/unit/test_session_prefetch_check.cpp
         ext/test_key_provider.cpp
         ext/test_key_provider_header.cpp
         ext/test_checkpoint_meta_version.cpp
@@ -175,6 +176,11 @@ create_test_executable(catch2-unittests
     LIBS
         Catch2::Catch2
     CXX
+)
+
+# FIXME-WT-18597: Catch2 v2 uses std::nothrow without including <new>.
+target_compile_options(catch2-unittests
+    PRIVATE $<IF:$<BOOL:${MSVC_CXX_COMPILER}>,/FInew,-include new>
 )
 
 if(NOT HAVE_BUILTIN_EXTENSION_KEY_PROVIDER)
