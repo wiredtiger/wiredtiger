@@ -2079,11 +2079,11 @@ __clayered_probe_pending(
 {
     WTI_CURSOR_LAYERED *clayered = op->clayered;
     WT_SESSION_IMPL *session = CUR2S(clayered);
-    WT_DECL_ITEM(far);
-    WT_DECL_ITEM(near);
+    WT_DECL_ITEM(anchor_copy);
+    WT_DECL_ITEM(limit_copy);
     WT_DECL_RET;
-    WT_ITEM *anchor, *far_bound, *near_bound, saved_lower, saved_upper;
-    uint64_t far_flag, far_inclusive_flag, near_flag, near_inclusive_flag, saved_flags;
+    WT_ITEM *anchor, *anchor_bound, *limit_bound, saved_lower, saved_upper;
+    uint64_t anchor_flag, anchor_inclusive_flag, limit_flag, limit_inclusive_flag, saved_flags;
     int cmp;
     const bool anchor_inclusive = forward == clayered->prepare_blocked_next;
     const bool limit_inclusive = constituent == op->ingest;
@@ -2111,44 +2111,44 @@ __clayered_probe_pending(
      * application set. Swap owned copies into the bound items, so swapping the application's bounds
      * back cannot fail.
      */
-    WT_ERR(__wt_scr_alloc(session, anchor->size, &near));
-    WT_ERR(__wt_buf_set(session, near, anchor->data, anchor->size));
+    WT_ERR(__wt_scr_alloc(session, anchor->size, &anchor_copy));
+    WT_ERR(__wt_buf_set(session, anchor_copy, anchor->data, anchor->size));
     if (limit != NULL) {
-        WT_ERR(__wt_scr_alloc(session, limit->size, &far));
-        WT_ERR(__wt_buf_set(session, far, limit->data, limit->size));
+        WT_ERR(__wt_scr_alloc(session, limit->size, &limit_copy));
+        WT_ERR(__wt_buf_set(session, limit_copy, limit->data, limit->size));
     }
 
     if (forward) {
-        near_bound = &constituent->lower_bound;
-        near_flag = WT_CURSTD_BOUND_LOWER;
-        near_inclusive_flag = WT_CURSTD_BOUND_LOWER_INCLUSIVE;
-        far_bound = &constituent->upper_bound;
-        far_flag = WT_CURSTD_BOUND_UPPER;
-        far_inclusive_flag = WT_CURSTD_BOUND_UPPER_INCLUSIVE;
+        anchor_bound = &constituent->lower_bound;
+        anchor_flag = WT_CURSTD_BOUND_LOWER;
+        anchor_inclusive_flag = WT_CURSTD_BOUND_LOWER_INCLUSIVE;
+        limit_bound = &constituent->upper_bound;
+        limit_flag = WT_CURSTD_BOUND_UPPER;
+        limit_inclusive_flag = WT_CURSTD_BOUND_UPPER_INCLUSIVE;
     } else {
-        near_bound = &constituent->upper_bound;
-        near_flag = WT_CURSTD_BOUND_UPPER;
-        near_inclusive_flag = WT_CURSTD_BOUND_UPPER_INCLUSIVE;
-        far_bound = &constituent->lower_bound;
-        far_flag = WT_CURSTD_BOUND_LOWER;
-        far_inclusive_flag = WT_CURSTD_BOUND_LOWER_INCLUSIVE;
+        anchor_bound = &constituent->upper_bound;
+        anchor_flag = WT_CURSTD_BOUND_UPPER;
+        anchor_inclusive_flag = WT_CURSTD_BOUND_UPPER_INCLUSIVE;
+        limit_bound = &constituent->lower_bound;
+        limit_flag = WT_CURSTD_BOUND_LOWER;
+        limit_inclusive_flag = WT_CURSTD_BOUND_LOWER_INCLUSIVE;
     }
 
     saved_flags = F_MASK(constituent, WT_CURSTD_BOUND_ALL);
     saved_lower = constituent->lower_bound;
     saved_upper = constituent->upper_bound;
 
-    *near_bound = *near;
-    F_CLR(constituent, near_inclusive_flag);
-    F_SET(constituent, near_flag);
+    *anchor_bound = *anchor_copy;
+    F_CLR(constituent, anchor_inclusive_flag);
+    F_SET(constituent, anchor_flag);
     if (anchor_inclusive)
-        F_SET(constituent, near_inclusive_flag);
-    if (far != NULL) {
-        *far_bound = *far;
-        F_CLR(constituent, far_inclusive_flag);
-        F_SET(constituent, far_flag);
+        F_SET(constituent, anchor_inclusive_flag);
+    if (limit_copy != NULL) {
+        *limit_bound = *limit_copy;
+        F_CLR(constituent, limit_inclusive_flag);
+        F_SET(constituent, limit_flag);
         if (limit_inclusive)
-            F_SET(constituent, far_inclusive_flag);
+            F_SET(constituent, limit_inclusive_flag);
     }
 
     ret = __clayered_constituent_iter(constituent, forward);
@@ -2165,8 +2165,8 @@ __clayered_probe_pending(
         WT_TRET(constituent->reset(constituent));
 
 err:
-    __wt_scr_free(session, &near);
-    __wt_scr_free(session, &far);
+    __wt_scr_free(session, &anchor_copy);
+    __wt_scr_free(session, &limit_copy);
     return (ret);
 }
 
@@ -2872,13 +2872,17 @@ __clayered_bound(WT_CURSOR *cursor, const char *config)
     WT_ERR(__wt_conf_compile_api_call(session, WT_CONFIG_REF(session, WT_CURSOR_bound),
       WT_CONFIG_ENTRY_WT_CURSOR_bound, config, &_conf, sizeof(_conf), &conf));
 
-    /* A prepare conflict can retain a position without a public internal key. */
+    /*
+     * A prepare conflict can retain a position without a public internal key, either in a
+     * constituent or as a walk anchor.
+     */
     ingest = (WT_CURSOR_BTREE *)clayered->ingest_cursor;
     stable = (WT_CURSOR_BTREE *)clayered->stable_cursor;
     WT_ERR(__wt_conf_gets(session, conf, action, &cval));
     if (WT_CONF_STRING_MATCH(set, cval) &&
       ((ingest != NULL && WT_CURSOR_IS_POSITIONED(ingest)) ||
-        (stable != NULL && WT_CURSOR_IS_POSITIONED(stable))))
+        (stable != NULL && WT_CURSOR_IS_POSITIONED(stable)) ||
+        clayered->prepare_blocked_key.size != 0))
         WT_ERR_MSG(session, EINVAL, "setting bounds on a positioned cursor is not allowed");
 
     WT_ERR(__wt_cursor_bounds_save(session, cursor, &saved_bounds));
