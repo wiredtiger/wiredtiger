@@ -413,8 +413,7 @@ err:
 
 /*
  * __wti_curfile_seek --
- *     Position a btree cursor on the first record at or past a key in a direction, keeping the
- *     position on a prepare conflict. See __wt_btcur_seek.
+ *     WT_CURSOR wrapper for __wt_btcur_seek.
  */
 int
 __wti_curfile_seek(WT_CURSOR *cursor, const WT_ITEM *key, bool next, bool inclusive)

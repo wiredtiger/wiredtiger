@@ -1947,8 +1947,8 @@ __wt_layered_truncate(WT_TRUNCATE_INFO *trunc_info)
 
 /*
  * __clayered_position_constituent_at --
- *     Position a constituent cursor at, or strictly past, a key in the walk direction. A record
- *     blocked by a prepared update keeps its position and joins the merge as a candidate.
+ *     Position a constituent cursor at, or strictly past, a key in the walk direction. A blocked
+ *     record keeps its position and joins the merge.
  */
 static int
 __clayered_position_constituent_at(
@@ -1967,9 +1967,8 @@ __clayered_position_constituent_at(
     ret = __wti_curfile_seek(constituent, key, forward, inclusive);
 
     /*
-     * With read-uncommitted isolation, a record inserted after the seek searched the tree can
-     * appear on the wrong side of the key: step past it, or report a conflict on it rather than
-     * merge it.
+     * With read-uncommitted isolation a concurrent insert can appear on the wrong side of the key:
+     * step past it, or report it if it is blocked.
      */
     while ((ret == 0 || ret == WT_PREPARE_CONFLICT) &&
       session->txn->isolation == WT_ISO_READ_UNCOMMITTED &&
