@@ -68,16 +68,24 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
         ('unbounded', dict(bounded=False)),
         ('bounded', dict(bounded=True)),
     ]
+    # Whether the walk's own transaction writes a key between the last returned key and the blocked
+    # one while blocked. As with a btree cursor blocked there, that key is behind the walk's
+    # position, so continuing does not return it.
+    blocked_writes = [
+        ('no_blocked_write', dict(write_while_blocked=False)),
+        ('blocked_write', dict(write_while_blocked=True)),
+    ]
     # A walk from the start conflicts on a prepared key behind the continuation point before it
     # gets there, so the behind layout only follows a search. A prepare on stable, written before
     # the step-down timestamp, is resolved by rollback. A search_near that misses ingest conflicts
     # on its own when ingest holds the prepared key, so search_near only enters on stable blocks.
     scenarios = make_scenarios(gen_disagg_storages(disagg_only=True), directions,
-        blocked_constituents, entries, layouts, resolutions, bounds,
+        blocked_constituents, entries, layouts, resolutions, bounds, blocked_writes,
         include=lambda _, s: (s['ahead'] or (s['entry'] != 'write' and not s['commit'])) and
             (not s['bounded'] or (s['ahead'] and s['entry'] == 'write')) and
             not (s['stable_blocked'] and s['commit']) and
-            (s['stable_blocked'] or s['entry'] != 'search_near'))
+            (s['stable_blocked'] or s['entry'] != 'search_near') and
+            (not s['write_while_blocked'] or (s['ahead'] and not s['bounded'])))
 
     test_name = __qualname__
     uri = f'layered:{test_name}'
@@ -171,6 +179,13 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
                     break
                 if outcome == 'conflict':
                     self.assertFalse(resolved, 'the walk conflicted again after resolution')
+                    # Retrying before resolution reports the conflict again rather than skipping.
+                    self.assertEqual(self.step(cursor), 'conflict')
+                    if self.write_while_blocked:
+                        writer = self.session.open_cursor(self.uri)
+                        writer[self.key(60)] = 'written'
+                        writer.close()
+                        self.assertEqual(self.step(cursor), 'conflict')
                     # The walk keeps its position across the conflict, so bounds cannot be set.
                     cursor.set_key(self.key(60))
                     self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
@@ -186,6 +201,14 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
                     expected.append((self.key(90), blocked_value))
             expected.append('notfound')
             self.assertEqual(actual, expected)
+
+            if self.write_while_blocked:
+                # The write is visible to the transaction; the walk had passed its position.
+                probe = self.session.open_cursor(self.uri)
+                probe.set_key(self.key(60))
+                self.assertEqual(probe.search(), 0)
+                self.assertEqual(probe.get_value(), 'written')
+                probe.close()
         finally:
             self.session.rollback_transaction()
             cursor.close()
