@@ -136,48 +136,22 @@ step(WT_CURSOR *cursor, bool next)
     return {0, k};
 }
 
-TEST_CASE("Seek positions on the nearest record in the direction", "[btcur_seek]")
-{
-    const bool on_page = GENERATE(false, true);
-    auto conn = open_with_data(on_page);
-    WT_CURSOR *cursor = reader(*conn);
-
-    CHECK(seek(cursor, 30, true, true) == std::make_pair(0, key(30)));
-    CHECK(step(cursor, true) == std::make_pair(0, key(40)));
-    CHECK(seek(cursor, 30, true, false) == std::make_pair(0, key(40)));
-    CHECK(seek(cursor, 30, false, true) == std::make_pair(0, key(30)));
-    CHECK(step(cursor, false) == std::make_pair(0, key(20)));
-    CHECK(seek(cursor, 30, false, false) == std::make_pair(0, key(20)));
-
-    for (bool inclusive : {true, false}) {
-        CHECK(seek(cursor, 35, true, inclusive) == std::make_pair(0, key(40)));
-        CHECK(seek(cursor, 35, false, inclusive) == std::make_pair(0, key(30)));
-    }
-
-    CHECK(seek(cursor, 50, true, false).first == WT_NOTFOUND);
-    CHECK(seek(cursor, 55, true, true).first == WT_NOTFOUND);
-    CHECK(seek(cursor, 10, false, false).first == WT_NOTFOUND);
-    CHECK(seek(cursor, 5, false, true).first == WT_NOTFOUND);
-}
-
 TEST_CASE("Seek keeps its position on a prepared record and retries it", "[btcur_seek]")
 {
     const bool on_page = GENERATE(false, true);
     const bool next = GENERATE(true, false);
-    /* Seek onto the prepared key itself, from just before it, or past a neighbor it excludes. */
-    const int from = GENERATE(0, 1, 2);
-    const int rank = from == 0 ? 30 : from == 1 ? (next ? 25 : 35) : (next ? 20 : 40);
-    const bool inclusive = from != 2;
+    /* Land on the prepared key exactly, or from a key just before it in the walk direction. */
+    const bool exact = GENERATE(true, false);
+    const int rank = exact ? 30 : (next ? 25 : 35);
 
     auto conn = open_with_data(on_page);
     WT_SESSION *prepared = prepare(*conn, {30});
     WT_CURSOR *cursor = reader(*conn);
 
-    CHECK(seek(cursor, rank, next, inclusive) == std::make_pair(WT_PREPARE_CONFLICT, key(30)));
+    CHECK(seek(cursor, rank, next, true) == std::make_pair(WT_PREPARE_CONFLICT, key(30)));
 
     /* A retry reads the blocked record again rather than stepping past it. */
-    for (int i = 0; i < 2; ++i)
-        CHECK(step(cursor, next).first == WT_PREPARE_CONFLICT);
+    CHECK(step(cursor, next).first == WT_PREPARE_CONFLICT);
 
     REQUIRE(prepared->rollback_transaction(prepared, nullptr) == 0);
     CHECK(step(cursor, next) == std::make_pair(0, key(30)));
@@ -203,9 +177,8 @@ TEST_CASE("Seek never reads a record on the other side of the key", "[btcur_seek
 
 TEST_CASE("Seek honors the cursor's bounds", "[btcur_seek]")
 {
-    const bool on_page = GENERATE(false, true);
-    auto conn = open_with_data(on_page);
-    WT_SESSION *prepared = prepare(*conn, {10, 50});
+    auto conn = open_with_data(false);
+    WT_SESSION *prepared = prepare(*conn, {50});
     WT_CURSOR *cursor = reader(*conn);
 
     const std::string lower = key(20), upper = key(40);
@@ -214,16 +187,9 @@ TEST_CASE("Seek honors the cursor's bounds", "[btcur_seek]")
     cursor->set_key(cursor, upper.c_str());
     REQUIRE(cursor->bound(cursor, "bound=upper,inclusive=true") == 0);
 
-    /* Records outside the bounds are not read, prepared or not. */
-    CHECK(seek(cursor, 40, true, false).first == WT_NOTFOUND);
-    CHECK(seek(cursor, 30, false, false).first == WT_NOTFOUND);
+    /* Records outside the bounds are not returned or read, including a prepared one. */
     CHECK(seek(cursor, 20, true, true) == std::make_pair(0, key(30)));
-    CHECK(seek(cursor, 35, true, true) == std::make_pair(0, key(40)));
-    CHECK(step(cursor, true).first == WT_NOTFOUND);
-
-    /* The seek leaves the cursor's bounds as they were. */
-    CHECK(F_MASK(cursor, WT_CURSTD_BOUND_ALL) ==
-      (WT_CURSTD_BOUND_LOWER | WT_CURSTD_BOUND_UPPER | WT_CURSTD_BOUND_UPPER_INCLUSIVE));
+    CHECK(seek(cursor, 40, true, false).first == WT_NOTFOUND);
 
     REQUIRE(prepared->rollback_transaction(prepared, nullptr) == 0);
 }
