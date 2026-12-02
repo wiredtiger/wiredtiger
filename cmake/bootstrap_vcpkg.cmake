@@ -1,4 +1,4 @@
-# Use an existing vcpkg installation or bootstrap one in the build directory.
+# Use an existing vcpkg installation or bootstrap one in the source checkout.
 # Include this script before the first project() call initializes the toolchain.
 
 if(CMAKE_TOOLCHAIN_FILE)
@@ -7,16 +7,13 @@ if(CMAKE_TOOLCHAIN_FILE)
 endif()
 
 # Look for an existing vcpkg installation.
-if(NOT "$ENV{VCPKG_ROOT}" STREQUAL "")
-    set(_vcpkg_root "$ENV{VCPKG_ROOT}")
-elseif(EXISTS "${CMAKE_CURRENT_BINARY_DIR}/vcpkg-src")
-    set(_vcpkg_root "${CMAKE_CURRENT_BINARY_DIR}/vcpkg-src")
-endif()
-
-if(_vcpkg_root)
-    set(CMAKE_TOOLCHAIN_FILE "${_vcpkg_root}/scripts/buildsystems/vcpkg.cmake")
-    return()
-endif()
+set(_search_paths "$ENV{VCPKG_ROOT}" "${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg")
+foreach(_dir IN LISTS _search_paths)
+    if(IS_DIRECTORY "${_dir}")
+        set(CMAKE_TOOLCHAIN_FILE "${_dir}/scripts/buildsystems/vcpkg.cmake")
+        return()
+    endif()
+endforeach()
 
 # Fetch the vcpkg registry.
 include(FetchContent)
@@ -24,7 +21,8 @@ set(_vcpkg_release "2026.10.16")
 FetchContent_Populate(
     vcpkg
     GIT_REPOSITORY https://github.com/microsoft/vcpkg.git
-    GIT_TAG "${_vcpkg_release}")
+    GIT_TAG "${_vcpkg_release}"
+    SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg")
 
 # Bootstrap vcpkg. This script downloads a pre-built binary if available,
 # otherwise builds it from source.
