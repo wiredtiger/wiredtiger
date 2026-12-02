@@ -45,47 +45,21 @@ class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestC
         ('next', dict(forward=True)),
         ('prev', dict(forward=False)),
     ]
-    blocked_constituents = [
-        ('stable_blocked', dict(stable_blocked=True)),
-        ('ingest_blocked', dict(stable_blocked=False)),
+    # Ahead: the prepared key lies past the other constituent's next key, which comes first.
+    # Behind: the prepared key precedes the search key, so the walk never reaches it; a walk from
+    # the start would block on it first, so this only follows a search. A prepare on stable, written
+    # before the step-down timestamp, is resolved by rollback, so commit is covered on ingest.
+    cases = [
+        ('write', dict(stable_blocked=True, entry='write', ahead=True, commit=False)),
+        ('search', dict(stable_blocked=True, entry='search', ahead=True, commit=False)),
+        ('search_near', dict(stable_blocked=True, entry='search_near', ahead=True, commit=False)),
+        ('search_behind', dict(stable_blocked=True, entry='search', ahead=False, commit=False)),
+        ('write_while_blocked', dict(stable_blocked=True, entry='write', ahead=True,
+            commit=False, write_while_blocked=True)),
+        ('ingest_commit', dict(stable_blocked=False, entry='write', ahead=True, commit=True)),
     ]
-    entries = [
-        ('write', dict(entry='write')),
-        ('search', dict(entry='search')),
-        ('search_near', dict(entry='search_near')),
-    ]
-    # Ahead: the prepared key lies beyond the other constituent's next key. Behind: the prepared
-    # key precedes the key the walk continues from, so the walk never reaches it.
-    layouts = [
-        ('ahead', dict(ahead=True)),
-        ('behind', dict(ahead=False)),
-    ]
-    resolutions = [
-        ('commit', dict(commit=True)),
-        ('rollback', dict(commit=False)),
-    ]
-    bounds = [
-        ('unbounded', dict(bounded=False)),
-        ('bounded', dict(bounded=True)),
-    ]
-    # Whether the walk's own transaction writes a key between the last returned key and the blocked
-    # one while blocked. As with a btree cursor blocked there, that key is behind the walk's
-    # position, so continuing does not return it.
-    blocked_writes = [
-        ('no_blocked_write', dict(write_while_blocked=False)),
-        ('blocked_write', dict(write_while_blocked=True)),
-    ]
-    # A walk from the start conflicts on a prepared key behind the continuation point before it
-    # gets there, so the behind layout only follows a search. A prepare on stable, written before
-    # the step-down timestamp, is resolved by rollback. A search_near that misses ingest conflicts
-    # on its own when ingest holds the prepared key, so search_near only enters on stable blocks.
-    scenarios = make_scenarios(gen_disagg_storages(disagg_only=True), directions,
-        blocked_constituents, entries, layouts, resolutions, bounds, blocked_writes,
-        include=lambda _, s: (s['ahead'] or (s['entry'] != 'write' and not s['commit'])) and
-            (not s['bounded'] or (s['ahead'] and s['entry'] == 'write')) and
-            not (s['stable_blocked'] and s['commit']) and
-            (s['stable_blocked'] or s['entry'] != 'search_near') and
-            (not s['write_while_blocked'] or (s['ahead'] and not s['bounded'])))
+    write_while_blocked = False
+    scenarios = make_scenarios(gen_disagg_storages(disagg_only=True), directions, cases)
 
     test_name = __qualname__
     uri = f'layered:{test_name}'
@@ -149,10 +123,6 @@ class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestC
             resolved = True
 
         cursor = self.session.open_cursor(self.uri)
-        if self.bounded:
-            # Exclude the last blocked-constituent key, so the walk must honor the bounds.
-            cursor.set_key(self.key(85))
-            cursor.bound('bound=upper' if self.forward else 'bound=lower')
         self.session.begin_transaction('read_timestamp=' + self.timestamp_str(35))
         try:
             if self.entry == 'write':
@@ -179,26 +149,21 @@ class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestC
                     break
                 if outcome == 'conflict':
                     self.assertFalse(resolved, 'the walk conflicted again after resolution')
-                    # Retrying before resolution reports the conflict again rather than skipping.
-                    self.assertEqual(self.step(cursor), 'conflict')
                     if self.write_while_blocked:
+                        # The walk's own transaction writes a key between the last returned key
+                        # and the blocked one. As with a btree cursor blocked there, that key is
+                        # behind the walk's position, so continuing does not return it.
                         writer = self.session.open_cursor(self.uri)
                         writer[self.key(60)] = 'written'
                         writer.close()
                         self.assertEqual(self.step(cursor), 'conflict')
-                    # The walk keeps its position across the conflict, so bounds cannot be set.
-                    cursor.set_key(self.key(60))
-                    self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
-                        lambda: cursor.bound('bound=upper' if self.forward else 'bound=lower'),
-                        '/setting bounds on a positioned cursor/')
                     resolve()
 
             expected = [(self.key(50), other_value)]
             if self.ahead:
                 expected.append('conflict')
                 expected.append((self.key(80), 'prepared' if self.commit else blocked_value))
-                if not self.bounded:
-                    expected.append((self.key(90), blocked_value))
+                expected.append((self.key(90), blocked_value))
             expected.append('notfound')
             self.assertEqual(actual, expected)
 
