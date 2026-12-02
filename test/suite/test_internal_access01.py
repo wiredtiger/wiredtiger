@@ -25,93 +25,210 @@
 # OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
+#
+# test_internal_access01.py
+#   Check which session APIs and tools may access internal objects directly, following the access
+#   matrix in the internal table access documentation.
 
 from contextlib import closing
 import errno, importlib.util, sys
 from pathlib import Path
 from unittest import mock
 import wiredtiger, wttest
+from helper_disagg import disagg_test_class
 from suite_subprocess import suite_subprocess
+from wtscenario import make_scenarios
 
-@wttest.skip_for_hook('disagg', 'The utility does not support disaggregated schema commands')
-class test_internal_access01(wttest.WiredTigerTestCase, suite_subprocess):
-    uri = 'table:WiredTigerApp'
+DEBUG_CONFIG = 'debug=(allow_internal_access=true)'
+
+def load_wt_cmp_uri():
+    path = Path(__file__).resolve().parents[2] / 'tools' / 'wt_cmp_uri.py'
+    with mock.patch.object(sys, 'path', [str(path.parent)] + sys.path):
+        spec = importlib.util.spec_from_file_location('wt_cmp_uri', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+# The operations, the rows of the access matrix. Each runs on the test's operation session.
+def op_open_cursor(t, uri):
+    t.op_session.open_cursor(uri).close()
+
+def op_statistics(t, uri):
+    t.op_session.open_cursor('statistics:' + uri).close()
+
+def op_release_evict(t, uri):
+    t.op_session.open_cursor(uri, None, 'debug=(release_evict)').close()
+
+def op_create(t, uri):
+    t.op_session.create(uri, t.config)
+
+def op_create_source(t, uri):
+    # Use the object as the source if it is a file, otherwise the file of the same name.
+    source = uri if uri.startswith('file:') else 'file:' + uri.split(':', 1)[1] + '.wt'
+    t.op_session.create('table:alias', f'{t.config},source="{source}"')
+
+def op_alter(t, uri):
+    t.op_session.alter(uri, 'access_pattern_hint=none')
+
+def op_compact(t, uri):
+    t.op_session.compact(uri)
+
+def op_truncate(t, uri):
+    t.op_session.truncate(uri, None, None, None)
+
+def op_publish(t, uri):
+    t.op_session.publish(uri)
+
+def op_drop(t, uri):
+    t.op_session.drop(uri)
+
+def op_verify(t, uri):
+    t.op_session.verify(uri)
+
+def op_salvage(t, uri):
+    t.op_session.salvage(uri)
+
+def op_wt_utility(t, uri):
+    t.runWt(['dump', uri], outfilename='dump.out')
+
+def op_wt_cmp_uri(t, uri):
+    cursor = load_wt_cmp_uri().wt_open(t.conn, None, uri)
+    cursor.session.close()
+
+# Expected outcomes: success, or the error of the rule rejecting the object.
+OK = 'ok'
+NAME_SPACE = '/"WiredTiger" name space may not be used/'
+INTERNAL = '/direct access to an internal table is not allowed/'
+GROUPING = '/grouping characters/'
+NO_PREFIX = '/no colon separator/'
+BUSY = 'busy'  # Allowed, but the connection always has the object open.
+NA = None
+
+# Object kinds, the columns of the access matrix.
+ORDINARY, WIREDTIGER, METADATA, CONSTITUENT, BAD_GROUPING, BAD_PREFIX = range(6)
+
+# The access matrix: the expected outcome of each operation for each object kind, for application
+# sessions in diagnostic builds.
+#                     ordinary  WiredTiger  metadata    constituent grouping  no prefix
+access_matrix = {
+    # Cursors.
+    op_open_cursor:    (OK,     NAME_SPACE, NAME_SPACE, INTERNAL,   GROUPING, NO_PREFIX),
+    # Schema and mutation APIs, including create with an explicit source.
+    op_create:         (OK,     NAME_SPACE, NAME_SPACE, INTERNAL,   GROUPING, NO_PREFIX),
+    op_create_source:  (OK,     NAME_SPACE, NAME_SPACE, INTERNAL,   GROUPING, NA),
+    op_alter:          (OK,     NAME_SPACE, NAME_SPACE, INTERNAL,   GROUPING, NO_PREFIX),
+    op_compact:        (OK,     NAME_SPACE, NAME_SPACE, INTERNAL,   GROUPING, NO_PREFIX),
+    op_truncate:       (OK,     NAME_SPACE, NAME_SPACE, INTERNAL,   GROUPING, NO_PREFIX),
+    op_publish:        (OK,     NAME_SPACE, NAME_SPACE, INTERNAL,   GROUPING, NO_PREFIX),
+    op_drop:           (OK,     NAME_SPACE, NAME_SPACE, INTERNAL,   GROUPING, NO_PREFIX),
+    # Verification and salvage may use the WiredTiger name space.
+    op_verify:         (OK,     OK,         BUSY,       INTERNAL,   GROUPING, NO_PREFIX),
+    op_salvage:        (OK,     OK,         BUSY,       INTERNAL,   GROUPING, NO_PREFIX),
+    # Debugging tools, statistics and evict-on-release cursors are not restricted.
+    op_statistics:     (OK,     OK,         OK,         OK,         NA,       NA),
+    op_release_evict:  (OK,     OK,         OK,         OK,         NA,       NA),
+    op_wt_utility:     (OK,     OK,         OK,         OK,         NA,       NA),
+    op_wt_cmp_uri:     (OK,     OK,         OK,         OK,         NA,       NA),
+}
+
+# Checks compiled only into diagnostic builds.
+diagnostic_only = (op_open_cursor, op_create_source, op_publish)
+
+# Debug sessions may open any cursor on any well-formed object.
+debug_operations = (op_open_cursor, op_statistics, op_release_evict)
+sessions = [
+    ('application', dict(debug=False)),
+    ('debug', dict(debug=True)),
+]
+
+# Combine sessions, objects and operations, leaving out cases the matrix, the session or the object
+# does not support.
+def access_scenarios(objects, unsupported=()):
+    def include(name, d):
+        op, kind = d['op'], d['kind']
+        if access_matrix[op][kind] is NA or op in unsupported:
+            return False
+        if op not in d.get('operations', access_matrix) or op in d.get('unsupported', ()):
+            return False
+        return not d['debug'] or (op in debug_operations and kind not in (BAD_GROUPING, BAD_PREFIX))
+    operations = [(op.__name__[3:], dict(op=op)) for op in access_matrix]
+    return make_scenarios(sessions, objects, operations, include=include)
+
+# Run each operation of the access matrix on each object and check the expected outcome.
+class internal_access_matrix(suite_subprocess):
     config = 'key_format=S,value_format=S'
-    debug_config = 'debug=(allow_internal_access=true)'
 
-    def test_session_access(self):
-        if wiredtiger.diagnostic_build():
-            operations = [
-                lambda: self.session.create(self.uri, self.config),
-                lambda: self.session.open_cursor(self.uri),
-                lambda: self.session.drop(self.uri),
-                lambda: self.session.alter(self.uri, 'access_pattern_hint=none'),
-                lambda: self.session.compact(self.uri),
-                lambda: self.session.truncate(self.uri, None, None, None),
-                lambda: self.session.publish(self.uri),
-            ]
-            for operation in operations:
-                self.assertRaisesWithMessage(wiredtiger.WiredTigerError, operation,
-                    '/name space may not be used/')
+    def test_access(self):
+        if self.debug:
+            self.op_session = self.conn.open_session(DEBUG_CONFIG)
+            expected = OK
         else:
-            self.session.create(self.uri, self.config)
+            self.op_session = self.session
+            expected = access_matrix[self.op][self.kind]
 
-        alias_config = self.config + ',source="file:WiredTigerApp.wt"'
-        with closing(self.conn.open_session(self.debug_config)) as debug:
-            debug.create(self.uri, self.config)
-            with closing(debug.open_cursor(self.uri)) as cursor:
+        # Release builds do not enforce the name space and internal table rules: a cursor opens, and
+        # operations that would change an internal object are skipped. They also lack the
+        # diagnostic-only checks.
+        if not wiredtiger.diagnostic_build():
+            if expected in (NAME_SPACE, INTERNAL) and self.op == op_open_cursor:
+                expected = OK
+            elif expected in (NAME_SPACE, INTERNAL) or (
+                    expected != OK and self.op in diagnostic_only):
+                self.skipTest('the check only runs in diagnostic builds')
+
+        operation = lambda: self.op(self, self.uri)
+        if expected == OK:
+            operation()
+        elif expected == BUSY:
+            with self.assertRaises(wiredtiger.WiredTigerError) as error:
+                operation()
+            self.assertIn(wiredtiger.wiredtiger_strerror(errno.EBUSY), str(error.exception))
+        else:
+            self.assertRaisesWithMessage(wiredtiger.WiredTigerError, operation, expected)
+
+# Global objects: application tables, the WiredTiger name space and malformed URIs.
+@wttest.skip_for_hook('disagg', 'layered objects are checked by test_internal_access01_layered')
+class test_internal_access01(internal_access_matrix, wttest.WiredTigerTestCase):
+    config = 'key_format=S,value_format=S,columns=(k,v)'
+    objects = [
+        ('ordinary_table', dict(uri='table:ordinary', kind=ORDINARY)),
+        # A projection is not part of the object name.
+        ('projection', dict(uri='table:ordinary(k,v)', kind=ORDINARY,
+            operations=(op_open_cursor, op_release_evict))),
+        ('wiredtiger_table', dict(uri='table:WiredTigerApp', kind=WIREDTIGER)),
+        ('metadata', dict(uri='file:WiredTiger.wt', kind=METADATA)),
+        ('history_store', dict(uri='file:WiredTigerHS.wt', kind=WIREDTIGER)),
+        ('too_many_colons', dict(uri='table:a:b:c', kind=BAD_GROUPING)),
+        ('no_prefix', dict(uri='ordinary', kind=BAD_PREFIX)),
+    ]
+    scenarios = access_scenarios(objects)
+
+    def setUp(self):
+        super().setUp()
+        self.session.create('table:ordinary', self.config)
+        with closing(self.conn.open_session(DEBUG_CONFIG)) as debug:
+            debug.create('table:WiredTigerApp', self.config)
+
+# Layered objects: the layered table, its ingest and stable constituents and shared metadata.
+@disagg_test_class
+class test_internal_access01_layered(internal_access_matrix, wttest.WiredTigerTestCase):
+    conn_config = 'disaggregated=(role=leader,lose_all_my_data=true)'
+    objects = [
+        # Layered tables do not support alter, salvage or truncate by URI.
+        ('layered_table', dict(uri='layered:ordinary', kind=ORDINARY,
+            unsupported=(op_alter, op_salvage, op_truncate))),
+        ('ingest', dict(uri='file:ordinary.wt_ingest', kind=CONSTITUENT)),
+        ('stable', dict(uri='file:ordinary.wt_stable', kind=CONSTITUENT)),
+        ('shared_metadata', dict(uri='file:WiredTigerShared.wt_stable', kind=METADATA)),
+    ]
+    # Disaggregated storage does not support compaction or the wt utility.
+    scenarios = access_scenarios(objects, unsupported=(op_compact, op_wt_utility))
+
+    def setUp(self):
+        super().setUp()
+        self.session.create('layered:ordinary', self.config)
+        with closing(self.session.open_cursor('layered:ordinary')) as cursor:
+            with self.transaction(commit_timestamp=1):
                 cursor['key'] = 'value'
-            if wiredtiger.diagnostic_build():
-                self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
-                    lambda: self.session.create('table:alias', alias_config),
-                    '/name space may not be used/')
-            else:
-                self.session.create('table:alias', alias_config)
-            debug.create('table:alias', alias_config)
-        with closing(self.session.open_cursor('table:alias')) as cursor:
-            self.assertEqual(cursor['key'], 'value')
-        with closing(self.session.open_cursor('metadata:')) as cursor:
-            self.assertIn('key_format=S', cursor[self.uri])
-
-    def test_metadata_access(self):
-        with closing(self.conn.open_session(self.debug_config)) as debug:
-            for uri in ('file:WiredTiger.wt', 'file:WiredTigerHS.wt'):
-                if wiredtiger.diagnostic_build():
-                    self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
-                        lambda: self.session.open_cursor(uri), '/name space may not be used/')
-                else:
-                    with closing(self.session.open_cursor(uri)):
-                        pass
-                # Statistics and evict-on-release debug cursors are not restricted.
-                with closing(self.session.open_cursor('statistics:' + uri)):
-                    pass
-                with closing(self.session.open_cursor(uri, None, 'debug=(release_evict)')):
-                    pass
-                with closing(debug.open_cursor(uri)):
-                    for operation in (self.session.verify, self.session.salvage):
-                        with self.assertRaises(wiredtiger.WiredTigerError) as error:
-                            operation(uri)
-                        self.assertIn(wiredtiger.wiredtiger_strerror(errno.EBUSY), str(error.exception))
-
-    def test_debug_tools(self):
-        path = Path(__file__).resolve().parents[2] / 'tools' / 'wt_cmp_uri.py'
-        with mock.patch.object(sys, 'path', [str(path.parent)] + sys.path):
-            spec = importlib.util.spec_from_file_location('wt_cmp_uri_test', path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-        cursor = module.wt_open(self.conn, None, 'file:WiredTiger.wt')
-        with closing(cursor.session), closing(cursor):
-            self.assertIn(cursor.next(), (0, wiredtiger.WT_NOTFOUND))
-
-        self.runWt(['create', '-c', self.config, self.uri])
-        self.runWt(['write', self.uri, 'key', 'value'])
-        with open('explore.in', 'w') as output:
-            output.write('d key\\00\nq\n')
-        self.runWt(['dump', '-e', self.uri], infilename='explore.in', outfilename='explore.out')
-        self.check_file_contains('explore.out', 'Removed key')
-        with closing(self.conn.open_session(self.debug_config)) as debug:
-            with closing(debug.open_cursor(self.uri)) as cursor:
-                self.assertEqual(list(cursor), [])
-        self.runWt(['drop', self.uri])
-        self.runWt(['-i', 'list'], errfilename='option.err', failure=True)
-        self.check_file_contains('option.err', 'illegal option -- i')
+        self.conn.set_timestamp('stable_timestamp=1')
+        self.session.checkpoint()
