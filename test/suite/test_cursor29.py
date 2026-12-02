@@ -35,7 +35,7 @@ from wtscenario import make_scenarios
 
 class test_cursor29(wttest.WiredTigerTestCase):
     nrows = 300
-    modify_offset = 12
+    first_modify_offset = 12
     modify_len = 4
 
     conn_config = 'statistics=(all)'
@@ -62,7 +62,7 @@ class test_cursor29(wttest.WiredTigerTestCase):
         return f'row{i:06d}_' + 'x' * padding
 
     def apply_round(self, value, r):
-        off = self.modify_offset + r * self.modify_len
+        off = self.first_modify_offset + r * self.modify_len
         return value[:off] + chr(ord('A') + r) * self.modify_len + value[off + self.modify_len:]
 
     def expected(self, rounds, nrows=None, padding=100):
@@ -80,7 +80,6 @@ class test_cursor29(wttest.WiredTigerTestCase):
     def create(self, extra=''):
         self.session.create(self.uri, 'key_format=S,value_format=S' + extra)
 
-
     def insert_base(self, ts=None, nrows=None, padding=100):
         cursor = self.session.open_cursor(self.uri)
         self.session.begin_transaction()
@@ -90,8 +89,11 @@ class test_cursor29(wttest.WiredTigerTestCase):
         cursor.close()
 
     def modify_round(self, r, ts=None):
+        # Have each round touch different bytes so we can detect that each individual modify has
+        # been correctly applied. (If they all touched the same bytes, an intermediate one could
+        # disappear and we wouldn't be able to tell.)
         mod = wiredtiger.Modify(chr(ord('A') + r) * self.modify_len,
-            self.modify_offset + r * self.modify_len, self.modify_len)
+            self.first_modify_offset + r * self.modify_len, self.modify_len)
         cursor = self.session.open_cursor(self.uri)
         self.session.begin_transaction()
         for i in range(self.nrows):
@@ -141,3 +143,49 @@ class test_cursor29(wttest.WiredTigerTestCase):
         for r in range(2):
             self.modify_round(r)
         expected = self.expected(2)
+        cursor = self.session.open_cursor(self.uri)
+        batch = cursor.next_raw_key_value_batch(self.batch_size)
+        rows = [(self.decode(k), self.decode(v)) for k, v in batch]
+        self.assertEqual(rows, expected[:len(rows)])
+
+        # The cursor is positioned on the last row of the batch and carries on from there.
+        self.assertEqual((cursor.get_key(), cursor.get_value()), expected[len(rows) - 1])
+        for key, value in expected[len(rows):]:
+            self.assertEqual(cursor.next(), 0)
+            self.assertEqual((cursor.get_key(), cursor.get_value()), (key, value))
+        self.assertEqual(cursor.next(), wiredtiger.WT_NOTFOUND)
+
+    # Older versions of each row come back from the history store, some as reconstructed modifies.
+    def test_history_store(self):
+        if self.runningHook('disagg'):
+            self.skipTest('history store reads are not exercised under disagg')
+
+        self.conn.set_timestamp(
+            f'oldest_timestamp={self.timestamp_str(1)},stable_timestamp={self.timestamp_str(1)}')
+        self.create()
+        self.insert_base(ts=10)
+        self.modify_round(0, ts=20)
+        self.modify_round(1, ts=30)
+        self.conn.set_timestamp(f'stable_timestamp={self.timestamp_str(30)}')
+        self.session.checkpoint()
+        self.assertStatGreaterSoon(wiredtiger.stat.conn.cache_hs_insert, 0)
+        self.evict_all()
+
+        for read_ts, rounds in ((10, 0), (20, 1), (30, 2)):
+            hs_reads = self.get_stat(wiredtiger.stat.conn.cache_hs_read)
+            self.session.begin_transaction(f'read_timestamp={self.timestamp_str(read_ts)}')
+            rows = self.read_all()
+            self.session.rollback_transaction()
+            self.assertEqual(rows, self.expected(rounds))
+            if rounds < 2:
+                self.assertGreater(self.get_stat(wiredtiger.stat.conn.cache_hs_read), hs_reads)
+
+    # Values too big for a leaf page are overflow items, which are read into a buffer.
+    def test_overflow_values(self):
+        nrows, padding = 100, 2000
+        self.create(',leaf_page_max=4KB,leaf_value_max=1KB')
+        self.insert_base(nrows=nrows, padding=padding)
+        self.session.checkpoint()
+        self.assertStatGreaterSoon(wiredtiger.stat.dsrc.rec_overflow_value, 0, uri=self.uri)
+        self.reopen_conn()
+        self.assertEqual(self.read_all(), self.expected(0, nrows=nrows, padding=padding))

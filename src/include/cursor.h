@@ -171,7 +171,8 @@ struct __wt_cursor_btree {
 
     /*
      * Keys and values returned by a batch read that can't reference on-page memory, e.g. keys that
-     * are prefix compressed. The counts are measured in bytes rather than item count.
+     * are prefix compressed. The counts are the size of the WT_ITEM structures, measured in bytes
+     * rather than item count.
      */
     WT_ITEM *batch_keys;
     size_t batch_keys_allocated;
