@@ -220,8 +220,7 @@ done:
 /*
  * __txn_snapshot_record_disagg --
  *     Record the disaggregated state a snapshot about to be built is consistent with: the role, the
- *     role-change generation, and (on an untimestamped follower snapshot) the pinned checkpoint
- *     generation.
+ *     role-change generation, and (on an untimestamped snapshot) the pinned checkpoint generation.
  */
 static WT_INLINE void
 __txn_snapshot_record_disagg(WT_SESSION_IMPL *session)
@@ -245,12 +244,14 @@ __txn_snapshot_record_disagg(WT_SESSION_IMPL *session)
         F_CLR(session->txn, WT_TXN_DISAGG_ROLE_LEADER);
 
     /*
-     * Only an untimestamped follower snapshot pins a checkpoint: its stable binds compare against
-     * the pin. A leader's stable table is written with local transaction ids and needs no pin, and
-     * its own checkpoints advance the checkpoint generation, so pinning would rebuild every
-     * snapshot that overlaps a checkpoint completion. A timestamped reader stays consistent through
-     * the history store, so pinning would only defer adoptions behind it. A snapshot from before a
-     * step-down is left unpinned and refused if it binds checkpoint content afterwards.
+     * An untimestamped snapshot pins a checkpoint. A follower's stable binds compare against the
+     * pin. A leader's stable table is written with local transaction ids and needs no pin while the
+     * node leads; the pin is for a step-down, after which the node serves the snapshot from the
+     * last checkpoint it wrote and must not adopt a newer one until the snapshot ends. A leader's
+     * own checkpoints advance the checkpoint generation, so its pin is not validated after the
+     * build: that would rebuild every snapshot that overlaps a checkpoint completion. A timestamped
+     * reader stays consistent through the history store, so pinning would only defer adoptions
+     * behind it.
      *
      * The checkpoint generation is the newest checkpoint delivered plus one, advanced when the
      * metadata arrives, even before its adoption completes: arrival implies its content is already
@@ -261,8 +262,7 @@ __txn_snapshot_record_disagg(WT_SESSION_IMPL *session)
      * with a delivery's generation advance: a delivery either observes the pin published here, or
      * the validation after the build observes the delivery and retries.
      */
-    if (!F_ISSET(session->txn, WT_TXN_SHARED_TS_READ) &&
-      !F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER))
+    if (!F_ISSET(session->txn, WT_TXN_SHARED_TS_READ))
         __wt_session_gen_enter(session, WT_GEN_DISAGG_CKPT);
 }
 

@@ -816,9 +816,12 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
      * Reset the runtime write generation when the checkpoint's transaction ids are not usable in
      * this run: an imported tree, or a checkpoint whose generations precede this run's base write
      * generation. A shared tree opened at a specific checkpoint by name (a "<uri>/<checkpoint>"
-     * name) also resets: it is a follower's view of a checkpoint another node wrote, and the ids
-     * are meaningless in this node's id space. A leader's live tree keeps its own ids, so a
-     * checkpoint it reopens in the same run stays readable.
+     * name) also resets when that checkpoint was picked up from another node: the ids are
+     * meaningless in this node's id space. A leader's live tree keeps its own ids, so a checkpoint
+     * it reopens in the same run stays readable, and so does a view of a checkpoint this node
+     * wrote: after a step-down that view is the follower's stable content, and a snapshot from
+     * before the step-down needs the ids to exclude what committed after it. The view open holds
+     * the checkpoint lock, which protects the picked-up state.
      *
      * For a checkpoint that carries the write generation high-water mark, the run_write_gen <
      * base_write_gen comparison usually makes the shared-checkpoint clause below redundant: the
@@ -834,7 +837,8 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
     if (F_ISSET(session, WT_SESSION_IMPORT) ||
       ckpt->run_write_gen < __wt_atomic_load_uint64_relaxed(&conn->base_write_gen) ||
       (F_ISSET(btree, WT_BTREE_DISAGGREGATED) &&
-        __wt_dhandle_shared_btree_kind(btree->dhandle) == WT_SHARED_BTREE_CHECKPOINT))
+        __wt_dhandle_shared_btree_kind(btree->dhandle) == WT_SHARED_BTREE_CHECKPOINT &&
+        conn->disaggregated_storage.last_checkpoint_picked_up))
         btree->run_write_gen = btree->write_gen;
     else
         btree->run_write_gen = ckpt->run_write_gen;

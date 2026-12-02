@@ -425,6 +425,12 @@ struct __wt_disaggregated_storage {
     bool base_write_gen_missing;
 
     /*
+     * True when the newest checkpoint was picked up from another node rather than written by this
+     * one, so its transaction ids mean nothing here. Protected by the checkpoint lock.
+     */
+    bool last_checkpoint_picked_up;
+
+    /*
      * !!!
      * Stable tombstone encoding mode transitions, per connection. The mode itself lives in the
      * WT_DISAGG_STABLE_TOMBSTONE_ENCODING flag; the decision tree below has no other transitions,

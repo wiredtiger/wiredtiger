@@ -31,8 +31,8 @@
 # a new checkpoint in the middle of the transaction: no data committed after
 # the snapshot appears, and no data visible to the snapshot disappears. Adopting
 # a checkpoint is deferred while such a reader is active, so the reader keeps
-# reading its snapshot and is never refused. Only a role change, which ends the
-# era the snapshot recorded, refuses a read with WT_ROLLBACK.
+# reading its snapshot and is never refused. A snapshot taken on a leader stays
+# readable in the same way once the node steps down.
 
 import wiredtiger, wttest
 from wiredtiger import stat
@@ -658,9 +658,8 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
     def test_step_down_mid_transaction(self):
         # The leader steps down while a transaction at snapshot isolation
         # without a read timestamp is open. The stepped-down node serves reads
-        # from its own last checkpoint, whose content is treated like any
-        # adopted checkpoint: a post-snapshot insert sealed into it must not
-        # become visible to the old transaction.
+        # from its own last checkpoint: the writes committed after the snapshot
+        # and sealed into it must not become visible to the old transaction.
         self.session.create(self.uri, self.table_config)
         self.session.create(self.aux_uri, self.table_config)
         self.conn.set_timestamp(f'oldest_timestamp={self.timestamp_str(1)}')
@@ -674,16 +673,23 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
         aux_cursor.set_key('anchor')
         self.assertEqual(aux_cursor.search(), 0)
 
-        # A post-snapshot write sealed into the last checkpoint, then step down.
-        self.put(self.session, self.uri, {'key_inserted': 'new value'}, 20)
+        # Post-snapshot writes sealed into the last checkpoint, then step down.
+        writes = {'key_inserted': 'new value', 'key_updated': 'new value 2'}
+        self.put(self.session, self.uri, writes, 20)
         self.leader_checkpoint(20)
         self.conn.reconfigure('disaggregated=(role="follower")')
 
-        # The role era the snapshot recorded ended, so the bind is refused; what
-        # it must never do is serve the write committed after the snapshot.
+        # The transaction opens the table for the first time and reads its snapshot.
         cursor = session_txn.open_cursor(self.uri)
-        self.assertEqual(self.search(cursor, 'key_inserted'), ('rollback', None),
+        self.assertEqual(self.search(cursor, 'key_inserted'), ('notfound', None),
             'a post-snapshot write became visible across a step-down')
+        self.assertEqual(self.search(cursor, 'key_updated'), ('found', 'old value'))
+        session_txn.rollback_transaction()
+
+        # The next transaction reads the checkpoint as written.
+        session_txn.begin_transaction()
+        self.assertEqual(self.search(cursor, 'key_inserted'), ('found', 'new value'))
+        self.assertEqual(self.search(cursor, 'key_updated'), ('found', 'new value 2'))
         session_txn.rollback_transaction()
         cursor.close()
         aux_cursor.close()
