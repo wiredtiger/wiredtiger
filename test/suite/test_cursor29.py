@@ -102,6 +102,19 @@ class test_cursor29(wttest.WiredTigerTestCase):
         self.session.commit_transaction(f'commit_timestamp={self.timestamp_str(ts)}' if ts else None)
         cursor.close()
 
+    # Reset a cursor on every row so the page it was positioned on is evicted.
+    def evict_all(self):
+        session = self.conn.open_session()
+        session.begin_transaction()
+        cursor = session.open_cursor(self.uri, None, 'debug=(release_evict)')
+        for i in range(self.nrows):
+            cursor.set_key(self.key(i))
+            self.assertEqual(cursor.search(), 0)
+            cursor.reset()
+        session.rollback_transaction()
+        cursor.close()
+        session.close()
+
     def read_batches(self, cursor):
         batches = []
         while True:
