@@ -195,6 +195,9 @@ class test_cursor29(wttest.WiredTigerTestCase):
 
     # Values too big for a leaf page are overflow items, which are read into a buffer.
     def test_overflow_values(self):
+        if self.runningHook('disagg'):
+            self.skipTest('overflow items are not written under disagg')
+
         nrows, padding = 100, 2000
         self.create(',leaf_page_max=4KB,leaf_value_max=1KB')
         self.insert_base(nrows=nrows, padding=padding)
