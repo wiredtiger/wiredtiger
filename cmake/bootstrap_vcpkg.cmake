@@ -32,5 +32,7 @@ else()
     set(_vcpkg_bootstrap "${vcpkg_SOURCE_DIR}/bootstrap-vcpkg.sh")
 endif()
 
-execute_process(COMMAND "${_vcpkg_bootstrap}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${_vcpkg_bootstrap}" -disableMetrics
+                        COMMAND_ERROR_IS_FATAL ANY)
+
 set(CMAKE_TOOLCHAIN_FILE "${vcpkg_SOURCE_DIR}/scripts/buildsystems/vcpkg.cmake")
