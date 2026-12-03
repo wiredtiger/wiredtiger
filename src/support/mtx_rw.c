@@ -226,7 +226,7 @@ __wt_rwlock_islocked(WT_SESSION_IMPL *session, WT_RWLOCK *l)
     return (true);
 }
 
-#elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_CUSTOM
+#elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_WIREDTIGER
 
 /*
  * __wt_rwlock_init --

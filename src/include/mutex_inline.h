@@ -420,7 +420,7 @@ __wt_rwlock_writer_waiting(WT_RWLOCK *l)
     WT_UNUSED(l);
     return (false);
 }
-#elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_CUSTOM
+#elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_WIREDTIGER
 /*
  * __wt_rwlock_writer_waiting --
  *     Return if a writer is queued on a read/write lock the caller holds for reading.

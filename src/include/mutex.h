@@ -49,14 +49,14 @@ struct __wt_semaphore {
  * Don't modify this structure without understanding the read/write locking
  * functions.
  */
-#define READ_WRITE_LOCK_CUSTOM 0
+#define READ_WRITE_LOCK_WIREDTIGER 0
 #define READ_WRITE_LOCK_PTHREAD 1
 
 #ifndef READ_WRITE_LOCK_TYPE
 #ifdef TSAN_BUILD
 #define READ_WRITE_LOCK_TYPE READ_WRITE_LOCK_PTHREAD
 #else
-#define READ_WRITE_LOCK_TYPE READ_WRITE_LOCK_CUSTOM
+#define READ_WRITE_LOCK_TYPE READ_WRITE_LOCK_WIREDTIGER
 #endif
 #endif
 
@@ -65,7 +65,7 @@ struct __wt_rwlock { /* Read/write lock */
     pthread_rwlock_t lock;
     bool initialized;
 };
-#elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_CUSTOM
+#elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_WIREDTIGER
 struct __wt_rwlock { /* Read/write lock */
     wt_shared volatile union {
         uint64_t v; /* Full 64-bit value */
@@ -104,7 +104,7 @@ struct __wt_rwlock { /* Read/write lock */
         WT_RET(__wt_rwlock_init(session, l));    \
     } while (0)
 #define WT_RWLOCK_INIT_SESSION_TRACKED(session, l, name) WT_RWLOCK_INIT_TRACKED(session, l, name)
-#elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_CUSTOM
+#elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_WIREDTIGER
 #define WT_RWLOCK_INIT_TRACKED(session, l, name)                                                  \
     do {                                                                                          \
         WT_RET(__wt_rwlock_init(session, l));                                                     \
