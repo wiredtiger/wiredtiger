@@ -474,6 +474,10 @@ wts_verify_mirrored_truncate(TINFO *tinfo)
      * Afterwards, restore the value to the current global timestamp. The thread's next commit
      * timestamp is allocated from the global timestamp and is therefore larger, so stable again
      * stays below the thread's next commit.
+     *
+     * Both stores are releases that pair with the acquire read of commit timestamps when stable is
+     * computed, so the check of the thread's last commit against stable happens before any stable
+     * timestamp computed from the stored value.
      */
     __wt_atomic_store_uint64_release(&tinfo->commit_ts, WT_TS_MAX);
     wts_verify_mirrors(g.wts_conn, NULL, tinfo);

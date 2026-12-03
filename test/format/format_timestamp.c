@@ -45,7 +45,12 @@ timestamp_minimum_committed(void)
     ts = __wt_atomic_load_uint64_acquire(&g.timestamp);
     if (tinfo_list != NULL)
         for (tlp = tinfo_list; *tlp != NULL; ++tlp) {
-            commit_ts = (*tlp)->commit_ts;
+            /*
+             * Pairs with the release stores of each thread's commit timestamp. A thread checks its
+             * commit against stable before it stores a value that lets stable move past that
+             * commit, so a stable timestamp computed from that value is set after the check.
+             */
+            commit_ts = __wt_atomic_load_uint64_acquire(&(*tlp)->commit_ts);
             /*
              * We can't calculate a useful minimum in-use timestamp if a thread hasn't yet set its
              * last-used commit timestamp, that thread might be about to use a commit timestamp in
