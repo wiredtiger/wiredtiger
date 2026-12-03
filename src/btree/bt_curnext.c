@@ -960,7 +960,7 @@ __cursor_batch_item_set(WT_CURSOR_BTREE *cbt, WT_ITEM *src, const WT_ITEM *scrat
 
     /*
      * Data built while walking the page, such as a prefix-compressed key, lives in the cursor's
-     * temporary key buffer. The next movement would overwrite this, so take a copy.
+     * scratch buffer. The next movement would overwrite this, so take a copy.
      */
     if (src->data == scratch->data && WT_DATA_IN_ITEM(scratch)) {
         WT_RET(__cursor_batch_items_alloc(cbt, itemsp, allocatedp, count));
