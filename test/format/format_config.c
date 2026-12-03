@@ -37,6 +37,7 @@ static void config_checksum(TABLE *);
 static void config_compact(void);
 static void config_compression(TABLE *, const char *);
 static void config_disagg_key_provider(void);
+static void config_disagg_page_sizes(TABLE *, void *);
 static void config_disagg_storage(void);
 static void config_disagg_victim_cache(void);
 static void config_encryption(void);
@@ -156,6 +157,13 @@ config_random(TABLE *table, bool table_only)
          * there.
          */
         if (cp->off == V_GLOBAL_STRESS_DISAGG_STABLE_DHANDLE_DELAY && disagg_is_multi_node())
+            continue;
+
+        /*
+         * Non-layered tables don't support blind removes, so don't randomly turn them on. Skipping
+         * the random pick also keeps saved CONFIG files replaying the same way.
+         */
+        if (cp->off == V_TABLE_DISAGG_BLIND_REMOVE && !DATASOURCE(table, "layered"))
             continue;
 
         /*
@@ -301,6 +309,14 @@ config_table(TABLE *table, void *arg)
 
     /* Fill in random values for the rest of the run. */
     config_random(table, true);
+
+    /* Only layered tables support blind removes. */
+    if (!DATASOURCE(table, "layered")) {
+        if (config_explicit(table, "disagg.blind_remove") && TV(DISAGG_BLIND_REMOVE))
+            WARN("turning off disagg.blind_remove for table%" PRIu32 " as it isn't layered",
+              table->id);
+        config_off(table, "disagg.blind_remove");
+    }
 
     /* Page sizes are configured using powers-of-two or megabytes, convert them. */
     table->max_intl_page = 1U << TV(BTREE_INTERNAL_PAGE_MAX);
@@ -683,7 +699,6 @@ config_backward_compatible(void)
     }
 
     BC_CHECK("disk.mmap_all", DISK_MMAP_ALL);
-    BC_CHECK("block_cache", BLOCK_CACHE);
     BC_CHECK("disagg.victim_cache", DISAGG_VICTIM_CACHE);
     BC_CHECK("disagg.victim_cache.size", DISAGG_VICTIM_CACHE_SIZE);
     BC_CHECK("stress.hs_checkpoint_delay", STRESS_HS_CHECKPOINT_DELAY);
@@ -789,10 +804,6 @@ config_cache(void)
         else
             GV(CACHE) = GV(CACHE_MAXIMUM);
     }
-
-    /* Give any block cache 20% of the total cache size, over and above the cache. */
-    if (GV(BLOCK_CACHE) != 0)
-        GV(BLOCK_CACHE_SIZE) = (GV(CACHE) + 4) / 5;
 
 dirty_eviction_config:
     /* Adjust the dirty eviction settings to reduce test driven cache stuck failures. */
@@ -1013,8 +1024,6 @@ config_in_memory(void)
         return;
     if (config_explicit(NULL, "backup"))
         return;
-    if (config_explicit(NULL, "block_cache"))
-        return;
     if (config_explicit(NULL, "btree.compression"))
         return;
     if (config_explicit(NULL, "checkpoint"))
@@ -1069,8 +1078,6 @@ config_in_memory_reset(void)
         config_off(NULL, "background_compact");
     if (!config_explicit(NULL, "backup"))
         config_off(NULL, "backup");
-    if (!config_explicit(NULL, "block_cache"))
-        config_off(NULL, "block_cache");
     if (!config_explicit(NULL, "checkpoint"))
         config_off(NULL, "checkpoint");
     if (!config_explicit(NULL, "import"))
@@ -1412,6 +1419,32 @@ config_statistics(void)
 }
 
 /*
+ * config_disagg_page_sizes --
+ *     Limit a table's page sizes to what disaggregated storage can write.
+ */
+static void
+config_disagg_page_sizes(TABLE *table, void *arg)
+{
+    (void)arg; /* unused argument */
+
+    /* The limit is 32MB, which is 2^25. */
+    if (TV(BTREE_INTERNAL_PAGE_MAX) > 25) {
+        if (config_explicit(table, "btree.internal_page_max"))
+            WARN("lowering btree.internal_page_max for table%" PRIu32 " to the disagg limit",
+              table->id);
+        TV(BTREE_INTERNAL_PAGE_MAX) = 25;
+        table->max_intl_page = 1U << TV(BTREE_INTERNAL_PAGE_MAX);
+    }
+    if (TV(BTREE_LEAF_PAGE_MAX) > 25) {
+        if (config_explicit(table, "btree.leaf_page_max"))
+            WARN(
+              "lowering btree.leaf_page_max for table%" PRIu32 " to the disagg limit", table->id);
+        TV(BTREE_LEAF_PAGE_MAX) = 25;
+        table->max_leaf_page = 1U << TV(BTREE_LEAF_PAGE_MAX);
+    }
+}
+
+/*
  * config_disagg_storage --
  *     Disaggregated storage configuration.
  */
@@ -1426,6 +1459,8 @@ config_disagg_storage(void)
     g.disagg_storage_config = (strcmp(page_log, "off") != 0 && strcmp(page_log, "none") != 0);
     if (!g.disagg_storage_config)
         return; /* Disaggregated storage not enabled. */
+
+    tables_apply(config_disagg_page_sizes, NULL);
 
     if (GV(DISAGG_MULTI) && !GV(RUNS_PREDICTABLE_REPLAY))
         testutil_die(EINVAL,

@@ -385,7 +385,7 @@ functions:
           DEFINED_EVERGREEN_CONFIG_FLAGS=${DEFINED_EVERGREEN_CONFIG_FLAGS/\-DHAVE_BUILTIN_EXTENSION_ZSTD=1/}
         fi
 
-        if [[ "${build_variant|}" =~ "macos-14" ]]; then
+        if [[ "${build_variant|}" =~ "macos-15" ]]; then
           # For mac builds, we want explicitly tell cmake which python to use, as
           # well as the matching library directory and header files. The find_libpython
           # module gives us the library.
@@ -411,7 +411,7 @@ functions:
              fi
           fi
 
-          if [ "${build_variant|}" = "macos-14-arm64" ]; then
+          if [ "${build_variant|}" = "macos-15-arm64" ]; then
             DEFINED_EVERGREEN_CONFIG_FLAGS="$DEFINED_EVERGREEN_CONFIG_FLAGS -DPython3_EXECUTABLE=$SYSPY -DPython3_LIBRARY=$SYSPYLIB -DPython3_INCLUDE_DIR=$SYSPYINCDEF"
           else
             DEFINED_EVERGREEN_CONFIG_FLAGS="$DEFINED_EVERGREEN_CONFIG_FLAGS -DPYTHON_EXECUTABLE:FILEPATH=$SYSPY -DPYTHON_LIBRARY=$SYSPYLIB -DPYTHON_INCLUDE_DIR=$SYSPYINCDEF"
@@ -441,16 +441,18 @@ functions:
             /bin/bash test/evergreen/tcmalloc_install_or_build.sh ${build_variant}
           fi
 
-          # Use cmake preset on Linux, defaulting to GCC. Versioned compilers (gcc-9, clang-14, etc.)
-          # clear CMAKE_PRESET to "" to fall through to CC/CXX; non-Linux platforms always use CC/CXX.
-          # The file check guards branches that predate CMakePresets.json (e.g. compile-develop).
-          CMAKE_PRESET_FLAG=""
-          if [[ "$(uname -s)" == "Linux" && -n "${CMAKE_PRESET|linux-gcc}" && -f CMakePresets.json ]]; then
-            CMAKE_PRESET_FLAG="--preset ${CMAKE_PRESET|linux-gcc}"
+          # Use CMAKE_PRESET when provided; otherwise use linux-gcc on Linux and default elsewhere.
+          # Pass through CC and CXX when supplied. CMake compiler selection rules still apply:
+          # don't set CC or CXX with a preset that already selects a compiler.
+          if [[ -n "${CMAKE_PRESET}" ]]; then
+            CMAKE_PRESET_FLAG="--preset=${CMAKE_PRESET}"
+          elif [[ "$(uname -s)" == "Linux" ]]; then
+            CMAKE_PRESET_FLAG="--preset=linux-gcc"
           else
-            export CC=${CC|gcc}
-            export CXX=${CXX|g++}
+            CMAKE_PRESET_FLAG="--preset=default"
           fi
+          [ -z "${CC|}" ] || export CC="${CC}"
+          [ -z "${CXX|}" ] || export CXX="${CXX}"
 
           # Compiling with CMake.
           echo "Find CMake"
@@ -1078,7 +1080,7 @@ functions:
         }
 
         for i in $(seq ${times|1}); do
-          ./t -c ${config|../../../test/format/CONFIG.stress} ${trace_args|-T bulk,txn,retain=50} ${test_format_extra_args|} || fail
+          ./t -c ${config|../../../test/format/CONFIG.stress} ${trace_args|-T bulk,txn,retain=50} ${test_format_extra_args|} ${format_variant_args|} || fail
         done
   "format test predictable":
     command: shell.exec
@@ -1095,7 +1097,7 @@ functions:
         set -o verbose
         ${PREPARE_TEST_ENV}
 
-        ../../../test/evergreen/format_test_predictable.sh ${times} ${test_format_extra_args}
+        ../../../test/evergreen/format_test_predictable.sh ${times} "${test_format_extra_args} ${format_variant_args|}"
   "format test script":
     command: shell.exec
     params:
@@ -1113,8 +1115,9 @@ functions:
         # /proc/meminfo here.
         memory_max=$(cat /proc/meminfo | grep "MemTotal: " | grep -o "[[:digit:]]*")
         memory_max=$(( ($memory_max * 8) / (${num_jobs} * 1024 * 10) ))
+        # Evergreen reports only the first failure, so stop scheduling jobs after it.
         for i in $(seq ${times|1}); do
-          ./format.sh -j ${num_jobs} ${format_test_script_args|} cache.maximum=$memory_max 2>&1
+          ./format.sh -F -j ${num_jobs} ${format_test_script_args|} cache.maximum=$memory_max ${format_variant_args|} 2>&1
         done
   "format test disagg":
     command: shell.exec
@@ -1136,8 +1139,8 @@ functions:
         for i in $(seq ${times}); do
           echo Iteration $i/${times}
           rm -rf RUNDIR
-          ./t -c ../../../test/format/CONFIG.disagg ${format_args|} ${extra_arg|} || fail
-          ./t -R $format_args ${extra_args|} || fail
+          ./t -c ../../../test/format/CONFIG.disagg ${format_args|} ${extra_arg|} ${format_variant_args|} || fail
+          ./t -R $format_args ${extra_args|} ${format_variant_args|} || fail
         done
   "many dbs test":
     command: shell.exec
@@ -1839,11 +1842,11 @@ variables:
       - func: "compile wiredtiger"
       - func: "format test script"
         vars:
-          format_test_script_args: -t 120 -c ../../../test/format/CONFIG.disagg -- disagg.mode=switch runs.timer=5:10
+          format_test_script_args: -t 120 -c ../../../test/format/CONFIG.disagg -- disagg.mode=switch debug.disagg_slow_truncate_follower=off runs.timer=5:10
           num_jobs: 1 # FIXME-WT-16134 PALite cannot run multiple jobs. PALI will address this.
       - func: "format test disagg"
         vars:
-          format_args: disagg.mode=switch runs.timer=5:10
+          format_args: disagg.mode=switch debug.disagg_slow_truncate_follower=off runs.timer=5:10
           times: 5
 
   # FIXME-WT-16113: Consolidate this logic in test/format itself.
@@ -1870,10 +1873,10 @@ variables:
       - func: "format test script"
         vars:
           # run for 10 minutes.
-          format_test_script_args: -c ../../../test/format/CONFIG.disagg -t 10 -- disagg.mode=switch runs.rows=10000 runs.ops=50000
+          format_test_script_args: -c ../../../test/format/CONFIG.disagg -t 10 -- disagg.mode=switch debug.disagg_slow_truncate_follower=off runs.rows=10000 runs.ops=50000
       - func: "format test disagg"
         vars:
-          format_args: disagg.mode=switch runs.timer=3
+          format_args: disagg.mode=switch debug.disagg_slow_truncate_follower=off runs.timer=3
           times: 1
 
   # Switch-mode variants with asynchronous step-down.
@@ -2025,6 +2028,11 @@ tasks:
     tags: ["pull_request", "pull_request_compilers"]
     depends_on: *s-all-dep
     commands:
+      - command: expansions.update
+        params:
+          updates:
+          - key: CMAKE_PRESET
+            value: linux-gcc
       - func: "get project"
       - func: "compile wiredtiger"
         vars:
@@ -2035,18 +2043,22 @@ tasks:
           CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=Debug
       - func: "compile wiredtiger"
         vars:
+          CMAKE_PRESET: default
           CC: gcc-7
           CXX: g++
       - func: "compile wiredtiger"
         vars:
+          CMAKE_PRESET: default
           CC: gcc-8
           CXX: g++-8
       - func: "compile wiredtiger"
         vars:
+          CMAKE_PRESET: default
           CC: gcc-9
           CXX: g++-9
       - func: "compile wiredtiger"
         vars:
+          CMAKE_PRESET: default
           CC: gcc-11
           CXX: g++-11
 
@@ -2069,37 +2081,37 @@ tasks:
           CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=Debug
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-7
           CXX: clang++-7
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-8
           CXX: clang++-8
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-9
           CXX: clang++-9
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-10
           CXX: clang++-10
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-11
           CXX: clang++-12
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-13
           CXX: clang++-13
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-14
           CXX: clang++-14
 
@@ -4622,6 +4634,30 @@ tasks:
       - func: "code coverage publish main page"
       - func: "code coverage publish report"
 
+  - name: atomic-review-notification
+    allowed_requesters: ["github_pr"]
+    tags: ["pull_request"]
+    commands:
+      - command: shell.exec
+        params:
+          shell: bash
+          script: '[[ "${github_pr_number|}" =~ ^[1-9][0-9]*$ ]]'
+      - func: "get project"
+      - command: github.generate_token
+        params:
+          owner: wiredtiger
+          repo: wiredtiger
+          expansion_name: github_token
+          permissions:
+            pull_requests: write
+            members: read
+      - command: shell.exec
+        params:
+          working_dir: "wiredtiger"
+          shell: bash
+          silent: true
+          script: 'GITHUB_TOKEN="${github_token}" python3 test/evergreen/atomic_review.py "${github_pr_number}"'
+
   - name: code-change-report
     tags: ["pull_request_code_statistics"]
     depends_on:
@@ -5717,11 +5753,11 @@ tasks:
         vars:
           # Limit the number of operations to avoid an internal TSAN issue; run more operations with detect_deadlocks=0.
           # FIXME-WT-16313: Consider how to avoid the internal TSAN issue.
-          format_args: disagg.mode=switch runs.rows=1000:3000 runs.tables=1:3 runs.ops=3000
+          format_args: disagg.mode=switch debug.disagg_slow_truncate_follower=off runs.rows=1000:3000 runs.tables=1:3 runs.ops=3000
           times: 2
       - func: "format test disagg"
         vars:
-          format_args: disagg.mode=switch runs.rows=100000:300000 runs.tables=1:3 runs.ops=300000
+          format_args: disagg.mode=switch debug.disagg_slow_truncate_follower=off runs.rows=100000:300000 runs.tables=1:3 runs.ops=300000
           additional_san_vars: export TSAN_OPTIONS="$TSAN_OPTIONS:detect_deadlocks=0"
           times: 2
 
@@ -7353,7 +7389,7 @@ buildvariants:
     num_jobs: $(echo "`grep -c ^processor /proc/cpuinfo` / 2" | bc)
   tags: ["pull_request"]
   tasks:
-    - name: ".pull_request !.pull_request_compilers !.unit_test_tsan !.unit_test_xsan"
+    - name: ".pull_request !.pull_request_compilers !.unit_test_tsan !.unit_test_xsan !atomic-review-notification"
     - name: ".lint"
     - name: ".unit_test_long"
       distros: ubuntu2004-large
@@ -7423,7 +7459,7 @@ buildvariants:
     additional_san_vars: export ASAN_OPTIONS="$COMMON_SAN_OPTIONS:unmap_shadow_on_exit=1"
   tags: ["pull_request", "sanitizer"]
   tasks:
-    - name: ".pull_request !.pull_request_compilers !.python !csuite-wt12015-backup-corruption-test !.unit_test_tsan !syscall-linux !format-mirror-test"
+    - name: ".pull_request !.pull_request_compilers !.python !csuite-wt12015-backup-corruption-test !.unit_test_tsan !syscall-linux !format-mirror-test !atomic-review-notification"
     - name: examples-c-test
     - name: format-asan-smoke-test
     - name: model-test-long
@@ -7684,10 +7720,10 @@ buildvariants:
     - name: catch2-test
 
 - <<: *mac_test_template
-  name: macos-14-arm64
-  display_name: "macOS 14 (ARM64)"
+  name: macos-15-arm64
+  display_name: "macOS 15 (ARM64)"
   run_on:
-    - macos-14-arm64
+    - macos-15-arm64
   batchtime: 120 # 2 hours
   expansions:
     python_binary: '/Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11'
@@ -7937,7 +7973,7 @@ buildvariants:
     NONSTANDALONE: -DWT_STANDALONE_BUILD=0
     unit_test_variant_args: "--hook nonstandalone"
   tasks:
-    - name: ".pull_request !.pull_request_compilers !.unit_test_tsan !.unit_test_xsan"
+    - name: ".pull_request !.pull_request_compilers !.unit_test_tsan !.unit_test_xsan !atomic-review-notification"
     - name: compile
     - name: make-check-test
     - name: unit-test-extra-long
@@ -8211,11 +8247,12 @@ buildvariants:
     - name: ".cppsuite-stress-test"
       batchtime: 720 # twice a day
 
-- name: amazon2023-arm64-asan
+- &amazon2023-arm64-asan
+  name: amazon2023-arm64-asan
   display_name: "! Amazon2023 ARM64 ASAN"
   run_on:
   - amazon2023.3-arm64-small
-  expansions:
+  expansions: &amazon2023-arm64-asan-expansions
     REQUIRE_MDB_TOOLCHAIN: "1"
     CMAKE_PRESET: linux-clang
     CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=ASan
@@ -8233,7 +8270,7 @@ buildvariants:
     additional_san_vars: export ASAN_OPTIONS="$COMMON_SAN_OPTIONS:unmap_shadow_on_exit=1"
     ctest_extra_args: -E "wt12015_backup_corruption"
   tasks:
-    - name: ".pull_request !.pull_request_compilers !.unit_test_xsan !.python !csuite-wt12015-backup-corruption-test !.unit_test_tsan !syscall-linux"
+    - name: ".pull_request !.pull_request_compilers !.unit_test_xsan !.python !csuite-wt12015-backup-corruption-test !.unit_test_tsan !syscall-linux !atomic-review-notification"
     - name: examples-c-test
     - name: format-asan-smoke-test
     - name: model-test-long
@@ -8253,6 +8290,16 @@ buildvariants:
     - name: ".unit_test"
     - name: ".unit_test_disagg"
     - name: ".unit_test_long"
+
+- <<: *amazon2023-arm64-asan
+  name: amazon2023-arm64-asan-cursor-copy
+  display_name: "! Amazon2023 ARM64 ASAN Cursor Copy"
+  batchtime: 1440 # Once a day.
+  expansions:
+    <<: *amazon2023-arm64-asan-expansions
+    unit_test_variant_args: --asan --hook cursor_copy
+    format_variant_args: debug.cursor_copy=1
+  tags: ["sanitizer"]
 
 # FIXME-WT-16067: ASAN could hide warnings when tests are executed by many processes simultaneously.
 # Investigate whether a similar thing could happen for TSAN.

@@ -43,7 +43,6 @@ BBBBBBBBBBBBBBBBBB
 BCcLlsvz
 BFGs
 BIGENDIAN
-BLKCACHE
 BLmpqRrSVv
 BOOL
 BSON
@@ -177,9 +176,11 @@ ENOSPC
 ENOTSUP
 ENUM
 EOF
+EPERM
 EPIPE
 EQ
 ERANGE
+EROFS
 ETIME
 ETIMEDOUT
 EWMA
@@ -279,6 +280,7 @@ Initializer
 Instantiation
 Intra
 Iu
+IuQQ
 JIRA
 JSON
 Jira
@@ -434,6 +436,7 @@ Ptr
 Px
 Py
 QQQS
+QQQu
 QSQ
 Qsort
 Quiesce
@@ -1053,6 +1056,7 @@ ejnprx
 el
 elif
 emp
+enablement
 encodings
 encryptor
 encryptor's
@@ -1186,6 +1190,7 @@ gcovr's
 gcp
 gdb
 gdb's
+ge
 getattr
 getenv
 gethome
@@ -1363,7 +1368,6 @@ lexicographically
 lf
 libdatasource
 libmagic
-libmemkind
 libpthread
 libpython
 libs
@@ -1440,7 +1444,6 @@ memcmp
 memcpy
 memdup
 meminfo
-memkind
 memmove
 memset
 memsize

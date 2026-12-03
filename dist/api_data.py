@@ -145,6 +145,9 @@ connection_page_delta_config_common = [
         as well.''', min='1', max='32', type='int', undoc=True),
 ]
 connection_disaggregated_config_common = [
+    Config('checkpoint_lsn', '', r'''
+        the page log LSN at which the checkpoint in \c checkpoint_meta completed''',
+        type='int', undoc=True),
     Config('checkpoint_meta', '', r'''
         the checkpoint metadata from which to start (or restart) the node''',
         undoc=True),
@@ -422,7 +425,8 @@ file_config = format_meta + file_runtime_config + file_disaggregated_config + [
         the maximum page size for internal nodes, in bytes; the size must be a multiple of the
         allocation size and is significant for applications wanting to avoid excessive L2 cache
         misses while searching the tree. The page maximum is the bytes of uncompressed data,
-        that is, the limit is applied before any block compression is done''',
+        that is, the limit is applied before any block compression is done. Tables using the
+        disaggregated block manager are limited to 32MB''',
         min='512B', max='512MB'),
     Config('internal_item_max', '0', r'''
         This option is no longer supported, retained for backward compatibility''',
@@ -445,7 +449,8 @@ file_config = format_meta + file_runtime_config + file_disaggregated_config + [
         the maximum page size for leaf nodes, in bytes; the size must be a multiple of the
         allocation size, and is significant for applications wanting to maximize sequential data
         transfer from a storage device. The page maximum is the bytes of uncompressed data,
-        that is, the limit is applied before any block compression is done.''',
+        that is, the limit is applied before any block compression is done. Tables using the
+        disaggregated block manager are limited to 32MB.''',
         min='512B', max='512MB'),
     Config('leaf_value_max', '0', r'''
         the largest value stored in a leaf node, in bytes. If set, values larger than the
@@ -552,7 +557,8 @@ layered_meta = format_meta + layered_config + log_runtime_config + connection_di
 # Connection runtime config, shared by conn.reconfigure and wiredtiger_open
 connection_runtime_config = [
     Config('block_cache', '', r'''
-        block cache configuration options''',
+        deprecated: the block cache is no longer supported, all settings are ignored and
+        enablement is rejected''',
         type='category', subconfig=[
         Config('cache_on_checkpoint', 'true', r'''
             cache blocks written by a checkpoint''',
@@ -561,7 +567,7 @@ connection_runtime_config = [
             cache blocks as they are written (other than checkpoint blocks)''',
             type='boolean'),
         Config('enabled', 'false', r'''
-            enable block cache''',
+            no longer supported; block cache enablement is rejected''',
             type='boolean'),
         Config('blkcache_eviction_aggression', '1800', r'''
             seconds an unused block remains in the cache before it is evicted''',
@@ -723,11 +729,6 @@ connection_runtime_config = [
             instead of the optimized range delete. Intended for debugging the disaggregated
             slow/fast truncate split; leader always uses fast truncate.''',
             type='boolean', undoc=True),
-        # FIXME-WT-18723: remove once prepared transactions are supported across a step-down.
-        Config('disagg_stepdown_prepare', 'false', r'''
-            !!! FOR INTERNAL TESTING ONLY. If true, bypass the asserts that otherwise abort a
-            prepared transaction while the step-down timestamp is set.''',
-            type='boolean', undoc=True),
         Config('eviction', 'false', r'''
             if true, modify internal algorithms to change skew to force history store eviction
             to happen more aggressively. This includes but is not limited to not skewing newest,
@@ -814,6 +815,10 @@ connection_runtime_config = [
                 images it retains for that replacement. Checkpoint stops retaining new images
                 once the limit is reached; a value of \c 0 disables retention entirely''',
                 min=0, max=100),
+            Config('cache_share_walk_budget', 'false', r'''
+                increase the minimum clean eviction walk based on a tree's share of
+                cache usage. This may improve or degrade performance depending on the workload''',
+                type='boolean', undoc=True),
             Config('evict_sample_inmem', 'true', r'''
                 If no in-memory ref is found on the root page, attempt to locate a random
                 in-memory page by examining all entries on the root page.''',
@@ -1086,8 +1091,8 @@ connection_runtime_config = [
         'failpoint_history_store_delete_key_from_ts',
         'failpoint_page_log_handle_put', 'failpoint_rec_before_wrapup', 'failpoint_rec_split_write',
         'history_store_checkpoint_delay', 'history_store_search',
-        'history_store_sweep_race', 'live_restore_clean_up', 'open_index_slow', 'prefetch_1',
-        'prefetch_2', 'prefetch_3', 'prefix_compare', 'prepare_checkpoint_delay',
+        'history_store_sweep_race', 'live_restore_clean_up', 'log_newfile_slow', 'open_index_slow',
+        'prefetch_1', 'prefetch_2', 'prefetch_3', 'prefix_compare', 'prepare_checkpoint_delay',
         'prepare_resolution_1', 'prepare_resolution_2', 'session_alter_slow',
         'sleep_before_read_overflow_onpage', 'split_1', 'split_2', 'split_3', 'split_4',
         'split_5', 'split_6', 'split_7', 'split_8']),
@@ -1103,7 +1108,6 @@ connection_runtime_config = [
             'api',
             'backup',
             'block',
-            'block_cache',
             'cache_top',
             'checkpoint',
             'checkpoint_cleanup',
@@ -1612,8 +1616,9 @@ cursor_runtime_config = [
         cursors with record number keys''',
         type='boolean'),
     Config('blind_remove', 'false', r'''
-        configures WT_CURSOR::remove to succeed whether or not a record with the key exists. Only
-        layered tables support this option''',
+        configures WT_CURSOR::remove to succeed whether or not a record with the key exists.
+        Removing a key outside the cursor bounds fails with \c EINVAL. On a follower, write
+        conflicts come from the ingest table alone. Only layered tables support this option''',
         type='boolean', undoc=True),
     Config('overwrite', 'true', r'''
         configures whether the cursor's insert and update methods check the existing state of
@@ -1880,6 +1885,15 @@ methods = {
     Config('next_random_seed', '0', r'''
         configure the cursor to set an initial random seed when using \c next_random configuration.
         This is used for testing purposes only. See @ref cursor_random for details'''),
+    Config('prefetch', '', r'''
+        configure pre-fetching of pages from disk into the cache for this cursor''',
+        type='category', subconfig=[
+        Config('enabled', '', r'''
+            whether pre-fetch is enabled for this cursor. If not set, the cursor uses the
+            session's \c prefetch setting. Pre-fetching cannot be enabled on the session or
+            a cursor if it is configured as unavailable on the connection''',
+            type='boolean'),
+        ]),
     Config('raw', 'false', r'''
         ignore the encodings for the key and value, manage data as if the formats were \c "u".
         See @ref cursor_raw for details''',
@@ -1959,6 +1973,12 @@ methods = {
         when verifying all tables (no URI given), stop at the first table that fails
         verification; by default all tables are verified, with every failure logged as it is
         found, and the return value reports the first failure''',
+        type='boolean'),
+    Config('verify_internals', 'false', r'''
+        when no URI is given, run only the internal database-wide checks (currently the unique
+        btree ID check, which scans the metadata for duplicates) without verifying any table.
+        When false (the default), a NULL URI verifies all tables without running the checks.
+        This configuration has no effect when a specific URI is given''',
         type='boolean'),
     Config('do_not_clear_txn_id', 'false', r'''
         Turn off transaction id clearing, intended for debugging and better diagnosis of crashes

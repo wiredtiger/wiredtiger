@@ -125,11 +125,55 @@ __wt_verbose_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t ts, const char *
       session, WT_VERB_TIMESTAMP, "Timestamp %s: %s", __wt_timestamp_to_string(ts, ts_string), msg);
 }
 
-#define WT_TIME_VALIDATE_RET(session, ...)        \
-    do {                                          \
-        if (silent)                               \
-            return (EINVAL);                      \
-        WT_RET_MSG(session, EINVAL, __VA_ARGS__); \
+/*
+ * __time_validate_error --
+ *     Report a validation error with live diagnostic timestamps. Whether the page was built from a
+ *     delta is reported only when the caller knows it.
+ */
+static int
+__time_validate_error(
+  WT_SESSION_IMPL *session, bool from_delta_known, bool from_delta, const char *fmt, ...)
+{
+    WT_BTREE *btree;
+    WT_DECL_ITEM(message);
+    WT_DECL_RET;
+    wt_timestamp_t checkpoint_oldest_ts, checkpoint_stable_ts;
+    char checkpoint_oldest[WT_TS_INT_STRING_SIZE], checkpoint_stable[WT_TS_INT_STRING_SIZE];
+    char connection_oldest[WT_TS_INT_STRING_SIZE], connection_stable[WT_TS_INT_STRING_SIZE];
+
+    WT_RET(__wt_scr_alloc(session, 0, &message));
+
+    WT_VA_ARGS_BUF_FORMAT(session, message, fmt, false);
+
+    /* Checkpoint metadata validation does not require an active B-tree. */
+    btree = S2BT_SAFE(session);
+    checkpoint_stable_ts = btree == NULL ? WT_TS_NONE : btree->checkpoint_timestamp;
+    checkpoint_oldest_ts = __wt_atomic_load_uint64_acquire(
+      &S2C(session)->disaggregated_storage.last_checkpoint_oldest_timestamp);
+
+    WT_ERR(__wt_buf_catfmt(session, message,
+      "; connection stable timestamp %s, connection oldest timestamp %s, "
+      "checkpoint stable timestamp %s, checkpoint oldest timestamp %s",
+      __wt_timestamp_to_string(__wt_get_stable_timestamp(session), connection_stable),
+      __wt_timestamp_to_string(__wt_get_oldest_timestamp(session), connection_oldest),
+      __wt_timestamp_to_string(checkpoint_stable_ts, checkpoint_stable),
+      __wt_timestamp_to_string(checkpoint_oldest_ts, checkpoint_oldest)));
+    if (from_delta_known)
+        WT_ERR(__wt_buf_catfmt(
+          session, message, ", page built from delta: %s", from_delta ? "true" : "false"));
+
+    WT_ERR_MSG(session, EINVAL, "%s", (const char *)message->data);
+
+err:
+    __wt_scr_free(session, &message);
+    return (ret);
+}
+
+#define WT_TIME_VALIDATE_RET(session, ...)                                                  \
+    do {                                                                                    \
+        if (silent)                                                                         \
+            return (EINVAL);                                                                \
+        return (__time_validate_error(session, from_delta_known, from_delta, __VA_ARGS__)); \
     } while (0)
 
 #undef WT_TIME_ERROR
@@ -137,19 +181,19 @@ __wt_verbose_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t ts, const char *
     WT_TIME_VALIDATE_RET(session,                                      \
       "aggregate time window has " tag                                 \
       " the stable point with an empty parent aggregate time window; " \
-      "stable time %s, time window %s",                                \
-      __wt_timestamp_to_string(stable, ts_string), __wt_time_aggregate_to_string(ta, time_string))
+      "time window %s",                                                \
+      __wt_time_aggregate_to_string(ta, time_string))
 
 /*
  * __time_aggregate_validate_parent_stable --
  *     Aggregated time window validation against a stable point.
  */
 static int
-__time_aggregate_validate_parent_stable(
-  WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta, bool silent)
+__time_aggregate_validate_parent_stable(WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta,
+  bool from_delta_known, bool from_delta, bool silent)
 {
     wt_timestamp_t stable;
-    char time_string[WT_TIME_STRING_SIZE], ts_string[WT_TS_INT_STRING_SIZE];
+    char time_string[WT_TIME_STRING_SIZE];
 
     stable = __wt_get_stable_timestamp(session);
 
@@ -170,8 +214,8 @@ __time_aggregate_validate_parent_stable(
  *     Aggregated time window validation against a parent.
  */
 static int
-__time_aggregate_validate_parent(
-  WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta, WT_TIME_AGGREGATE *parent, bool silent)
+__time_aggregate_validate_parent(WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta,
+  WT_TIME_AGGREGATE *parent, bool from_delta_known, bool from_delta, bool silent)
 {
     wt_timestamp_t parent_newest_durable_ts;
     char time_string[2][WT_TIME_STRING_SIZE];
@@ -233,11 +277,12 @@ __time_aggregate_validate_parent(
 
 /*
  * __wt_time_aggregate_validate --
- *     Aggregated time window validation.
+ *     Aggregated time window validation. Whether the page was built from a delta only affects the
+ *     error message, and is reported only if known.
  */
 int
-__wt_time_aggregate_validate(
-  WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta, WT_TIME_AGGREGATE *parent, bool silent)
+__wt_time_aggregate_validate(WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta,
+  WT_TIME_AGGREGATE *parent, bool from_delta_known, bool from_delta, bool silent)
 {
     char time_string[2][WT_TIME_STRING_SIZE];
 
@@ -359,8 +404,9 @@ __wt_time_aggregate_validate(
     if (parent == NULL || WT_IS_METADATA(session->dhandle))
         return (0);
     return (WT_TIME_AGGREGATE_IS_EMPTY(parent) ?
-        __time_aggregate_validate_parent_stable(session, ta, silent) :
-        __time_aggregate_validate_parent(session, ta, parent, silent));
+        __time_aggregate_validate_parent_stable(session, ta, from_delta_known, from_delta, silent) :
+        __time_aggregate_validate_parent(
+          session, ta, parent, from_delta_known, from_delta, silent));
 }
 
 #undef WT_TIME_ERROR
@@ -368,8 +414,8 @@ __wt_time_aggregate_validate(
     WT_TIME_VALIDATE_RET(session,                                      \
       "time window has " tag                                           \
       " the stable point with an empty parent aggregate time window; " \
-      "stable time %s, time window %s",                                \
-      __wt_timestamp_to_string(stable, ts_string), __wt_time_window_to_string(tw, time_string))
+      "time window %s",                                                \
+      __wt_time_window_to_string(tw, time_string))
 
 /*
  * __time_value_validate_parent_stable --
@@ -377,10 +423,10 @@ __wt_time_aggregate_validate(
  */
 static int
 __time_value_validate_parent_stable(
-  WT_SESSION_IMPL *session, WT_TIME_WINDOW *tw, bool from_delta, bool silent)
+  WT_SESSION_IMPL *session, WT_TIME_WINDOW *tw, bool from_delta_known, bool from_delta, bool silent)
 {
     wt_timestamp_t stable;
-    char time_string[WT_TIME_STRING_SIZE], ts_string[WT_TS_INT_STRING_SIZE];
+    char time_string[WT_TIME_STRING_SIZE];
 
     /*
      * A page rebuilt from a base image and deltas can hold cells with timestamps under an empty
@@ -404,51 +450,45 @@ __time_value_validate_parent_stable(
 }
 
 /*
- * __time_value_obsolete_at_checkpoint --
- *     Is a value time window already obsolete against the checkpoint's own oldest timestamp, rather
- *     than the reading connection's? Rebuilding a page from a base image and deltas keeps only the
- *     cells still live under whoever is doing the rebuilding, which need not match what the
- *     checkpoint's own writer saw when it built the parent aggregate --
- *     a reader with no oldest timestamp of its own set yet, or one that has adopted a checkpoint
- *     whose oldest timestamp is ahead of its own, keeps a cell the writer had already dropped.
- *     Transaction ids are not comparable across connections sharing a disaggregated store, so only
- *     the timestamp counts.
- *
- * FIXME-WT-17968: revisit whether this is still needed once the checkpoint pick-up pinned-timestamp
- *     gate is restored. A reader with no oldest timestamp of its own set yet has a pinned timestamp
- *     of WT_TS_NONE, which makes that gate inert regardless, so this relaxation looks needed either
- *     way --
- *     but confirm that once the other fix lands rather than assuming it here.
- */
-static WT_INLINE bool
-__time_value_obsolete_at_checkpoint(WT_SESSION_IMPL *session, WT_TIME_WINDOW *tw)
-{
-    wt_timestamp_t checkpoint_oldest_ts = __wt_atomic_load_uint64_acquire(
-      &S2C(session)->disaggregated_storage.last_checkpoint_oldest_timestamp);
-    return (checkpoint_oldest_ts != WT_TS_NONE && WT_TIME_WINDOW_HAS_STOP(tw) &&
-      tw->stop_ts <= checkpoint_oldest_ts);
-}
-
-/*
  * __time_value_validate_parent --
  *     Value time window validation against a parent.
  */
 static int
 __time_value_validate_parent(WT_SESSION_IMPL *session, WT_TIME_WINDOW *tw,
-  WT_TIME_AGGREGATE *parent, bool from_delta, bool silent)
+  WT_TIME_AGGREGATE *parent, bool from_delta_known, bool from_delta, bool silent)
 {
+    wt_timestamp_t checkpoint_oldest_ts;
     char time_string[2][WT_TIME_STRING_SIZE];
-    bool start_obsolete_at_checkpoint;
+    bool start_obsolete;
 
     /*
-     * A page rebuilt from a delta chain can hold a cell the checkpoint's own writer had already
-     * treated as obsolete when it built this aggregate; a full image has no such rebuild step, so a
-     * mismatch there stays a real failure.
+     * A page rebuilt from a base image and deltas keeps only the cells still live under the reader
+     * doing the rebuilding, which need not match what the checkpoint's own writer saw when it built
+     * the parent aggregate: a reader with no oldest timestamp of its own set yet, or one that has
+     * adopted a checkpoint whose oldest timestamp is ahead of its own, keeps a cell the writer had
+     * already dropped. Such a cell was never an input to the aggregate, so skip it. A full image
+     * has no such rebuild step, so a mismatch there stays a real failure.
+     *
+     * FIXME-WT-17968: revisit whether this is still needed once the checkpoint pick-up
+     *     pinned-timestamp gate is restored. A reader with no oldest timestamp of its own set yet
+     *     has a pinned timestamp of WT_TS_NONE, which makes that gate inert regardless -- but
+     *     confirm that once the other fix lands rather than assuming it here.
      */
-    start_obsolete_at_checkpoint = from_delta && __time_value_obsolete_at_checkpoint(session, tw);
+    checkpoint_oldest_ts = from_delta ?
+      __wt_atomic_load_uint64_acquire(
+        &S2C(session)->disaggregated_storage.last_checkpoint_oldest_timestamp) :
+      WT_TS_NONE;
+    if (__wt_time_window_stop_obsolete_at(tw, checkpoint_oldest_ts))
+        return (0);
+
+    /*
+     * The writer also clears a kept cell's start once it is visible to all, so a rebuilt cell can
+     * outrun the aggregate on its start even though the writer wrote it.
+     */
+    start_obsolete = __wt_time_window_start_obsolete_at(tw, checkpoint_oldest_ts);
 
     if (parent->newest_start_durable_ts != WT_TS_NONE &&
-      tw->durable_start_ts > parent->newest_start_durable_ts)
+      tw->durable_start_ts > parent->newest_start_durable_ts && !start_obsolete)
         WT_TIME_VALIDATE_RET(session,
           "value time window has a durable start time after its parent's newest durable start "
           "time; time window %s, parent %s",
@@ -463,8 +503,7 @@ __time_value_validate_parent(WT_SESSION_IMPL *session, WT_TIME_WINDOW *tw,
               "%s, parent %s",
               __wt_time_window_to_string(tw, time_string[0]),
               __wt_time_aggregate_to_string(parent, time_string[1]));
-    } else if (tw->start_ts != WT_TS_NONE && tw->start_ts < parent->oldest_start_ts &&
-      !start_obsolete_at_checkpoint)
+    } else if (tw->start_ts != WT_TS_NONE && tw->start_ts < parent->oldest_start_ts)
         WT_TIME_VALIDATE_RET(session,
           "value time window has a start time before its parent's oldest start time; time window "
           "%s, parent %s",
@@ -520,11 +559,12 @@ __time_value_validate_parent(WT_SESSION_IMPL *session, WT_TIME_WINDOW *tw,
 
 /*
  * __wt_time_value_validate --
- *     Value time window validation.
+ *     Value time window validation. A page built from a delta relaxes some checks against the
+ *     parent; whether it was is reported in the error message only if known.
  */
 int
 __wt_time_value_validate(WT_SESSION_IMPL *session, WT_TIME_WINDOW *tw, WT_TIME_AGGREGATE *parent,
-  bool from_delta, bool silent)
+  bool from_delta_known, bool from_delta, bool silent)
 {
     char time_string[2][WT_TIME_STRING_SIZE];
 
@@ -627,6 +667,6 @@ __wt_time_value_validate(WT_SESSION_IMPL *session, WT_TIME_WINDOW *tw, WT_TIME_A
     if (parent == NULL || WT_IS_METADATA(session->dhandle))
         return (0);
     return (WT_TIME_AGGREGATE_IS_EMPTY(parent) ?
-        __time_value_validate_parent_stable(session, tw, from_delta, silent) :
-        __time_value_validate_parent(session, tw, parent, from_delta, silent));
+        __time_value_validate_parent_stable(session, tw, from_delta_known, from_delta, silent) :
+        __time_value_validate_parent(session, tw, parent, from_delta_known, from_delta, silent));
 }

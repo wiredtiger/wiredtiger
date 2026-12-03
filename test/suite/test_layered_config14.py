@@ -45,7 +45,8 @@ class test_layered_config14(wttest.WiredTigerTestCase):
     file_uris = [f"file:{test_name}c"]
     table_uris = [f"table:{test_name}d"]
     all_uris = layered_uris + file_uris + table_uris
-    with_ingest_uris = all_uris + [f"file:{test_name}a.wt_ingest", f"file:{test_name}b.wt_ingest"]
+    ingest_uris = [f"file:{test_name}a.wt_ingest", f"file:{test_name}b.wt_ingest"]
+    with_ingest_uris = all_uris + ingest_uris
 
     update_uris = [table_uris[0]] + ([layered_uris[0]] if len(layered_uris) > 0 else [])
     same_uris = list(set(all_uris) - set(update_uris))
@@ -108,7 +109,7 @@ class test_layered_config14(wttest.WiredTigerTestCase):
 
         self.conn.set_timestamp("stable_timestamp=" + self.timestamp_str(1))
         self.session.checkpoint()
-        checkpoint_meta = self.disagg_get_complete_checkpoint_meta()
+        (checkpoint_meta, checkpoint_lsn) = self.disagg_get_checkpoint_install()
 
         # Ensure that the shared metadata table has all the expected URIs
         self.check_shared_metadata(self.all_uris)
@@ -127,13 +128,14 @@ class test_layered_config14(wttest.WiredTigerTestCase):
         self.check_metadata_cursor([], self.with_ingest_uris)
 
         # Pick up the checkpoint
-        self.conn.reconfigure(f'disaggregated=(checkpoint_meta="{checkpoint_meta}")')
+        self.conn.reconfigure(
+            f'disaggregated=(checkpoint_meta="{checkpoint_meta}",checkpoint_lsn={checkpoint_lsn})')
 
         # Ensure that the shared metadata table has all the expected URIs
         self.check_shared_metadata(self.all_uris)
 
         # Ensure that the metadata cursor has all the expected URIs
-        self.check_metadata_cursor(self.with_ingest_uris)
+        self.check_metadata_cursor(self.all_uris, self.ingest_uris)
 
         # Check tables after the restart, but before we step up as a leader
         for uri in self.all_uris:
@@ -141,6 +143,8 @@ class test_layered_config14(wttest.WiredTigerTestCase):
             for i in range(self.nitems):
                 self.assertEqual(cursor[str(i)], value_prefix + str(i))
             cursor.close()
+
+        self.check_metadata_cursor(self.with_ingest_uris)
 
         # Become the leader
         self.conn.reconfigure(f'disaggregated=(role="leader")')
@@ -183,7 +187,7 @@ class test_layered_config14(wttest.WiredTigerTestCase):
 
         self.conn.set_timestamp("stable_timestamp=" + self.timestamp_str(2))
         self.session.checkpoint()
-        checkpoint_meta = self.disagg_get_complete_checkpoint_meta()
+        (checkpoint_meta, checkpoint_lsn) = self.disagg_get_checkpoint_install()
 
         # Ensure that the shared metadata table has all the expected URIs after the checkpoint
         self.check_shared_metadata(self.all_uris)
@@ -220,7 +224,8 @@ class test_layered_config14(wttest.WiredTigerTestCase):
         self.restart_without_local_files(pickup_checkpoint=False)
 
         # Pick up the checkpoint
-        self.conn.reconfigure(f'disaggregated=(checkpoint_meta="{checkpoint_meta}")')
+        self.conn.reconfigure(
+            f'disaggregated=(checkpoint_meta="{checkpoint_meta}",checkpoint_lsn={checkpoint_lsn})')
 
         # Become the leader
         self.conn.reconfigure(f'disaggregated=(role="leader")')
@@ -228,8 +233,7 @@ class test_layered_config14(wttest.WiredTigerTestCase):
         # Ensure that the shared metadata table has all the expected URIs
         self.check_shared_metadata(self.all_uris)
 
-        # Ensure that the metadata cursor has all the expected URIs
-        self.check_metadata_cursor(self.with_ingest_uris)
+        self.check_metadata_cursor(self.all_uris, self.ingest_uris)
 
         # Check tables after the restart
         for uri in self.update_uris:
@@ -245,3 +249,5 @@ class test_layered_config14(wttest.WiredTigerTestCase):
             for i in range(self.nitems):
                 self.assertEqual(cursor[str(i)], value_prefix + str(i))
             cursor.close()
+
+        self.check_metadata_cursor(self.with_ingest_uris)

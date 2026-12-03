@@ -9,6 +9,62 @@
 #pragma once
 
 /*
+ * __evict_min_walk_pages --
+ *     Calculate the pages-seen threshold before abandoning a low-yield eviction walk. Walks that
+ *     also look for dirty pages or pages with updates search ten times longer than clean-only
+ *     walks.
+ *
+ * For enabled clean walks, scale a floor from 100 to 1,000 pages using the tree's share of cache in
+ *     use. The bounds match the original 10-times-target threshold for the usual minimum target of
+ *     10 pages and maximum refill of 100 pages. Cap the share at 100% because the tree and cache
+ *     sizes are sampled separately.
+ */
+static WT_INLINE uint64_t
+__evict_min_walk_pages(uint32_t target_pages, bool clean, bool clean_only,
+  bool cache_share_walk_budget, uint64_t tree_inuse, uint64_t cache_inuse)
+{
+    uint64_t min_pages;
+
+    min_pages = (clean_only ? 10 : 100) * (uint64_t)target_pages;
+    if (clean && cache_share_walk_budget && cache_inuse != 0)
+        min_pages = WT_MAX(min_pages,
+          100 + (uint64_t)(900.0 * WT_MIN((double)tree_inuse / (double)cache_inuse, 1.0)));
+    return (min_pages);
+}
+
+/*
+ * __wt_evict_busy_incr --
+ *     Try to start evicting a page directly. Return false if eviction has been turned off for the
+ *     tree. On success, the caller must decrement the busy count when the eviction attempt is
+ *     finished.
+ */
+static WT_INLINE bool
+__wt_evict_busy_incr(WT_SESSION_IMPL *session)
+{
+    WT_BTREE *btree;
+
+    btree = S2BT(session);
+
+    /*
+     * Mark ourselves busy first, then check whether eviction has been turned off for the tree.
+     * Whoever turns it off waits for the busy count to reach zero, so either they wait for us or we
+     * see that eviction is off and back out.
+     */
+    (void)__wt_atomic_add_uint32_v(&btree->evict_busy, 1);
+    /*
+     * We write the busy count and then read the flag that turns eviction off, while the other side
+     * writes that flag and then reads the busy count. These are two different variables, so only
+     * sequentially consistent operations guarantee that at least one side sees the other's write.
+     */
+    if (__wt_atomic_load_int32(&btree->evict_disabled) != 0) {
+        (void)__wt_atomic_sub_uint32_v(&btree->evict_busy, 1);
+        return (false);
+    }
+
+    return (true);
+}
+
+/*
  * __evict_wake_waiters --
  *     Wake threads waiting for eviction candidates: n of them if bounded wake is configured, else
  *     all of them.
@@ -320,105 +376,15 @@ __wt_evict_inherit_page_state(WT_PAGE *orig_page, WT_PAGE *new_page)
         __wt_atomic_store_uint64_relaxed(&new_page->read_gen, orig_read_gen);
 }
 
-/*
- * __wt_evict_shared_dsk_cache_bytes_decr --
- *     Account for a shared disk image leaving the cache on its last release.
- */
-static WT_INLINE void
-__wt_evict_shared_dsk_cache_bytes_decr(
-  WT_SESSION_IMPL *session, uint8_t dsk_type, uint32_t dsk_size)
-{
-    (void)__wt_atomic_add_uint64_relaxed(&S2C(session)->cache->bytes_evict, dsk_size);
-    __wt_cache_shared_dsk_inmem_decr(session, dsk_type, dsk_size);
-}
-
 /* !!!
- * __wt_evict_page_cache_bytes_decr --
- *     Decrement the in-memory byte count for the cache, B-tree, and page to reflect the eviction
- *     of a page.
- *
- *     It is called once each time a page is evicted from memory.
- *
- *     Input parameter:
- *       `page`: The page being evicted, for which byte counts are decremented.
+ * __wt_evict_page_progress_track --
+ *     Update eviction progress.  It is called each time a page is evicted from memory to indicate
+ *     that eviction is not stuck.
  */
 static WT_INLINE void
-__wt_evict_page_cache_bytes_decr(WT_SESSION_IMPL *session, WT_PAGE *page)
+__wt_evict_page_progress_track(WT_SESSION_IMPL *session)
 {
-    WT_BTREE *btree;
-    WT_CACHE *cache;
-    WT_PAGE_MODIFY *modify;
-    uint64_t btree_footprint, memory_footprint;
-    bool is_disagg;
-
-    btree = S2BT(session);
-    cache = S2C(session)->cache;
-    modify = page->modify;
-    btree_footprint = memory_footprint = __wt_atomic_load_size_relaxed(&page->memory_footprint);
-    is_disagg = __wt_conn_is_disagg(session);
-
-    /*
-     * For shared disk pages, page memory footprint includes disk size that is tracked by the shared
-     * disk cache layer. Subtract the disk size from the drain amount, let the shared disk cache
-     * layer drain the disk size on the matching last release.
-     */
-    if (WT_PAGE_HAS_SHARED_DSK_REF(page)) {
-        WT_ASSERT(session, page->dsk != NULL);
-        WT_ASSERT(session, memory_footprint >= page->dsk->mem_size);
-        memory_footprint -= page->dsk->mem_size;
-    }
-
-    /* Update the bytes in-memory to reflect the eviction. */
-    __wt_cache_decr_check_uint64(
-      session, &btree->bytes_inmem, btree_footprint, "WT_BTREE.bytes_inmem");
-    WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_inmem, memory_footprint);
-
-    /* Update the bytes_internal value to reflect the eviction */
-    if (WT_PAGE_IS_INTERNAL(page)) {
-        __wt_cache_decr_check_uint64(
-          session, &btree->bytes_internal, btree_footprint, "WT_BTREE.bytes_internal");
-        WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_internal, memory_footprint);
-    }
-
-    /* Update the cache's dirty-byte count. */
-    if (modify != NULL && modify->bytes_dirty != 0) {
-        if (WT_PAGE_IS_INTERNAL(page)) {
-            __wt_cache_decr_check_uint64(
-              session, &btree->bytes_dirty_intl, modify->bytes_dirty, "WT_BTREE.bytes_dirty_intl");
-            WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_dirty_intl, modify->bytes_dirty);
-        } else {
-            __wt_cache_decr_check_uint64(
-              session, &btree->bytes_dirty_leaf, modify->bytes_dirty, "WT_BTREE.bytes_dirty_leaf");
-            WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_dirty_leaf, modify->bytes_dirty);
-        }
-    }
-
-    /* Update the cache's updates-byte count. */
-    if (modify != NULL) {
-        __wt_cache_decr_check_uint64(
-          session, &btree->bytes_updates, modify->bytes_updates, "WT_BTREE.bytes_updates");
-        WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_updates, modify->bytes_updates);
-    }
-
-    /* Update bytes and pages evicted. */
-    (void)__wt_atomic_add_uint64_relaxed(&cache->bytes_evict, memory_footprint);
-    __wt_cache_top_flow_incr(session, btree, WT_CACHE_TOP_EVICT, memory_footprint);
-    (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted, 1);
-    if (!WT_PAGE_IS_INTERNAL(page))
-        (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted_leaf, 1);
-    if (is_disagg) {
-        if (F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT))
-            (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted_ingest, 1);
-        else if (F_ISSET(btree, WT_BTREE_DISAGGREGATED))
-            (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted_stable, 1);
-    }
-
-    /*
-     * Track if eviction makes progress. This is used in various places to determine whether
-     * eviction is stuck.
-     */
-    if (!F_ISSET_ATOMIC_16(page, WT_PAGE_EVICT_NO_PROGRESS))
-        (void)__wt_atomic_add_uint64_v(&S2C(session)->evict->eviction_progress, 1);
+    (void)__wt_atomic_add_uint64_v(&S2C(session)->evict->eviction_progress, 1);
 }
 
 /* !!!
@@ -443,8 +409,9 @@ __wt_evict_clean_pressure(WT_SESSION_IMPL *session)
     /* Eviction should be done if we hit the eviction clean trigger or come close to hitting it. */
     if (__wt_evict_clean_needed(session, &pct_full))
         return (true);
-    if (pct_full > evict->eviction_target &&
-      pct_full >= WT_EVICT_PRESSURE_THRESHOLD * evict->eviction_trigger)
+    if (pct_full > __wt_atomic_load_double_relaxed(&evict->eviction_target) &&
+      pct_full >=
+        WT_EVICT_PRESSURE_THRESHOLD * __wt_atomic_load_double_relaxed(&evict->eviction_trigger))
         return (true);
     return (false);
 }
@@ -478,7 +445,8 @@ __wt_evict_clean_needed(WT_SESSION_IMPL *session, double *pct_fullp)
     if (pct_fullp != NULL)
         *pct_fullp = ((100.0 * bytes_inuse) / bytes_max);
 
-    return (bytes_inuse > (S2C(session)->evict->eviction_trigger * bytes_max) / 100);
+    return (bytes_inuse >
+      (__wt_atomic_load_double_relaxed(&S2C(session)->evict->eviction_trigger) * bytes_max) / 100);
 }
 
 /*
@@ -653,7 +621,9 @@ __wt_evict_needed(
           (!__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader) ||
             F_ISSET_ATOMIC_32(conn, WT_CONN_RECONFIGURING_STEP_UP) ||
             __wt_atomic_load_uint64_relaxed(&conn->txn_global.step_down_timestamp) != WT_TS_NONE)) {
-            double cache_full = (evict->eviction_target + evict->eviction_trigger) / 2;
+            double cache_full = (__wt_atomic_load_double_relaxed(&evict->eviction_target) +
+                                  __wt_atomic_load_double_relaxed(&evict->eviction_trigger)) /
+              2;
             if (pct_updates > cache_full)
                 __wt_verbose_debug1(
                   session, WT_VERB_EVICTION, "cache is full of updates: %f percent", pct_updates);
@@ -666,7 +636,8 @@ __wt_evict_needed(
                 WT_STAT_CONN_DSRC_INCR(session, cache_eviction_app_threads_skip_updates_dirty_page);
 
             if (pct_fullp != NULL)
-                *pct_fullp = 100.0 - (evict->eviction_trigger - pct_full);
+                *pct_fullp =
+                  100.0 - (__wt_atomic_load_double_relaxed(&evict->eviction_trigger) - pct_full);
             return (clean_needed);
         }
     }
@@ -677,9 +648,9 @@ __wt_evict_needed(
      */
     dirty_trigger = __wt_atomic_load_double_relaxed(&evict->eviction_dirty_trigger);
     if (pct_fullp != NULL)
-        *pct_fullp =
-          __wti_evict_threshold_pct(pct_full, pct_dirty, pct_updates, evict->eviction_trigger,
-            dirty_trigger, __wt_atomic_load_double_relaxed(&evict->eviction_updates_trigger));
+        *pct_fullp = __wti_evict_threshold_pct(pct_full, pct_dirty, pct_updates,
+          __wt_atomic_load_double_relaxed(&evict->eviction_trigger), dirty_trigger,
+          __wt_atomic_load_double_relaxed(&evict->eviction_updates_trigger));
 
     /*
      * Only check the dirty trigger when the session is not busy.
@@ -990,7 +961,7 @@ __wt_evict_app_assist_worker_check(WT_SESSION_IMPL *session, bool busy, bool rea
     if (F_ISSET_ATOMIC_32(
           &(conn->cache->cache_eviction_controls), WT_CACHE_EVICT_INCREMENTAL_APP) &&
       !__wt_evict_clean_needed(session, &pct_full)) {
-        if (pct_full <= evict->eviction_target &&
+        if (pct_full <= __wt_atomic_load_double_relaxed(&evict->eviction_target) &&
           ((__wt_atomic_load_uint32_relaxed(&evict->evict_aggressive_score)) <= (session->id % 20)))
             return (0);
     }

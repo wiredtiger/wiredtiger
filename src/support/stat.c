@@ -312,6 +312,8 @@ static const char *const __stats_dsrc_desc[] = {
   "cursor: cursor next calls that skip greater than 1 and fewer than 100 entries",
   "cursor: cursor next calls that skip greater than or equal to 100 entries",
   "cursor: cursor next random calls that return an error",
+  "cursor: cursor next raw key value batch calls",
+  "cursor: cursor next raw kv batch calls that return an error",
   "cursor: cursor prev calls that return an error",
   "cursor: cursor prev calls that skip due to a globally visible history store tombstone",
   "cursor: cursor prev calls that skip greater than or equal to 100 entries",
@@ -330,6 +332,9 @@ static const char *const __stats_dsrc_desc[] = {
   "cursor: modify key and value bytes affected",
   "cursor: modify value bytes modified",
   "cursor: next calls",
+  "cursor: number of memory allocations performed in service of cursor next raw key value batch",
+  "cursor: number of results requested by callers of cursor next raw key value batch",
+  "cursor: number of results returned by cursor next raw key value batch",
   "cursor: open cursor count",
   "cursor: open cursor time application (usecs)",
   "cursor: open cursor time internal (usecs)",
@@ -352,6 +357,9 @@ static const char *const __stats_dsrc_desc[] = {
   "cursor: update calls",
   "cursor: update key and value bytes",
   "cursor: update value size change",
+  "cursor: writes rejected for exceeding the maximum disaggregated page size",
+  "layered: Layered table cursor blind remove operations on a follower",
+  "layered: Layered table cursor blind remove operations on a key already removed locally",
   "layered: Layered table cursor insert operations",
   "layered: Layered table cursor modify operations",
   "layered: Layered table cursor next operations",
@@ -371,8 +379,9 @@ static const char *const __stats_dsrc_desc[] = {
   "layered: Layered table cursor search operations from the stable btrees",
   "layered: Layered table cursor stable open raced a checkpoint pickup",
   "layered: Layered table cursor stable open refused to preserve a transaction snapshot",
-  "layered: Layered table cursor stable open rolled back after racing a step-down",
+  "layered: Layered table cursor stable open retried after racing a step-down",
   "layered: Layered table cursor update operations",
+  "layered: Layered table cursor walk restoration attempts after prepare conflicts",
   "layered: Layered table live stable open refused on a follower",
   "layered: Layered table stable values beginning with the tombstone byte sequence and ending with "
   "a non-tombstone byte",
@@ -440,6 +449,8 @@ static const char *const __stats_dsrc_desc[] = {
   "reconciliation: number of keys that are garbage collected from the update chains in the ingest "
   "btrees for disaggregated storage",
   "reconciliation: overflow values written",
+  "reconciliation: page deltas rejected because the delta chain would be larger than the maximum "
+  "disaggregated write size",
   "reconciliation: page deltas rejected due to invalid page ID",
   "reconciliation: page deltas rejected due to max consecutive limit",
   "reconciliation: page deltas rejected due to multiblock reconciliation",
@@ -521,6 +532,20 @@ __wt_stat_dsrc_desc(WT_CURSOR_STAT *cst, int slot, const char **p)
     *p = __stats_dsrc_desc[slot];
     return (0);
 }
+
+static const int __stats_dsrc_otel_counters[] = {
+  WT_STAT_DSRC_CACHE_BYTES_READ,
+  WT_STAT_DSRC_CACHE_BYTES_WRITE,
+  WT_STAT_DSRC_CACHE_READ,
+  WT_STAT_DSRC_CACHE_PAGES_REQUESTED,
+  WT_STAT_DSRC_LAYERED_CURS_BLIND_REMOVE_FOLLOWER,
+  WT_STAT_DSRC_LAYERED_CURS_BLIND_REMOVE_INGEST_DELETED,
+};
+
+static const int __stats_dsrc_otel_gauges[] = {
+  WT_STAT_DSRC_CACHE_BYTES_INUSE,
+  WT_STAT_DSRC_CACHE_BYTES_DIRTY,
+};
 
 static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_AUTOCOMMIT_READONLY_RETRY,
@@ -611,10 +636,7 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CACHE_EVICTION_APP_THREADS_FILL_RATIO_50_75,
   WT_STAT_DSRC_CACHE_EVICTION_APP_THREADS_FILL_RATIO_GT_75,
   WT_STAT_DSRC_CACHE_EVICTION_APP_THREADS_SKIP_UPDATES_DIRTY_PAGE,
-  WT_STAT_DSRC_CACHE_BYTES_INUSE,
   WT_STAT_DSRC_CACHE_BYTES_DIRTY_TOTAL,
-  WT_STAT_DSRC_CACHE_BYTES_READ,
-  WT_STAT_DSRC_CACHE_BYTES_WRITE,
   WT_STAT_DSRC_CACHE_EVICTION_BLOCKED_CHECKPOINT,
   WT_STAT_DSRC_CACHE_EVICTION_BLOCKED_CHECKPOINT_HS,
   WT_STAT_DSRC_CACHE_WRITE_RESTORE_SCRUB_SKIPPED_DIRTY,
@@ -689,11 +711,9 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CACHE_WRITE_HS,
   WT_STAT_DSRC_CACHE_EVICTION_DIRTY_OBSOLETE_TW,
   WT_STAT_DSRC_CACHE_EVICTION_AHEAD_OF_LAST_MATERIALIZED_LSN,
-  WT_STAT_DSRC_CACHE_READ,
   WT_STAT_DSRC_CACHE_READ_DELETED,
   WT_STAT_DSRC_CACHE_READ_DELETED_PREPARED,
   WT_STAT_DSRC_CACHE_READ_CHECKPOINT,
-  WT_STAT_DSRC_CACHE_PAGES_REQUESTED,
   WT_STAT_DSRC_CACHE_PAGES_PREFETCH,
   WT_STAT_DSRC_CACHE_PAGES_REQUESTED_INTERNAL,
   WT_STAT_DSRC_CACHE_PAGES_REQUESTED_LEAF,
@@ -716,7 +736,6 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CACHE_READ_RESTORED_TOMBSTONE_BYTES,
   WT_STAT_DSRC_CACHE_HS_INSERT_FULL_UPDATE,
   WT_STAT_DSRC_CACHE_HS_INSERT_REVERSE_MODIFY,
-  WT_STAT_DSRC_CACHE_BYTES_DIRTY,
   WT_STAT_DSRC_CACHE_BYTES_DIRTY_INTERNAL,
   WT_STAT_DSRC_CACHE_BYTES_DIRTY_LEAF,
   WT_STAT_DSRC_CACHE_EVICTION_BLOCKED_UNCOMMITTED_TRUNCATE,
@@ -810,6 +829,8 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CURSOR_NEXT_SKIP_LT_100,
   WT_STAT_DSRC_CURSOR_NEXT_SKIP_GE_100,
   WT_STAT_DSRC_CURSOR_NEXT_RANDOM_ERROR,
+  WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH,
+  WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH_ERROR,
   WT_STAT_DSRC_CURSOR_PREV_ERROR,
   WT_STAT_DSRC_CURSOR_PREV_HS_TOMBSTONE,
   WT_STAT_DSRC_CURSOR_PREV_SKIP_GE_100,
@@ -828,6 +849,9 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CURSOR_MODIFY_BYTES,
   WT_STAT_DSRC_CURSOR_MODIFY_BYTES_TOUCH,
   WT_STAT_DSRC_CURSOR_NEXT,
+  WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH_ALLOCATIONS,
+  WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH_REQUESTED,
+  WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH_RESULT,
   WT_STAT_DSRC_CURSOR_OPEN_COUNT,
   WT_STAT_DSRC_CURSOR_OPEN_TIME_USER_USECS,
   WT_STAT_DSRC_CURSOR_OPEN_TIME_INTERNAL_USECS,
@@ -850,6 +874,7 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CURSOR_UPDATE,
   WT_STAT_DSRC_CURSOR_UPDATE_BYTES,
   WT_STAT_DSRC_CURSOR_UPDATE_BYTES_CHANGED,
+  WT_STAT_DSRC_CURSOR_WRITE_EXCEEDS_DISAGG_PAGE_LIMIT,
   WT_STAT_DSRC_LAYERED_CURS_INSERT,
   WT_STAT_DSRC_LAYERED_CURS_MODIFY,
   WT_STAT_DSRC_LAYERED_CURS_NEXT,
@@ -871,6 +896,7 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE_REFUSED,
   WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE_STEPDOWN_RACE,
   WT_STAT_DSRC_LAYERED_CURS_UPDATE,
+  WT_STAT_DSRC_LAYERED_CURS_RESTORE_WALK,
   WT_STAT_DSRC_LAYERED_STABLE_LIVE_OPEN_REFUSED,
   WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_PREFIX,
   WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_SUFFIX,
@@ -933,6 +959,7 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_REC_INGEST_GARBAGE_COLLECTION_KEYS_DISK_IMAGE,
   WT_STAT_DSRC_REC_INGEST_GARBAGE_COLLECTION_KEYS_UPDATE_CHAIN,
   WT_STAT_DSRC_REC_OVERFLOW_VALUE,
+  WT_STAT_DSRC_REC_PAGE_DELTA_REJECTED_CHAIN_SIZE,
   WT_STAT_DSRC_REC_PAGE_DELTA_REJECTED_INVALID_PAGE_ID,
   WT_STAT_DSRC_REC_PAGE_DELTA_REJECTED_MAX_CONSECUTIVE_EXCEEDED,
   WT_STAT_DSRC_REC_PAGE_DELTA_REJECTED_MULTIBLOCK,
@@ -1005,12 +1032,12 @@ __wt_stat_dsrc_otel_keys(uint32_t otel_flag, const int **keysp, u_int *countp)
 {
     switch (otel_flag) {
     case WT_STAT_OTEL_COUNTERS:
-        *keysp = NULL;
-        *countp = 0;
+        *keysp = __stats_dsrc_otel_counters;
+        *countp = WT_ELEMENTS(__stats_dsrc_otel_counters);
         break;
     case WT_STAT_OTEL_GAUGES:
-        *keysp = NULL;
-        *countp = 0;
+        *keysp = __stats_dsrc_otel_gauges;
+        *countp = WT_ELEMENTS(__stats_dsrc_otel_gauges);
         break;
     case WT_STAT_OTEL_HISTOGRAMS:
         *keysp = NULL;
@@ -1051,6 +1078,26 @@ void
 __wt_stat_dsrc_discard(WT_SESSION_IMPL *session, WT_DATA_HANDLE *handle)
 {
     __wt_free(session, handle->stat_array);
+}
+
+static void
+__stat_dsrc_clear_counters(WT_DSRC_STATS *stats)
+{
+    stats->cache_bytes_read = 0;
+    stats->cache_bytes_write = 0;
+    stats->cache_read = 0;
+    stats->cache_pages_requested = 0;
+    stats->layered_curs_blind_remove_follower = 0;
+    stats->layered_curs_blind_remove_ingest_deleted = 0;
+}
+
+static void
+__stat_dsrc_clear_gauges(WT_DSRC_STATS *stats)
+{
+    WT_UNUSED(stats);
+
+    /* not clearing cache_bytes_inuse */
+    /* not clearing cache_bytes_dirty */
 }
 
 static void
@@ -1144,10 +1191,7 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cache_eviction_app_threads_fill_ratio_50_75 = 0;
     stats->cache_eviction_app_threads_fill_ratio_gt_75 = 0;
     stats->cache_eviction_app_threads_skip_updates_dirty_page = 0;
-    /* not clearing cache_bytes_inuse */
     /* not clearing cache_bytes_dirty_total */
-    stats->cache_bytes_read = 0;
-    stats->cache_bytes_write = 0;
     stats->cache_eviction_blocked_checkpoint = 0;
     stats->cache_eviction_blocked_checkpoint_hs = 0;
     stats->cache_write_restore_scrub_skipped_dirty = 0;
@@ -1222,11 +1266,9 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cache_write_hs = 0;
     stats->cache_eviction_dirty_obsolete_tw = 0;
     stats->cache_eviction_ahead_of_last_materialized_lsn = 0;
-    stats->cache_read = 0;
     stats->cache_read_deleted = 0;
     stats->cache_read_deleted_prepared = 0;
     stats->cache_read_checkpoint = 0;
-    stats->cache_pages_requested = 0;
     stats->cache_pages_prefetch = 0;
     stats->cache_pages_requested_internal = 0;
     stats->cache_pages_requested_leaf = 0;
@@ -1249,7 +1291,6 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cache_read_restored_tombstone_bytes = 0;
     stats->cache_hs_insert_full_update = 0;
     stats->cache_hs_insert_reverse_modify = 0;
-    /* not clearing cache_bytes_dirty */
     /* not clearing cache_bytes_dirty_internal */
     /* not clearing cache_bytes_dirty_leaf */
     stats->cache_eviction_blocked_uncommitted_truncate = 0;
@@ -1343,6 +1384,8 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cursor_next_skip_lt_100 = 0;
     stats->cursor_next_skip_ge_100 = 0;
     stats->cursor_next_random_error = 0;
+    stats->cursor_next_raw_kv_batch = 0;
+    stats->cursor_next_raw_kv_batch_error = 0;
     stats->cursor_prev_error = 0;
     stats->cursor_prev_hs_tombstone = 0;
     stats->cursor_prev_skip_ge_100 = 0;
@@ -1361,6 +1404,9 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cursor_modify_bytes = 0;
     stats->cursor_modify_bytes_touch = 0;
     stats->cursor_next = 0;
+    stats->cursor_next_raw_kv_batch_allocations = 0;
+    stats->cursor_next_raw_kv_batch_requested = 0;
+    stats->cursor_next_raw_kv_batch_result = 0;
     /* not clearing cursor_open_count */
     /* not clearing cursor_open_time_user_usecs */
     /* not clearing cursor_open_time_internal_usecs */
@@ -1383,6 +1429,7 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cursor_update = 0;
     stats->cursor_update_bytes = 0;
     stats->cursor_update_bytes_changed = 0;
+    stats->cursor_write_exceeds_disagg_page_limit = 0;
     stats->layered_curs_insert = 0;
     stats->layered_curs_modify = 0;
     stats->layered_curs_next = 0;
@@ -1404,6 +1451,7 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->layered_curs_open_stable_refused = 0;
     stats->layered_curs_open_stable_stepdown_race = 0;
     stats->layered_curs_update = 0;
+    stats->layered_curs_restore_walk = 0;
     stats->layered_stable_live_open_refused = 0;
     stats->layered_curs_stable_value_tombstone_prefix = 0;
     stats->layered_curs_stable_value_tombstone_suffix = 0;
@@ -1466,6 +1514,7 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->rec_ingest_garbage_collection_keys_disk_image = 0;
     stats->rec_ingest_garbage_collection_keys_update_chain = 0;
     stats->rec_overflow_value = 0;
+    stats->rec_page_delta_rejected_chain_size = 0;
     stats->rec_page_delta_rejected_invalid_page_id = 0;
     stats->rec_page_delta_rejected_max_consecutive_exceeded = 0;
     stats->rec_page_delta_rejected_multiblock = 0;
@@ -1538,8 +1587,10 @@ __wt_stat_dsrc_clear_single(WT_DSRC_STATS *stats, uint32_t otel_flag)
 {
     switch (otel_flag) {
     case WT_STAT_OTEL_COUNTERS:
+        __stat_dsrc_clear_counters(stats);
         return;
     case WT_STAT_OTEL_GAUGES:
+        __stat_dsrc_clear_gauges(stats);
         return;
     case WT_STAT_OTEL_HISTOGRAMS:
         return;
@@ -1550,6 +1601,8 @@ __wt_stat_dsrc_clear_single(WT_DSRC_STATS *stats, uint32_t otel_flag)
         break;
     }
 
+    __stat_dsrc_clear_counters(stats);
+    __stat_dsrc_clear_gauges(stats);
     __stat_dsrc_clear_none(stats);
 }
 
@@ -1891,6 +1944,8 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->cursor_next_skip_lt_100 += from->cursor_next_skip_lt_100;
     to->cursor_next_skip_ge_100 += from->cursor_next_skip_ge_100;
     to->cursor_next_random_error += from->cursor_next_random_error;
+    to->cursor_next_raw_kv_batch += from->cursor_next_raw_kv_batch;
+    to->cursor_next_raw_kv_batch_error += from->cursor_next_raw_kv_batch_error;
     to->cursor_prev_error += from->cursor_prev_error;
     to->cursor_prev_hs_tombstone += from->cursor_prev_hs_tombstone;
     to->cursor_prev_skip_ge_100 += from->cursor_prev_skip_ge_100;
@@ -1909,6 +1964,9 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->cursor_modify_bytes += from->cursor_modify_bytes;
     to->cursor_modify_bytes_touch += from->cursor_modify_bytes_touch;
     to->cursor_next += from->cursor_next;
+    to->cursor_next_raw_kv_batch_allocations += from->cursor_next_raw_kv_batch_allocations;
+    to->cursor_next_raw_kv_batch_requested += from->cursor_next_raw_kv_batch_requested;
+    to->cursor_next_raw_kv_batch_result += from->cursor_next_raw_kv_batch_result;
     to->cursor_open_count += from->cursor_open_count;
     to->cursor_open_time_user_usecs += from->cursor_open_time_user_usecs;
     to->cursor_open_time_internal_usecs += from->cursor_open_time_internal_usecs;
@@ -1934,6 +1992,9 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->cursor_update += from->cursor_update;
     to->cursor_update_bytes += from->cursor_update_bytes;
     to->cursor_update_bytes_changed += from->cursor_update_bytes_changed;
+    to->cursor_write_exceeds_disagg_page_limit += from->cursor_write_exceeds_disagg_page_limit;
+    to->layered_curs_blind_remove_follower += from->layered_curs_blind_remove_follower;
+    to->layered_curs_blind_remove_ingest_deleted += from->layered_curs_blind_remove_ingest_deleted;
     to->layered_curs_insert += from->layered_curs_insert;
     to->layered_curs_modify += from->layered_curs_modify;
     to->layered_curs_next += from->layered_curs_next;
@@ -1956,6 +2017,7 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->layered_curs_open_stable_refused += from->layered_curs_open_stable_refused;
     to->layered_curs_open_stable_stepdown_race += from->layered_curs_open_stable_stepdown_race;
     to->layered_curs_update += from->layered_curs_update;
+    to->layered_curs_restore_walk += from->layered_curs_restore_walk;
     to->layered_stable_live_open_refused += from->layered_stable_live_open_refused;
     to->layered_curs_stable_value_tombstone_prefix +=
       from->layered_curs_stable_value_tombstone_prefix;
@@ -2032,6 +2094,7 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->rec_ingest_garbage_collection_keys_update_chain +=
       from->rec_ingest_garbage_collection_keys_update_chain;
     to->rec_overflow_value += from->rec_overflow_value;
+    to->rec_page_delta_rejected_chain_size += from->rec_page_delta_rejected_chain_size;
     to->rec_page_delta_rejected_invalid_page_id += from->rec_page_delta_rejected_invalid_page_id;
     to->rec_page_delta_rejected_max_consecutive_exceeded +=
       from->rec_page_delta_rejected_max_consecutive_exceeded;
@@ -2480,6 +2543,8 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->cursor_next_skip_lt_100 += WT_STAT_DSRC_READ(from, cursor_next_skip_lt_100);
     to->cursor_next_skip_ge_100 += WT_STAT_DSRC_READ(from, cursor_next_skip_ge_100);
     to->cursor_next_random_error += WT_STAT_DSRC_READ(from, cursor_next_random_error);
+    to->cursor_next_raw_kv_batch += WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch);
+    to->cursor_next_raw_kv_batch_error += WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch_error);
     to->cursor_prev_error += WT_STAT_DSRC_READ(from, cursor_prev_error);
     to->cursor_prev_hs_tombstone += WT_STAT_DSRC_READ(from, cursor_prev_hs_tombstone);
     to->cursor_prev_skip_ge_100 += WT_STAT_DSRC_READ(from, cursor_prev_skip_ge_100);
@@ -2498,6 +2563,11 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->cursor_modify_bytes += WT_STAT_DSRC_READ(from, cursor_modify_bytes);
     to->cursor_modify_bytes_touch += WT_STAT_DSRC_READ(from, cursor_modify_bytes_touch);
     to->cursor_next += WT_STAT_DSRC_READ(from, cursor_next);
+    to->cursor_next_raw_kv_batch_allocations +=
+      WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch_allocations);
+    to->cursor_next_raw_kv_batch_requested +=
+      WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch_requested);
+    to->cursor_next_raw_kv_batch_result += WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch_result);
     to->cursor_open_count += WT_STAT_DSRC_READ(from, cursor_open_count);
     to->cursor_open_time_user_usecs += WT_STAT_DSRC_READ(from, cursor_open_time_user_usecs);
     to->cursor_open_time_internal_usecs += WT_STAT_DSRC_READ(from, cursor_open_time_internal_usecs);
@@ -2526,6 +2596,12 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->cursor_update += WT_STAT_DSRC_READ(from, cursor_update);
     to->cursor_update_bytes += WT_STAT_DSRC_READ(from, cursor_update_bytes);
     to->cursor_update_bytes_changed += WT_STAT_DSRC_READ(from, cursor_update_bytes_changed);
+    to->cursor_write_exceeds_disagg_page_limit +=
+      WT_STAT_DSRC_READ(from, cursor_write_exceeds_disagg_page_limit);
+    to->layered_curs_blind_remove_follower +=
+      WT_STAT_DSRC_READ(from, layered_curs_blind_remove_follower);
+    to->layered_curs_blind_remove_ingest_deleted +=
+      WT_STAT_DSRC_READ(from, layered_curs_blind_remove_ingest_deleted);
     to->layered_curs_insert += WT_STAT_DSRC_READ(from, layered_curs_insert);
     to->layered_curs_modify += WT_STAT_DSRC_READ(from, layered_curs_modify);
     to->layered_curs_next += WT_STAT_DSRC_READ(from, layered_curs_next);
@@ -2550,6 +2626,7 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->layered_curs_open_stable_stepdown_race +=
       WT_STAT_DSRC_READ(from, layered_curs_open_stable_stepdown_race);
     to->layered_curs_update += WT_STAT_DSRC_READ(from, layered_curs_update);
+    to->layered_curs_restore_walk += WT_STAT_DSRC_READ(from, layered_curs_restore_walk);
     to->layered_stable_live_open_refused +=
       WT_STAT_DSRC_READ(from, layered_stable_live_open_refused);
     to->layered_curs_stable_value_tombstone_prefix +=
@@ -2645,6 +2722,8 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->rec_ingest_garbage_collection_keys_update_chain +=
       WT_STAT_DSRC_READ(from, rec_ingest_garbage_collection_keys_update_chain);
     to->rec_overflow_value += WT_STAT_DSRC_READ(from, rec_overflow_value);
+    to->rec_page_delta_rejected_chain_size +=
+      WT_STAT_DSRC_READ(from, rec_page_delta_rejected_chain_size);
     to->rec_page_delta_rejected_invalid_page_id +=
       WT_STAT_DSRC_READ(from, rec_page_delta_rejected_invalid_page_id);
     to->rec_page_delta_rejected_max_consecutive_exceeded +=
@@ -2758,28 +2837,6 @@ static const char *const __stats_connection_desc[] = {
   "backup: total modified incremental blocks",
   "backup: total modified incremental blocks with compressed data",
   "backup: total modified incremental blocks without compressed data",
-  "block-cache: cached blocks updated",
-  "block-cache: cached bytes updated",
-  "block-cache: evicted blocks",
-  "block-cache: file size causing bypass",
-  "block-cache: lookups",
-  "block-cache: number of blocks not evicted due to overhead",
-  "block-cache: number of bypasses because no-write-allocate setting was on",
-  "block-cache: number of bypasses due to overhead on put",
-  "block-cache: number of bypasses on get",
-  "block-cache: number of bypasses on put because file is too small",
-  "block-cache: number of eviction passes",
-  "block-cache: number of hits",
-  "block-cache: number of misses",
-  "block-cache: number of put bypasses on checkpoint I/O",
-  "block-cache: removed blocks",
-  "block-cache: time sleeping to remove block (usecs)",
-  "block-cache: total blocks",
-  "block-cache: total blocks inserted on read path",
-  "block-cache: total blocks inserted on write path",
-  "block-cache: total bytes",
-  "block-cache: total bytes inserted on read path",
-  "block-cache: total bytes inserted on write path",
   "block-disagg: Bytes read from the shared history store in SLS",
   "block-disagg: Bytes written to the shared history store in SLS",
   "block-disagg: Disaggregated block manager get",
@@ -2899,6 +2956,10 @@ static const char *const __stats_connection_desc[] = {
   "cache: eviction server candidate queue not empty when topping up",
   "cache: eviction server completed walks of all dhandles",
   "cache: eviction server push pages to queue failed because of racing with setting flag",
+  "cache: eviction server refills that ended after visiting every handle",
+  "cache: eviction server refills that ended because a handle operation interrupted the walk",
+  "cache: eviction server refills that ended for shutdown or cache pool reconfiguration",
+  "cache: eviction server refills that ended with the queue filled",
   "cache: eviction server skipped the internal pages if eviction is not in aggressive mode",
   "cache: eviction server skipped the pages already in the urgent queue",
   "cache: eviction server skipped the pages when prefetching",
@@ -2929,14 +2990,24 @@ static const char *const __stats_connection_desc[] = {
   "cache: eviction server skips resuming trees whose walk already traversed the whole tree",
   "cache: eviction server skips stable btrees in disagg",
   "cache: eviction server skips tree that we do not want to evict",
+  "cache: eviction server skips tree that we do not want to evict before releasing the handle list "
+  "lock",
   "cache: eviction server skips trees because there are too many active walks",
   "cache: eviction server skips trees that are being checkpointed",
   "cache: eviction server skips trees that are configured to stick in cache",
   "cache: eviction server skips trees that disable eviction",
   "cache: eviction server skips trees that were not useful before",
   "cache: eviction server slept, because we did not make progress with eviction",
+  "cache: eviction server time in eviction passes, including backoff waits and server-driven "
+  "eviction (usecs)",
+  "cache: eviction server time refilling eviction queues (usecs)",
+  "cache: eviction server time sleeping because eviction made no progress (usecs)",
+  "cache: eviction server time updating the pinned timestamp and oldest transaction ID (usecs)",
+  "cache: eviction server time waiting for the handle list lock during queue refills (usecs)",
+  "cache: eviction server time walking trees during queue refills (usecs)",
   "cache: eviction server unable to reach eviction goal",
   "cache: eviction server waiting for a leaf page",
+  "cache: eviction server walks trees that queue no pages for a one-page target",
   "cache: eviction server walks trees within their walk period because they dominate the cache",
   "cache: eviction server walks trees within their walk period because they dominate the cache but "
   "queues no pages",
@@ -3167,6 +3238,14 @@ static const char *const __stats_connection_desc[] = {
   "cache: tracked dirty pages in the cache",
   "cache: tracked dirty pages in the cache from the ingest btrees",
   "cache: tracked dirty pages in the cache from the stable btrees",
+  "cache: trees with at least 16MB and less than 256MB of leaf pages in the cache, as of the last "
+  "sweep",
+  "cache: trees with at least 1MB and less than 16MB of leaf pages in the cache, as of the last "
+  "sweep",
+  "cache: trees with at least 256MB of leaf pages in the cache, as of the last sweep",
+  "cache: trees with dirty leaf pages in the cache, as of the last sweep",
+  "cache: trees with less than 1MB of leaf pages in the cache, as of the last sweep",
+  "cache: trees with no leaf pages in the cache, as of the last sweep",
   "cache: uncommitted truncate blocked page eviction",
   "cache: unmodified pages evicted",
   "cache: update bytes belonging to the history store table in the cache",
@@ -3252,6 +3331,9 @@ static const char *const __stats_connection_desc[] = {
   "checkpoint: stop timing stress active",
   "checkpoint: the percentage of checkpoint sync time spent in reconciliation across all threads",
   "checkpoint: time spent on per-tree checkpoint work (usecs)",
+  "checkpoint: time the checkpoint thread spent waiting for parallel reconciliation workers "
+  "(usecs)",
+  "checkpoint: time the checkpoint thread spent walking trees during checkpoint (usecs)",
   "checkpoint: total failed number of checkpoints",
   "checkpoint: total succeed number of checkpoints",
   "checkpoint: total time (msecs)",
@@ -3327,6 +3409,8 @@ static const char *const __stats_connection_desc[] = {
   "cursor: cursor next calls that skip greater than 1 and fewer than 100 entries",
   "cursor: cursor next calls that skip greater than or equal to 100 entries",
   "cursor: cursor next random calls that return an error",
+  "cursor: cursor next raw key value batch calls",
+  "cursor: cursor next raw kv batch calls that return an error",
   "cursor: cursor operation restarted",
   "cursor: cursor prev calls",
   "cursor: cursor prev calls that return an error",
@@ -3357,7 +3441,11 @@ static const char *const __stats_connection_desc[] = {
   "cursor: cursor update calls that return an error",
   "cursor: cursor update key and value bytes",
   "cursor: cursor update value size change",
+  "cursor: cursor writes rejected for exceeding the maximum disaggregated page size",
   "cursor: cursors reused from cache",
+  "cursor: number of memory allocations performed in service of cursor next raw key value batch",
+  "cursor: number of results requested by callers of cursor next raw key value batch",
+  "cursor: number of results returned by cursor next raw key value batch",
   "cursor: open cursor count",
   "cursor: open cursor time application (usecs)",
   "cursor: open cursor time internal (usecs)",
@@ -3398,6 +3486,7 @@ static const char *const __stats_connection_desc[] = {
   "disagg: drops refused because the table holds unpublished data",
   "disagg: existing file metadata entries updated during checkpoint pick-up",
   "disagg: failed page inserts into the victim cache",
+  "disagg: ingest tables created on first open",
   "disagg: ingest-to-stable tombstone escape bytes stripped",
   "disagg: maximum time spent adding a single page to the victim cache, reset per checkpoint "
   "(usecs)",
@@ -3425,6 +3514,7 @@ static const char *const __stats_connection_desc[] = {
   "disagg: step up in progress",
   "disagg: step up ingest table clear truncates retried after a conflict",
   "disagg: step up ingest table drain bytes moved to stable tables",
+  "disagg: step up ingest table drain keys with orphan removes skipped",
   "disagg: step up ingest table drain most recent time (msecs)",
   "disagg: step up ingest tables drained",
   "disagg: step up missing stable table create most recent time (msecs)",
@@ -3433,9 +3523,12 @@ static const char *const __stats_connection_desc[] = {
   "disagg: tables created without a stable constituent while the step-down timestamp is set",
   "disagg: time application threads spent adding pages to the victim cache (usecs)",
   "disagg: time spent adding pages to the victim cache (usecs)",
+  "disagg: time spent creating ingest tables on first open (usecs)",
   "disagg: time the most recently adopted checkpoint spent deferred, zero if adopted on delivery "
   "(msecs)",
   "disagg: unpublished schema operations canceled by a drop",
+  "layered: Layered table cursor blind remove operations on a follower",
+  "layered: Layered table cursor blind remove operations on a key already removed locally",
   "layered: Layered table cursor insert operations",
   "layered: Layered table cursor modify operations",
   "layered: Layered table cursor next operations",
@@ -3455,8 +3548,9 @@ static const char *const __stats_connection_desc[] = {
   "layered: Layered table cursor search operations from the stable btrees",
   "layered: Layered table cursor stable open raced a checkpoint pickup",
   "layered: Layered table cursor stable open refused to preserve a transaction snapshot",
-  "layered: Layered table cursor stable open rolled back after racing a step-down",
+  "layered: Layered table cursor stable open retried after racing a step-down",
   "layered: Layered table cursor update operations",
+  "layered: Layered table cursor walk restoration attempts after prepare conflicts",
   "layered: Layered table live stable open refused on a follower",
   "layered: Layered table stable values beginning with the tombstone byte sequence and ending with "
   "a non-tombstone byte",
@@ -3727,6 +3821,8 @@ static const char *const __stats_connection_desc[] = {
   "reconciliation: number of keys that are garbage collected from the update chains in the ingest "
   "btrees for disaggregated storage",
   "reconciliation: overflow values written",
+  "reconciliation: page deltas rejected because the delta chain would be larger than the maximum "
+  "disaggregated write size",
   "reconciliation: page deltas rejected due to invalid page ID",
   "reconciliation: page deltas rejected due to max consecutive limit",
   "reconciliation: page deltas rejected due to multiblock reconciliation",
@@ -3935,11 +4031,31 @@ __wt_stat_connection_desc(WT_CURSOR_STAT *cst, int slot, const char **p)
 }
 
 static const int __stats_connection_otel_counters[] = {
+  WT_STAT_CONN_CACHE_BYTES_READ,
+  WT_STAT_CONN_CACHE_BYTES_WRITE,
+  WT_STAT_CONN_EVICTION_WORKER_EVICT_ATTEMPT,
+  WT_STAT_CONN_EVICTION_WORKER_EVICT_FAIL,
+  WT_STAT_CONN_EVICTION_GET_REF_EMPTY,
+  WT_STAT_CONN_EVICTION_APP_ATTEMPT,
+  WT_STAT_CONN_EVICTION_APP_FAIL,
+  WT_STAT_CONN_CACHE_READ,
+  WT_STAT_CONN_CACHE_PAGES_REQUESTED,
   WT_STAT_CONN_CURSOR_INSERT,
+  WT_STAT_CONN_DISAGG_STEP_UP_INGEST_DRAIN_ORPHAN_REMOVE,
+  WT_STAT_CONN_LAYERED_CURS_BLIND_REMOVE_FOLLOWER,
+  WT_STAT_CONN_LAYERED_CURS_BLIND_REMOVE_INGEST_DELETED,
 };
 
 static const int __stats_connection_otel_gauges[] = {
+  WT_STAT_CONN_CACHE_BYTES_INUSE,
+  WT_STAT_CONN_EVICTION_EMPTY_SCORE,
+  WT_STAT_CONN_EVICTION_ACTIVE_WORKERS,
+  WT_STAT_CONN_EVICTION_STABLE_STATE_WORKERS,
+  WT_STAT_CONN_CACHE_BYTES_MAX,
   WT_STAT_CONN_CACHE_PAGES_INUSE,
+  WT_STAT_CONN_CACHE_BYTES_DIRTY,
+  WT_STAT_CONN_CHECKPOINT_TIME_RECENT,
+  WT_STAT_CONN_DH_CONN_HANDLE_COUNT,
   WT_STAT_CONN_DISAGG_SCHEMA_AWAITING_CHECKPOINT_OLDEST,
   WT_STAT_CONN_DISAGG_SCHEMA_AWAITING_PUBLISH_OLDEST,
   WT_STAT_CONN_DISAGG_SCHEMA_AWAITING_CHECKPOINT,
@@ -3987,28 +4103,6 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_BACKUP_BLOCKS,
   WT_STAT_CONN_BACKUP_BLOCKS_COMPRESSED,
   WT_STAT_CONN_BACKUP_BLOCKS_UNCOMPRESSED,
-  WT_STAT_CONN_BLOCK_CACHE_BLOCKS_UPDATE,
-  WT_STAT_CONN_BLOCK_CACHE_BYTES_UPDATE,
-  WT_STAT_CONN_BLOCK_CACHE_BLOCKS_EVICTED,
-  WT_STAT_CONN_BLOCK_CACHE_BYPASS_FILESIZE,
-  WT_STAT_CONN_BLOCK_CACHE_LOOKUPS,
-  WT_STAT_CONN_BLOCK_CACHE_NOT_EVICTED_OVERHEAD,
-  WT_STAT_CONN_BLOCK_CACHE_BYPASS_WRITEALLOC,
-  WT_STAT_CONN_BLOCK_CACHE_BYPASS_OVERHEAD_PUT,
-  WT_STAT_CONN_BLOCK_CACHE_BYPASS_GET,
-  WT_STAT_CONN_BLOCK_CACHE_BYPASS_PUT,
-  WT_STAT_CONN_BLOCK_CACHE_EVICTION_PASSES,
-  WT_STAT_CONN_BLOCK_CACHE_HITS,
-  WT_STAT_CONN_BLOCK_CACHE_MISSES,
-  WT_STAT_CONN_BLOCK_CACHE_BYPASS_CHKPT,
-  WT_STAT_CONN_BLOCK_CACHE_BLOCKS_REMOVED,
-  WT_STAT_CONN_BLOCK_CACHE_BLOCKS_REMOVED_BLOCKED,
-  WT_STAT_CONN_BLOCK_CACHE_BLOCKS,
-  WT_STAT_CONN_BLOCK_CACHE_BLOCKS_INSERT_READ,
-  WT_STAT_CONN_BLOCK_CACHE_BLOCKS_INSERT_WRITE,
-  WT_STAT_CONN_BLOCK_CACHE_BYTES,
-  WT_STAT_CONN_BLOCK_CACHE_BYTES_INSERT_READ,
-  WT_STAT_CONN_BLOCK_CACHE_BYTES_INSERT_WRITE,
   WT_STAT_CONN_DISAGG_BLOCK_HS_BYTE_READ,
   WT_STAT_CONN_DISAGG_BLOCK_HS_BYTE_WRITE,
   WT_STAT_CONN_DISAGG_BLOCK_GET,
@@ -4077,12 +4171,9 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CACHE_BYTES_IMAGE_INGEST,
   WT_STAT_CONN_CACHE_BYTES_IMAGE_STABLE,
   WT_STAT_CONN_CACHE_BYTES_HS,
-  WT_STAT_CONN_CACHE_BYTES_INUSE,
   WT_STAT_CONN_CACHE_BYTES_DIRTY_TOTAL,
   WT_STAT_CONN_CACHE_BYTES_OTHER,
   WT_STAT_CONN_CACHE_SCRUB_IMAGE_BYTES,
-  WT_STAT_CONN_CACHE_BYTES_READ,
-  WT_STAT_CONN_CACHE_BYTES_WRITE,
   WT_STAT_CONN_CACHE_TOLERANCE_LEVEL,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_CHECKPOINT,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_CHECKPOINT_HS,
@@ -4091,13 +4182,9 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_DISAGG_DIRTY_INTERNAL_PAGE,
   WT_STAT_CONN_EVICTION_DISAGG_PUBLISH_CLEARED,
   WT_STAT_CONN_EVICTION_SERVER_EVICT_ATTEMPT,
-  WT_STAT_CONN_EVICTION_WORKER_EVICT_ATTEMPT,
   WT_STAT_CONN_EVICTION_SERVER_EVICT_FAIL,
-  WT_STAT_CONN_EVICTION_WORKER_EVICT_FAIL,
-  WT_STAT_CONN_EVICTION_GET_REF_EMPTY,
   WT_STAT_CONN_EVICTION_GET_REF_EMPTY2,
   WT_STAT_CONN_EVICTION_AGGRESSIVE_SET,
-  WT_STAT_CONN_EVICTION_EMPTY_SCORE,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_NO_TS_CHECKPOINT_RACE_1,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_NO_TS_CHECKPOINT_RACE_2,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_NO_TS_CHECKPOINT_RACE_3,
@@ -4109,6 +4196,10 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_EVICTION_QUEUE_NOT_EMPTY,
   WT_STAT_CONN_EVICTION_DHANDLE_COMPLETE_WALK,
   WT_STAT_CONN_EVICTION_SERVER_PUSH_PAGES_FAILED_WHEN_FLAGING,
+  WT_STAT_CONN_EVICTION_SERVER_REFILL_END_LAP_COMPLETE,
+  WT_STAT_CONN_EVICTION_SERVER_REFILL_END_INTERRUPTED,
+  WT_STAT_CONN_EVICTION_SERVER_REFILL_END_SHUTDOWN,
+  WT_STAT_CONN_EVICTION_SERVER_REFILL_END_FILLED,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_INTL_PAGE_NON_AGGRESSIVE,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_ALREADY_IN_URGENT_QUEUE,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_PREFETCHED,
@@ -4131,14 +4222,22 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_WALK_COMPLETE,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_STABLE_TREES,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_UNWANTED_TREE,
+  WT_STAT_CONN_EVICTION_SERVER_SKIP_UNWANTED_TREE_EARLY,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_TOO_MANY_ACTIVE_WALKS,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_CHECKPOINTING_TREES,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_STICK_IN_CACHE,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_EVICTION_DISABLED,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_NOT_USEFUL_BEFORE,
   WT_STAT_CONN_EVICTION_SERVER_SLEPT,
+  WT_STAT_CONN_EVICTION_SERVER_PASS_TIME,
+  WT_STAT_CONN_EVICTION_SERVER_REFILL_TIME,
+  WT_STAT_CONN_EVICTION_SERVER_SLEPT_TIME,
+  WT_STAT_CONN_EVICTION_SERVER_OLDEST_ID_TIME,
+  WT_STAT_CONN_EVICTION_SERVER_REFILL_HANDLE_LOCK_TIME,
+  WT_STAT_CONN_EVICTION_SERVER_REFILL_TREE_WALK_TIME,
   WT_STAT_CONN_EVICTION_SLOW,
   WT_STAT_CONN_EVICTION_WALK_LEAF_NOTFOUND,
+  WT_STAT_CONN_EVICTION_SERVER_WALK_ONE_PAGE_TARGET_UNPRODUCTIVE,
   WT_STAT_CONN_EVICTION_SERVER_WALK_DOMINATING_CACHE,
   WT_STAT_CONN_EVICTION_SERVER_WALK_DOMINATING_CACHE_UNPRODUCTIVE,
   WT_STAT_CONN_EVICTION_STATE,
@@ -4176,8 +4275,6 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_EVICTION_WALK_RESTART,
   WT_STAT_CONN_EVICTION_WALK_FROM_ROOT,
   WT_STAT_CONN_EVICTION_WALK_SAVED_POS,
-  WT_STAT_CONN_EVICTION_ACTIVE_WORKERS,
-  WT_STAT_CONN_EVICTION_STABLE_STATE_WORKERS,
   WT_STAT_CONN_EVICTION_CKPT_SNAPSHOT_DECLINED,
   WT_STAT_CONN_EVICTION_WALKS_ACTIVE,
   WT_STAT_CONN_EVICTION_WALKS_STARTED,
@@ -4235,7 +4332,6 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CACHE_READ_LEAF,
   WT_STAT_CONN_CACHE_EVICTION_SPLIT_LEAF,
   WT_STAT_CONN_CACHE_EVICTION_RANDOM_SAMPLE_INMEM_ROOT,
-  WT_STAT_CONN_CACHE_BYTES_MAX,
   WT_STAT_CONN_EVICTION_MAXIMUM_CLEAN_PAGE_SIZE_PER_CHECKPOINT,
   WT_STAT_CONN_EVICTION_MAXIMUM_DIRTY_PAGE_SIZE_PER_CHECKPOINT,
   WT_STAT_CONN_EVICTION_MAXIMUM_UNVISITED_GEN_GAP,
@@ -4262,8 +4358,6 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_EVICTION_TIMED_OUT_OPS,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_OVERFLOW_KEYS,
   WT_STAT_CONN_CACHE_READ_OVERFLOW,
-  WT_STAT_CONN_EVICTION_APP_ATTEMPT,
-  WT_STAT_CONN_EVICTION_APP_FAIL,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_MATERIALIZATION,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_DISAGG_NEXT_CHECKPOINT,
   WT_STAT_CONN_CACHE_EVICTION_DEEPEN,
@@ -4281,12 +4375,10 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_EVICTION_PAGES_QUEUED_URGENT,
   WT_STAT_CONN_EVICTION_PAGES_QUEUED_OLDEST,
   WT_STAT_CONN_EVICTION_PAGES_QUEUED_URGENT_HS_DIRTY,
-  WT_STAT_CONN_CACHE_READ,
   WT_STAT_CONN_CACHE_READ_DELETED,
   WT_STAT_CONN_CACHE_READ_DELETED_PREPARED,
   WT_STAT_CONN_CACHE_READ_CHECKPOINT,
   WT_STAT_CONN_EVICTION_CLEAR_ORDINARY,
-  WT_STAT_CONN_CACHE_PAGES_REQUESTED,
   WT_STAT_CONN_CACHE_PAGES_PREFETCH,
   WT_STAT_CONN_CACHE_PAGES_REQUESTED_INTERNAL,
   WT_STAT_CONN_CACHE_PAGES_REQUESTED_LEAF,
@@ -4338,7 +4430,6 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CACHE_BYTES_LEAF,
   WT_STAT_CONN_CACHE_BYTES_LEAF_INGEST,
   WT_STAT_CONN_CACHE_BYTES_LEAF_STABLE,
-  WT_STAT_CONN_CACHE_BYTES_DIRTY,
   WT_STAT_CONN_CACHE_BYTES_DIRTY_INGEST,
   WT_STAT_CONN_CACHE_BYTES_DIRTY_STABLE,
   WT_STAT_CONN_CACHE_BYTES_DIRTY_INTERNAL,
@@ -4350,6 +4441,12 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CACHE_PAGES_DIRTY,
   WT_STAT_CONN_CACHE_PAGES_DIRTY_INGEST,
   WT_STAT_CONN_CACHE_PAGES_DIRTY_STABLE,
+  WT_STAT_CONN_CACHE_TREES_16MB_256MB,
+  WT_STAT_CONN_CACHE_TREES_1MB_16MB,
+  WT_STAT_CONN_CACHE_TREES_GE_256MB,
+  WT_STAT_CONN_CACHE_TREES_DIRTY_LEAF,
+  WT_STAT_CONN_CACHE_TREES_LT_1MB,
+  WT_STAT_CONN_CACHE_TREES_NO_LEAF,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_UNCOMMITTED_TRUNCATE,
   WT_STAT_CONN_CACHE_EVICTION_CLEAN,
   WT_STAT_CONN_CACHE_BYTES_HS_UPDATES,
@@ -4402,7 +4499,6 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CHECKPOINT_HANDLE_LOCKED,
   WT_STAT_CONN_CHECKPOINT_HANDLE_SKIPPED,
   WT_STAT_CONN_CHECKPOINT_HANDLE_WALKED,
-  WT_STAT_CONN_CHECKPOINT_TIME_RECENT,
   WT_STAT_CONN_CHECKPOINT_PAGES_RECONCILED_BYTES,
   WT_STAT_CONN_CHECKPOINTS_API,
   WT_STAT_CONN_CHECKPOINTS_COMPACT,
@@ -4433,10 +4529,12 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CHECKPOINT_STOP_STRESS_ACTIVE,
   WT_STAT_CONN_CHECKPOINT_SYNC_REC_PCT,
   WT_STAT_CONN_CHECKPOINT_TREE_DURATION,
+  WT_STAT_CONN_CHECKPOINT_PARALLEL_WAIT_TIME,
+  WT_STAT_CONN_CHECKPOINT_WALK_TIME,
   WT_STAT_CONN_CHECKPOINTS_TOTAL_FAILED,
   WT_STAT_CONN_CHECKPOINTS_TOTAL_SUCCEED,
   WT_STAT_CONN_CHECKPOINT_TIME_TOTAL,
-  WT_STAT_CONN_CHECKPOINT_REC_BLKCACHE_WRITE,
+  WT_STAT_CONN_CHECKPOINT_REC_STABLE_WRITE,
   WT_STAT_CONN_CHECKPOINT_WAIT_REDUCE_DIRTY,
   WT_STAT_CONN_COND_AUTO_WAIT_RESET,
   WT_STAT_CONN_COND_AUTO_WAIT,
@@ -4504,6 +4602,8 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CURSOR_NEXT_SKIP_LT_100,
   WT_STAT_CONN_CURSOR_NEXT_SKIP_GE_100,
   WT_STAT_CONN_CURSOR_NEXT_RANDOM_ERROR,
+  WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH,
+  WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH_ERROR,
   WT_STAT_CONN_CURSOR_RESTART,
   WT_STAT_CONN_CURSOR_PREV,
   WT_STAT_CONN_CURSOR_PREV_ERROR,
@@ -4534,7 +4634,11 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CURSOR_UPDATE_ERROR,
   WT_STAT_CONN_CURSOR_UPDATE_BYTES,
   WT_STAT_CONN_CURSOR_UPDATE_BYTES_CHANGED,
+  WT_STAT_CONN_CURSOR_WRITE_EXCEEDS_DISAGG_PAGE_LIMIT,
   WT_STAT_CONN_CURSOR_REOPEN,
+  WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH_ALLOCATIONS,
+  WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH_REQUESTED,
+  WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH_RESULT,
   WT_STAT_CONN_CURSOR_OPEN_COUNT,
   WT_STAT_CONN_CURSOR_OPEN_TIME_USER_USECS,
   WT_STAT_CONN_CURSOR_OPEN_TIME_INTERNAL_USECS,
@@ -4549,7 +4653,6 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_DH_CONN_HANDLE_BTREE_COUNT,
   WT_STAT_CONN_DH_CONN_HANDLE_CHECKPOINT_COUNT,
   WT_STAT_CONN_DH_CONN_HANDLE_SIZE,
-  WT_STAT_CONN_DH_CONN_HANDLE_COUNT,
   WT_STAT_CONN_DH_SWEEP_REF,
   WT_STAT_CONN_DH_SWEEP_DEAD_CLOSE,
   WT_STAT_CONN_DH_SWEEP_REMOVE,
@@ -4574,6 +4677,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_DISAGG_DROP_REFUSED_UNPUBLISHED_DATA,
   WT_STAT_CONN_DISAGG_PICK_UP_FILE_META_UPDATED,
   WT_STAT_CONN_DISAGG_VICTIM_CACHE_PUT_FAILURES,
+  WT_STAT_CONN_DISAGG_INGEST_CREATE_ON_OPEN,
   WT_STAT_CONN_DISAGG_INGEST_STABLE_TOMBSTONE_STRIPPED,
   WT_STAT_CONN_DISAGG_VICTIM_CACHE_PUT_TIME_MAX,
   WT_STAT_CONN_DISAGG_CHECKPOINT_META_LSN,
@@ -4604,6 +4708,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_DISAGG_STEP_DOWN_WINDOW_CREATES,
   WT_STAT_CONN_DISAGG_VICTIM_CACHE_APP_THREAD_PUT_TIME,
   WT_STAT_CONN_DISAGG_VICTIM_CACHE_PUT_TIME,
+  WT_STAT_CONN_DISAGG_INGEST_CREATE_ON_OPEN_TIME,
   WT_STAT_CONN_DISAGG_CHECKPOINT_DEFER_ADOPT_WAIT,
   WT_STAT_CONN_DISAGG_SCHEMA_CANCELED,
   WT_STAT_CONN_LAYERED_CURS_INSERT,
@@ -4627,6 +4732,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE_REFUSED,
   WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE_STEPDOWN_RACE,
   WT_STAT_CONN_LAYERED_CURS_UPDATE,
+  WT_STAT_CONN_LAYERED_CURS_RESTORE_WALK,
   WT_STAT_CONN_LAYERED_STABLE_LIVE_OPEN_REFUSED,
   WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_PREFIX,
   WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_SUFFIX,
@@ -4881,6 +4987,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_REC_INGEST_GARBAGE_COLLECTION_KEYS_DISK_IMAGE,
   WT_STAT_CONN_REC_INGEST_GARBAGE_COLLECTION_KEYS_UPDATE_CHAIN,
   WT_STAT_CONN_REC_OVERFLOW_VALUE,
+  WT_STAT_CONN_REC_PAGE_DELTA_REJECTED_CHAIN_SIZE,
   WT_STAT_CONN_REC_PAGE_DELTA_REJECTED_INVALID_PAGE_ID,
   WT_STAT_CONN_REC_PAGE_DELTA_REJECTED_MAX_CONSECUTIVE_EXCEEDED,
   WT_STAT_CONN_REC_PAGE_DELTA_REJECTED_MULTIBLOCK,
@@ -5125,7 +5232,19 @@ __wt_stat_connection_discard(WT_SESSION_IMPL *session, WT_CONNECTION_IMPL *handl
 static void
 __stat_connection_clear_counters(WT_CONNECTION_STATS *stats)
 {
+    stats->cache_bytes_read = 0;
+    stats->cache_bytes_write = 0;
+    stats->eviction_worker_evict_attempt = 0;
+    stats->eviction_worker_evict_fail = 0;
+    stats->eviction_get_ref_empty = 0;
+    stats->eviction_app_attempt = 0;
+    stats->eviction_app_fail = 0;
+    stats->cache_read = 0;
+    stats->cache_pages_requested = 0;
     stats->cursor_insert = 0;
+    stats->disagg_step_up_ingest_drain_orphan_remove = 0;
+    stats->layered_curs_blind_remove_follower = 0;
+    stats->layered_curs_blind_remove_ingest_deleted = 0;
 }
 
 static void
@@ -5133,7 +5252,15 @@ __stat_connection_clear_gauges(WT_CONNECTION_STATS *stats)
 {
     WT_UNUSED(stats);
 
+    /* not clearing cache_bytes_inuse */
+    /* not clearing eviction_empty_score */
+    /* not clearing eviction_active_workers */
+    /* not clearing eviction_stable_state_workers */
+    /* not clearing cache_bytes_max */
     /* not clearing cache_pages_inuse */
+    /* not clearing cache_bytes_dirty */
+    /* not clearing checkpoint_time_recent */
+    /* not clearing dh_conn_handle_count */
     /* not clearing disagg_schema_awaiting_checkpoint_oldest */
     /* not clearing disagg_schema_awaiting_publish_oldest */
     /* not clearing disagg_schema_awaiting_checkpoint */
@@ -5185,28 +5312,6 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->backup_blocks = 0;
     stats->backup_blocks_compressed = 0;
     stats->backup_blocks_uncompressed = 0;
-    stats->block_cache_blocks_update = 0;
-    stats->block_cache_bytes_update = 0;
-    stats->block_cache_blocks_evicted = 0;
-    stats->block_cache_bypass_filesize = 0;
-    stats->block_cache_lookups = 0;
-    stats->block_cache_not_evicted_overhead = 0;
-    stats->block_cache_bypass_writealloc = 0;
-    stats->block_cache_bypass_overhead_put = 0;
-    stats->block_cache_bypass_get = 0;
-    stats->block_cache_bypass_put = 0;
-    stats->block_cache_eviction_passes = 0;
-    stats->block_cache_hits = 0;
-    stats->block_cache_misses = 0;
-    stats->block_cache_bypass_chkpt = 0;
-    stats->block_cache_blocks_removed = 0;
-    stats->block_cache_blocks_removed_blocked = 0;
-    stats->block_cache_blocks = 0;
-    stats->block_cache_blocks_insert_read = 0;
-    stats->block_cache_blocks_insert_write = 0;
-    stats->block_cache_bytes = 0;
-    stats->block_cache_bytes_insert_read = 0;
-    stats->block_cache_bytes_insert_write = 0;
     stats->disagg_block_hs_byte_read = 0;
     stats->disagg_block_hs_byte_write = 0;
     stats->disagg_block_get = 0;
@@ -5275,12 +5380,9 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     /* not clearing cache_bytes_image_ingest */
     /* not clearing cache_bytes_image_stable */
     /* not clearing cache_bytes_hs */
-    /* not clearing cache_bytes_inuse */
     /* not clearing cache_bytes_dirty_total */
     /* not clearing cache_bytes_other */
     /* not clearing cache_scrub_image_bytes */
-    stats->cache_bytes_read = 0;
-    stats->cache_bytes_write = 0;
     /* not clearing cache_tolerance_level */
     stats->cache_eviction_blocked_checkpoint = 0;
     stats->cache_eviction_blocked_checkpoint_hs = 0;
@@ -5289,13 +5391,9 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->cache_eviction_blocked_disagg_dirty_internal_page = 0;
     stats->eviction_disagg_publish_cleared = 0;
     stats->eviction_server_evict_attempt = 0;
-    stats->eviction_worker_evict_attempt = 0;
     stats->eviction_server_evict_fail = 0;
-    stats->eviction_worker_evict_fail = 0;
-    stats->eviction_get_ref_empty = 0;
     stats->eviction_get_ref_empty2 = 0;
     /* not clearing eviction_aggressive_set */
-    /* not clearing eviction_empty_score */
     stats->cache_eviction_blocked_no_ts_checkpoint_race_1 = 0;
     stats->cache_eviction_blocked_no_ts_checkpoint_race_2 = 0;
     stats->cache_eviction_blocked_no_ts_checkpoint_race_3 = 0;
@@ -5307,6 +5405,10 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->eviction_queue_not_empty = 0;
     /* not clearing eviction_dhandle_complete_walk */
     stats->eviction_server_push_pages_failed_when_flaging = 0;
+    stats->eviction_server_refill_end_lap_complete = 0;
+    stats->eviction_server_refill_end_interrupted = 0;
+    stats->eviction_server_refill_end_shutdown = 0;
+    stats->eviction_server_refill_end_filled = 0;
     stats->eviction_server_skip_intl_page_non_aggressive = 0;
     stats->eviction_server_skip_pages_already_in_urgent_queue = 0;
     stats->cache_eviction_blocked_prefetched = 0;
@@ -5329,14 +5431,22 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->eviction_server_skip_trees_walk_complete = 0;
     stats->eviction_server_skip_stable_trees = 0;
     stats->eviction_server_skip_unwanted_tree = 0;
+    stats->eviction_server_skip_unwanted_tree_early = 0;
     stats->eviction_server_skip_trees_too_many_active_walks = 0;
     stats->eviction_server_skip_checkpointing_trees = 0;
     stats->eviction_server_skip_trees_stick_in_cache = 0;
     stats->eviction_server_skip_trees_eviction_disabled = 0;
     stats->eviction_server_skip_trees_not_useful_before = 0;
     stats->eviction_server_slept = 0;
+    stats->eviction_server_pass_time = 0;
+    stats->eviction_server_refill_time = 0;
+    stats->eviction_server_slept_time = 0;
+    stats->eviction_server_oldest_id_time = 0;
+    stats->eviction_server_refill_handle_lock_time = 0;
+    stats->eviction_server_refill_tree_walk_time = 0;
     stats->eviction_slow = 0;
     stats->eviction_walk_leaf_notfound = 0;
+    stats->eviction_server_walk_one_page_target_unproductive = 0;
     stats->eviction_server_walk_dominating_cache = 0;
     stats->eviction_server_walk_dominating_cache_unproductive = 0;
     /* not clearing eviction_state */
@@ -5374,8 +5484,6 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->eviction_walk_restart = 0;
     stats->eviction_walk_from_root = 0;
     stats->eviction_walk_saved_pos = 0;
-    /* not clearing eviction_active_workers */
-    /* not clearing eviction_stable_state_workers */
     stats->eviction_ckpt_snapshot_declined = 0;
     /* not clearing eviction_walks_active */
     stats->eviction_walks_started = 0;
@@ -5433,7 +5541,6 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->cache_read_leaf = 0;
     stats->cache_eviction_split_leaf = 0;
     stats->cache_eviction_random_sample_inmem_root = 0;
-    /* not clearing cache_bytes_max */
     /* not clearing eviction_maximum_clean_page_size_per_checkpoint */
     /* not clearing eviction_maximum_dirty_page_size_per_checkpoint */
     /* not clearing eviction_maximum_unvisited_gen_gap */
@@ -5460,8 +5567,6 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->eviction_timed_out_ops = 0;
     stats->cache_eviction_blocked_overflow_keys = 0;
     stats->cache_read_overflow = 0;
-    stats->eviction_app_attempt = 0;
-    stats->eviction_app_fail = 0;
     stats->cache_eviction_blocked_materialization = 0;
     stats->cache_eviction_blocked_disagg_next_checkpoint = 0;
     stats->cache_eviction_deepen = 0;
@@ -5479,12 +5584,10 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->eviction_pages_queued_urgent = 0;
     stats->eviction_pages_queued_oldest = 0;
     stats->eviction_pages_queued_urgent_hs_dirty = 0;
-    stats->cache_read = 0;
     stats->cache_read_deleted = 0;
     stats->cache_read_deleted_prepared = 0;
     stats->cache_read_checkpoint = 0;
     stats->eviction_clear_ordinary = 0;
-    stats->cache_pages_requested = 0;
     stats->cache_pages_prefetch = 0;
     stats->cache_pages_requested_internal = 0;
     stats->cache_pages_requested_leaf = 0;
@@ -5536,7 +5639,6 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     /* not clearing cache_bytes_leaf */
     /* not clearing cache_bytes_leaf_ingest */
     /* not clearing cache_bytes_leaf_stable */
-    /* not clearing cache_bytes_dirty */
     /* not clearing cache_bytes_dirty_ingest */
     /* not clearing cache_bytes_dirty_stable */
     /* not clearing cache_bytes_dirty_internal */
@@ -5548,6 +5650,12 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     /* not clearing cache_pages_dirty */
     /* not clearing cache_pages_dirty_ingest */
     /* not clearing cache_pages_dirty_stable */
+    /* not clearing cache_trees_16mb_256mb */
+    /* not clearing cache_trees_1mb_16mb */
+    /* not clearing cache_trees_ge_256mb */
+    /* not clearing cache_trees_dirty_leaf */
+    /* not clearing cache_trees_lt_1mb */
+    /* not clearing cache_trees_no_leaf */
     stats->cache_eviction_blocked_uncommitted_truncate = 0;
     stats->cache_eviction_clean = 0;
     /* not clearing cache_bytes_hs_updates */
@@ -5600,7 +5708,6 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->checkpoint_handle_locked = 0;
     stats->checkpoint_handle_skipped = 0;
     stats->checkpoint_handle_walked = 0;
-    /* not clearing checkpoint_time_recent */
     stats->checkpoint_pages_reconciled_bytes = 0;
     stats->checkpoints_api = 0;
     stats->checkpoints_compact = 0;
@@ -5631,10 +5738,12 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     /* not clearing checkpoint_stop_stress_active */
     /* not clearing checkpoint_sync_rec_pct */
     stats->checkpoint_tree_duration = 0;
+    /* not clearing checkpoint_parallel_wait_time */
+    /* not clearing checkpoint_walk_time */
     stats->checkpoints_total_failed = 0;
     stats->checkpoints_total_succeed = 0;
     /* not clearing checkpoint_time_total */
-    stats->checkpoint_rec_blkcache_write = 0;
+    stats->checkpoint_rec_stable_write = 0;
     stats->checkpoint_wait_reduce_dirty = 0;
     stats->cond_auto_wait_reset = 0;
     stats->cond_auto_wait = 0;
@@ -5702,6 +5811,8 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->cursor_next_skip_lt_100 = 0;
     stats->cursor_next_skip_ge_100 = 0;
     stats->cursor_next_random_error = 0;
+    stats->cursor_next_raw_kv_batch = 0;
+    stats->cursor_next_raw_kv_batch_error = 0;
     stats->cursor_restart = 0;
     stats->cursor_prev = 0;
     stats->cursor_prev_error = 0;
@@ -5732,7 +5843,11 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->cursor_update_error = 0;
     stats->cursor_update_bytes = 0;
     stats->cursor_update_bytes_changed = 0;
+    stats->cursor_write_exceeds_disagg_page_limit = 0;
     stats->cursor_reopen = 0;
+    stats->cursor_next_raw_kv_batch_allocations = 0;
+    stats->cursor_next_raw_kv_batch_requested = 0;
+    stats->cursor_next_raw_kv_batch_result = 0;
     /* not clearing cursor_open_count */
     /* not clearing cursor_open_time_user_usecs */
     /* not clearing cursor_open_time_internal_usecs */
@@ -5747,7 +5862,6 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     /* not clearing dh_conn_handle_btree_count */
     /* not clearing dh_conn_handle_checkpoint_count */
     /* not clearing dh_conn_handle_size */
-    /* not clearing dh_conn_handle_count */
     stats->dh_sweep_ref = 0;
     stats->dh_sweep_dead_close = 0;
     stats->dh_sweep_remove = 0;
@@ -5772,6 +5886,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->disagg_drop_refused_unpublished_data = 0;
     stats->disagg_pick_up_file_meta_updated = 0;
     stats->disagg_victim_cache_put_failures = 0;
+    stats->disagg_ingest_create_on_open = 0;
     stats->disagg_ingest_stable_tombstone_stripped = 0;
     /* not clearing disagg_victim_cache_put_time_max */
     /* not clearing disagg_checkpoint_meta_lsn */
@@ -5802,6 +5917,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->disagg_step_down_window_creates = 0;
     stats->disagg_victim_cache_app_thread_put_time = 0;
     stats->disagg_victim_cache_put_time = 0;
+    stats->disagg_ingest_create_on_open_time = 0;
     /* not clearing disagg_checkpoint_defer_adopt_wait */
     stats->disagg_schema_canceled = 0;
     stats->layered_curs_insert = 0;
@@ -5825,6 +5941,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->layered_curs_open_stable_refused = 0;
     stats->layered_curs_open_stable_stepdown_race = 0;
     stats->layered_curs_update = 0;
+    stats->layered_curs_restore_walk = 0;
     stats->layered_stable_live_open_refused = 0;
     stats->layered_curs_stable_value_tombstone_prefix = 0;
     stats->layered_curs_stable_value_tombstone_suffix = 0;
@@ -6079,6 +6196,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->rec_ingest_garbage_collection_keys_disk_image = 0;
     stats->rec_ingest_garbage_collection_keys_update_chain = 0;
     stats->rec_overflow_value = 0;
+    stats->rec_page_delta_rejected_chain_size = 0;
     stats->rec_page_delta_rejected_invalid_page_id = 0;
     stats->rec_page_delta_rejected_max_consecutive_exceeded = 0;
     stats->rec_page_delta_rejected_multiblock = 0;
@@ -6343,30 +6461,6 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->backup_blocks += WT_STAT_CONN_READ(from, backup_blocks);
     to->backup_blocks_compressed += WT_STAT_CONN_READ(from, backup_blocks_compressed);
     to->backup_blocks_uncompressed += WT_STAT_CONN_READ(from, backup_blocks_uncompressed);
-    to->block_cache_blocks_update += WT_STAT_CONN_READ(from, block_cache_blocks_update);
-    to->block_cache_bytes_update += WT_STAT_CONN_READ(from, block_cache_bytes_update);
-    to->block_cache_blocks_evicted += WT_STAT_CONN_READ(from, block_cache_blocks_evicted);
-    to->block_cache_bypass_filesize += WT_STAT_CONN_READ(from, block_cache_bypass_filesize);
-    to->block_cache_lookups += WT_STAT_CONN_READ(from, block_cache_lookups);
-    to->block_cache_not_evicted_overhead +=
-      WT_STAT_CONN_READ(from, block_cache_not_evicted_overhead);
-    to->block_cache_bypass_writealloc += WT_STAT_CONN_READ(from, block_cache_bypass_writealloc);
-    to->block_cache_bypass_overhead_put += WT_STAT_CONN_READ(from, block_cache_bypass_overhead_put);
-    to->block_cache_bypass_get += WT_STAT_CONN_READ(from, block_cache_bypass_get);
-    to->block_cache_bypass_put += WT_STAT_CONN_READ(from, block_cache_bypass_put);
-    to->block_cache_eviction_passes += WT_STAT_CONN_READ(from, block_cache_eviction_passes);
-    to->block_cache_hits += WT_STAT_CONN_READ(from, block_cache_hits);
-    to->block_cache_misses += WT_STAT_CONN_READ(from, block_cache_misses);
-    to->block_cache_bypass_chkpt += WT_STAT_CONN_READ(from, block_cache_bypass_chkpt);
-    to->block_cache_blocks_removed += WT_STAT_CONN_READ(from, block_cache_blocks_removed);
-    to->block_cache_blocks_removed_blocked +=
-      WT_STAT_CONN_READ(from, block_cache_blocks_removed_blocked);
-    to->block_cache_blocks += WT_STAT_CONN_READ(from, block_cache_blocks);
-    to->block_cache_blocks_insert_read += WT_STAT_CONN_READ(from, block_cache_blocks_insert_read);
-    to->block_cache_blocks_insert_write += WT_STAT_CONN_READ(from, block_cache_blocks_insert_write);
-    to->block_cache_bytes += WT_STAT_CONN_READ(from, block_cache_bytes);
-    to->block_cache_bytes_insert_read += WT_STAT_CONN_READ(from, block_cache_bytes_insert_read);
-    to->block_cache_bytes_insert_write += WT_STAT_CONN_READ(from, block_cache_bytes_insert_write);
     to->disagg_block_hs_byte_read += WT_STAT_CONN_READ(from, disagg_block_hs_byte_read);
     to->disagg_block_hs_byte_write += WT_STAT_CONN_READ(from, disagg_block_hs_byte_write);
     to->disagg_block_get += WT_STAT_CONN_READ(from, disagg_block_get);
@@ -6499,6 +6593,14 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->eviction_dhandle_complete_walk += WT_STAT_CONN_READ(from, eviction_dhandle_complete_walk);
     to->eviction_server_push_pages_failed_when_flaging +=
       WT_STAT_CONN_READ(from, eviction_server_push_pages_failed_when_flaging);
+    to->eviction_server_refill_end_lap_complete +=
+      WT_STAT_CONN_READ(from, eviction_server_refill_end_lap_complete);
+    to->eviction_server_refill_end_interrupted +=
+      WT_STAT_CONN_READ(from, eviction_server_refill_end_interrupted);
+    to->eviction_server_refill_end_shutdown +=
+      WT_STAT_CONN_READ(from, eviction_server_refill_end_shutdown);
+    to->eviction_server_refill_end_filled +=
+      WT_STAT_CONN_READ(from, eviction_server_refill_end_filled);
     to->eviction_server_skip_intl_page_non_aggressive +=
       WT_STAT_CONN_READ(from, eviction_server_skip_intl_page_non_aggressive);
     to->eviction_server_skip_pages_already_in_urgent_queue +=
@@ -6543,6 +6645,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
       WT_STAT_CONN_READ(from, eviction_server_skip_stable_trees);
     to->eviction_server_skip_unwanted_tree +=
       WT_STAT_CONN_READ(from, eviction_server_skip_unwanted_tree);
+    to->eviction_server_skip_unwanted_tree_early +=
+      WT_STAT_CONN_READ(from, eviction_server_skip_unwanted_tree_early);
     to->eviction_server_skip_trees_too_many_active_walks +=
       WT_STAT_CONN_READ(from, eviction_server_skip_trees_too_many_active_walks);
     to->eviction_server_skip_checkpointing_trees +=
@@ -6554,8 +6658,18 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->eviction_server_skip_trees_not_useful_before +=
       WT_STAT_CONN_READ(from, eviction_server_skip_trees_not_useful_before);
     to->eviction_server_slept += WT_STAT_CONN_READ(from, eviction_server_slept);
+    to->eviction_server_pass_time += WT_STAT_CONN_READ(from, eviction_server_pass_time);
+    to->eviction_server_refill_time += WT_STAT_CONN_READ(from, eviction_server_refill_time);
+    to->eviction_server_slept_time += WT_STAT_CONN_READ(from, eviction_server_slept_time);
+    to->eviction_server_oldest_id_time += WT_STAT_CONN_READ(from, eviction_server_oldest_id_time);
+    to->eviction_server_refill_handle_lock_time +=
+      WT_STAT_CONN_READ(from, eviction_server_refill_handle_lock_time);
+    to->eviction_server_refill_tree_walk_time +=
+      WT_STAT_CONN_READ(from, eviction_server_refill_tree_walk_time);
     to->eviction_slow += WT_STAT_CONN_READ(from, eviction_slow);
     to->eviction_walk_leaf_notfound += WT_STAT_CONN_READ(from, eviction_walk_leaf_notfound);
+    to->eviction_server_walk_one_page_target_unproductive +=
+      WT_STAT_CONN_READ(from, eviction_server_walk_one_page_target_unproductive);
     to->eviction_server_walk_dominating_cache +=
       WT_STAT_CONN_READ(from, eviction_server_walk_dominating_cache);
     to->eviction_server_walk_dominating_cache_unproductive +=
@@ -6834,6 +6948,12 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->cache_pages_dirty += WT_STAT_CONN_READ(from, cache_pages_dirty);
     to->cache_pages_dirty_ingest += WT_STAT_CONN_READ(from, cache_pages_dirty_ingest);
     to->cache_pages_dirty_stable += WT_STAT_CONN_READ(from, cache_pages_dirty_stable);
+    to->cache_trees_16mb_256mb += WT_STAT_CONN_READ(from, cache_trees_16mb_256mb);
+    to->cache_trees_1mb_16mb += WT_STAT_CONN_READ(from, cache_trees_1mb_16mb);
+    to->cache_trees_ge_256mb += WT_STAT_CONN_READ(from, cache_trees_ge_256mb);
+    to->cache_trees_dirty_leaf += WT_STAT_CONN_READ(from, cache_trees_dirty_leaf);
+    to->cache_trees_lt_1mb += WT_STAT_CONN_READ(from, cache_trees_lt_1mb);
+    to->cache_trees_no_leaf += WT_STAT_CONN_READ(from, cache_trees_no_leaf);
     to->cache_eviction_blocked_uncommitted_truncate +=
       WT_STAT_CONN_READ(from, cache_eviction_blocked_uncommitted_truncate);
     to->cache_eviction_clean += WT_STAT_CONN_READ(from, cache_eviction_clean);
@@ -6937,10 +7057,12 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->checkpoint_stop_stress_active += WT_STAT_CONN_READ(from, checkpoint_stop_stress_active);
     to->checkpoint_sync_rec_pct += WT_STAT_CONN_READ(from, checkpoint_sync_rec_pct);
     to->checkpoint_tree_duration += WT_STAT_CONN_READ(from, checkpoint_tree_duration);
+    to->checkpoint_parallel_wait_time += WT_STAT_CONN_READ(from, checkpoint_parallel_wait_time);
+    to->checkpoint_walk_time += WT_STAT_CONN_READ(from, checkpoint_walk_time);
     to->checkpoints_total_failed += WT_STAT_CONN_READ(from, checkpoints_total_failed);
     to->checkpoints_total_succeed += WT_STAT_CONN_READ(from, checkpoints_total_succeed);
     to->checkpoint_time_total += WT_STAT_CONN_READ(from, checkpoint_time_total);
-    to->checkpoint_rec_blkcache_write += WT_STAT_CONN_READ(from, checkpoint_rec_blkcache_write);
+    to->checkpoint_rec_stable_write += WT_STAT_CONN_READ(from, checkpoint_rec_stable_write);
     to->checkpoint_wait_reduce_dirty += WT_STAT_CONN_READ(from, checkpoint_wait_reduce_dirty);
     to->cond_auto_wait_reset += WT_STAT_CONN_READ(from, cond_auto_wait_reset);
     to->cond_auto_wait += WT_STAT_CONN_READ(from, cond_auto_wait);
@@ -7017,6 +7139,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->cursor_next_skip_lt_100 += WT_STAT_CONN_READ(from, cursor_next_skip_lt_100);
     to->cursor_next_skip_ge_100 += WT_STAT_CONN_READ(from, cursor_next_skip_ge_100);
     to->cursor_next_random_error += WT_STAT_CONN_READ(from, cursor_next_random_error);
+    to->cursor_next_raw_kv_batch += WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch);
+    to->cursor_next_raw_kv_batch_error += WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch_error);
     to->cursor_restart += WT_STAT_CONN_READ(from, cursor_restart);
     to->cursor_prev += WT_STAT_CONN_READ(from, cursor_prev);
     to->cursor_prev_error += WT_STAT_CONN_READ(from, cursor_prev_error);
@@ -7047,7 +7171,14 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->cursor_update_error += WT_STAT_CONN_READ(from, cursor_update_error);
     to->cursor_update_bytes += WT_STAT_CONN_READ(from, cursor_update_bytes);
     to->cursor_update_bytes_changed += WT_STAT_CONN_READ(from, cursor_update_bytes_changed);
+    to->cursor_write_exceeds_disagg_page_limit +=
+      WT_STAT_CONN_READ(from, cursor_write_exceeds_disagg_page_limit);
     to->cursor_reopen += WT_STAT_CONN_READ(from, cursor_reopen);
+    to->cursor_next_raw_kv_batch_allocations +=
+      WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch_allocations);
+    to->cursor_next_raw_kv_batch_requested +=
+      WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch_requested);
+    to->cursor_next_raw_kv_batch_result += WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch_result);
     to->cursor_open_count += WT_STAT_CONN_READ(from, cursor_open_count);
     to->cursor_open_time_user_usecs += WT_STAT_CONN_READ(from, cursor_open_time_user_usecs);
     to->cursor_open_time_internal_usecs += WT_STAT_CONN_READ(from, cursor_open_time_internal_usecs);
@@ -7104,6 +7235,7 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
       WT_STAT_CONN_READ(from, disagg_pick_up_file_meta_updated);
     to->disagg_victim_cache_put_failures +=
       WT_STAT_CONN_READ(from, disagg_victim_cache_put_failures);
+    to->disagg_ingest_create_on_open += WT_STAT_CONN_READ(from, disagg_ingest_create_on_open);
     to->disagg_ingest_stable_tombstone_stripped +=
       WT_STAT_CONN_READ(from, disagg_ingest_stable_tombstone_stripped);
     to->disagg_victim_cache_put_time_max +=
@@ -7144,6 +7276,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
       WT_STAT_CONN_READ(from, disagg_step_up_clear_ingest_retry);
     to->disagg_step_up_ingest_drain_bytes +=
       WT_STAT_CONN_READ(from, disagg_step_up_ingest_drain_bytes);
+    to->disagg_step_up_ingest_drain_orphan_remove +=
+      WT_STAT_CONN_READ(from, disagg_step_up_ingest_drain_orphan_remove);
     to->disagg_step_up_ingest_drain_time +=
       WT_STAT_CONN_READ(from, disagg_step_up_ingest_drain_time);
     to->disagg_step_up_ingest_tables_drained +=
@@ -7157,9 +7291,15 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->disagg_victim_cache_app_thread_put_time +=
       WT_STAT_CONN_READ(from, disagg_victim_cache_app_thread_put_time);
     to->disagg_victim_cache_put_time += WT_STAT_CONN_READ(from, disagg_victim_cache_put_time);
+    to->disagg_ingest_create_on_open_time +=
+      WT_STAT_CONN_READ(from, disagg_ingest_create_on_open_time);
     to->disagg_checkpoint_defer_adopt_wait +=
       WT_STAT_CONN_READ(from, disagg_checkpoint_defer_adopt_wait);
     to->disagg_schema_canceled += WT_STAT_CONN_READ(from, disagg_schema_canceled);
+    to->layered_curs_blind_remove_follower +=
+      WT_STAT_CONN_READ(from, layered_curs_blind_remove_follower);
+    to->layered_curs_blind_remove_ingest_deleted +=
+      WT_STAT_CONN_READ(from, layered_curs_blind_remove_ingest_deleted);
     to->layered_curs_insert += WT_STAT_CONN_READ(from, layered_curs_insert);
     to->layered_curs_modify += WT_STAT_CONN_READ(from, layered_curs_modify);
     to->layered_curs_next += WT_STAT_CONN_READ(from, layered_curs_next);
@@ -7184,6 +7324,7 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->layered_curs_open_stable_stepdown_race +=
       WT_STAT_CONN_READ(from, layered_curs_open_stable_stepdown_race);
     to->layered_curs_update += WT_STAT_CONN_READ(from, layered_curs_update);
+    to->layered_curs_restore_walk += WT_STAT_CONN_READ(from, layered_curs_restore_walk);
     to->layered_stable_live_open_refused +=
       WT_STAT_CONN_READ(from, layered_stable_live_open_refused);
     to->layered_curs_stable_value_tombstone_prefix +=
@@ -7555,6 +7696,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->rec_ingest_garbage_collection_keys_update_chain +=
       WT_STAT_CONN_READ(from, rec_ingest_garbage_collection_keys_update_chain);
     to->rec_overflow_value += WT_STAT_CONN_READ(from, rec_overflow_value);
+    to->rec_page_delta_rejected_chain_size +=
+      WT_STAT_CONN_READ(from, rec_page_delta_rejected_chain_size);
     to->rec_page_delta_rejected_invalid_page_id +=
       WT_STAT_CONN_READ(from, rec_page_delta_rejected_invalid_page_id);
     to->rec_page_delta_rejected_max_consecutive_exceeded +=
