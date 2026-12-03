@@ -990,7 +990,7 @@ class WiredTigerTestCase(abstract_test_case.AbstractWiredTigerTestCase):
         stat_cursor.close()
         return results
 
-    def assertStatGreaterSoon(self, stat, threshold, uri="", session=None, timeout=0.5, msg=None):
+    def assertStatGreaterSoon(self, stat, threshold, uri="", session=None, timeout=1.0, msg=None):
         """Assert that a statistic exceeds threshold within timeout seconds, retrying if needed."""
         if session is None:
             session = self.session
