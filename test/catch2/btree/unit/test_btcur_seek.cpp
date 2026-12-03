@@ -178,18 +178,23 @@ TEST_CASE("Seek never reads a record on the other side of the key", "[btcur_seek
 TEST_CASE("Seek honors the cursor's bounds", "[btcur_seek]")
 {
     auto conn = open_with_data(false);
-    WT_SESSION *prepared = prepare(*conn, {50});
+    /* Prepare the excluded bound keys, so reading outside the bounds conflicts. */
+    WT_SESSION *prepared = prepare(*conn, {20, 40});
     WT_CURSOR *cursor = reader(*conn);
 
     const std::string lower = key(20), upper = key(40);
     cursor->set_key(cursor, lower.c_str());
     REQUIRE(cursor->bound(cursor, "bound=lower,inclusive=false") == 0);
     cursor->set_key(cursor, upper.c_str());
-    REQUIRE(cursor->bound(cursor, "bound=upper,inclusive=true") == 0);
+    REQUIRE(cursor->bound(cursor, "bound=upper,inclusive=false") == 0);
 
-    /* Nothing outside the bounds is returned or read, including a prepared record. */
     CHECK(seek(cursor, 20, true, true) == std::make_pair(0, key(30)));
-    CHECK(seek(cursor, 40, true, false).first == WT_NOTFOUND);
+
+    /* A start key before the bounds starts from the bound; one past them finds nothing. */
+    CHECK(seek(cursor, 5, true, true) == std::make_pair(0, key(30)));
+    CHECK(seek(cursor, 55, false, true) == std::make_pair(0, key(30)));
+    CHECK(seek(cursor, 55, true, true).first == WT_NOTFOUND);
+    CHECK(seek(cursor, 5, false, true).first == WT_NOTFOUND);
 
     REQUIRE(prepared->rollback_transaction(prepared, nullptr) == 0);
 }

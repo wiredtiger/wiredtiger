@@ -1222,9 +1222,9 @@ __btcur_seek_retain(WT_CURSOR_BTREE *cbt, bool next)
 
 /*
  * __wt_btcur_seek --
- *     Position a row-store cursor on the first visible record at or past a key in a direction,
- *     never reading records on the other side. On a prepare conflict the cursor stays on the
- *     blocked record. The key must not point into the cursor's own memory.
+ *     Position a row-store cursor on the first visible record within the cursor's bounds at or past
+ *     a key in a direction, never reading records on the other side. On a prepare conflict the
+ *     cursor stays on the blocked record. The key must not point into the cursor's own memory.
  */
 int
 __wt_btcur_seek(WT_CURSOR_BTREE *cbt, const WT_ITEM *key, bool next, bool inclusive)
@@ -1232,11 +1232,11 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, const WT_ITEM *key, bool next, bool inclus
     WT_CURSOR *cursor;
     WT_DECL_RET;
     WT_SESSION_IMPL *session;
-    bool valid;
+    bool key_out_of_bounds, upper, valid;
 
     cursor = &cbt->iface;
     session = CUR2S(cbt);
-    valid = false;
+    key_out_of_bounds = upper = valid = false;
 
     WT_ASSERT(session, CUR2BT(cbt)->type == BTREE_ROW);
 
@@ -1246,6 +1246,21 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, const WT_ITEM *key, bool next, bool inclus
     WT_ERR(__wt_cursor_func_init(cbt, true));
 
     WT_ITEM_SET(cursor->key, *key);
+
+    /*
+     * Stepping only checks the bound ahead of it, so start a key before the bounds from the near
+     * bound. A key past the bounds has nothing to return.
+     */
+    WT_ERR(__btcur_bounds_contains_key(
+      session, cursor, &cursor->key, WT_RECNO_OOB, &key_out_of_bounds, &upper));
+    if (key_out_of_bounds) {
+        if (upper == next)
+            WT_ERR(WT_NOTFOUND);
+        WT_ITEM_SET(cursor->key, next ? cursor->lower_bound : cursor->upper_bound);
+        inclusive =
+          F_ISSET(cursor, next ? WT_CURSTD_BOUND_LOWER_INCLUSIVE : WT_CURSTD_BOUND_UPPER_INCLUSIVE);
+    }
+
     WT_ERR(__cursor_row_search(cbt, false, NULL, NULL));
     F_CLR(cursor, WT_CURSTD_KEY_SET);
 
