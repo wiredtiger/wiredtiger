@@ -1418,6 +1418,7 @@ functions:
         script: |
           set -o errexit
           set -o verbose
+          export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
           test/compatibility/compatibility_test_for_releases.sh ${compat_test_args}
 
   "run-perf-test":
@@ -4209,6 +4210,7 @@ tasks:
           script: |
             set -o errexit
             set -o verbose
+            export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
             test/compatibility/compatibility_test_for_releases.sh -p
 
   - name: compatibility-test-suite-daily
@@ -4225,6 +4227,7 @@ tasks:
             set -o errexit
             set -o verbose
             ${PREPARE_TEST_ENV}
+            export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
             ${python_binary|python3} test/compatibility/suite/compatibility_test.py ${compat_suite_args|-v 2} 2>&1
 
   - name: compatibility-test-against-develop
@@ -4281,6 +4284,7 @@ tasks:
           script: |
             set -o errexit
             set -o verbose
+            export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
             test/compatibility/compatibility_test_for_releases.sh -i
 
   - name: generate-datafile-little-endian
