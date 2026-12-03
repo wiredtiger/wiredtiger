@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 
+if(HAVE_UNITTEST)
+    list(APPEND VCPKG_MANIFEST_FEATURES unit-tests)
+endif()
+
 project(WiredTiger C CXX)
 
 # Generate a compile_commands.json file containing the exact compiler calls for
@@ -81,7 +85,6 @@ include(cmake/third_party/zlib.cmake)
 include(cmake/third_party/zstd.cmake)
 include(cmake/third_party/sodium.cmake)
 include(cmake/third_party/iaa.cmake)
-include(cmake/third_party/memkind.cmake)
 
 # Load WiredTiger related configuration options.
 include(cmake/configs/base.cmake)
@@ -128,16 +131,20 @@ if(ENABLE_STRICT)
 endif()
 
 if(HAVE_UNITTEST)
-    include(FetchContent)
+    find_package(Catch2 CONFIG QUIET)
 
-    FetchContent_Declare(
-        Catch2
-        GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-        GIT_TAG        v2.13.10
-        GIT_SHALLOW    TRUE
-    )
+    if(NOT Catch2_FOUND)
+        include(FetchContent)
 
-    FetchContent_MakeAvailable(Catch2)
+        FetchContent_Declare(
+            Catch2
+            GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+            GIT_TAG        v2.13.10
+            GIT_SHALLOW    TRUE
+        )
+
+        FetchContent_MakeAvailable(Catch2)
+    endif()
 endif()
 
 # Enable CTest. Subsequent targets may additionally define their own ctest definitions.
@@ -204,9 +211,6 @@ if(WITH_PIC OR ENABLE_SHARED)
     # Append any provided C flags.
     if(COMPILER_DIAGNOSTIC_C_FLAGS)
         target_compile_options(wt_objs PRIVATE ${COMPILER_DIAGNOSTIC_C_FLAGS})
-    endif()
-    if(ENABLE_MEMKIND)
-        target_include_directories(wt_objs PRIVATE ${HAVE_LIBMEMKIND_INCLUDES})
     endif()
     if(ENABLE_ANTITHESIS)
         target_include_directories(wt_objs PRIVATE ${CMAKE_SOURCE_DIR}/tools/voidstar/include)
@@ -284,7 +288,6 @@ endif()
 # Build the wiredtiger test suites.
 add_subdirectory(bench/dhandle)
 add_subdirectory(bench/wtperf)
-add_subdirectory(bench/tiered)
 add_subdirectory(bench/wt2853_perf)
 add_subdirectory(examples)
 add_subdirectory(test)

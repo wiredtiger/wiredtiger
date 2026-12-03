@@ -29,7 +29,7 @@
 
 import re
 import wiredtiger
-import functools, json, os, shutil, subprocess, wttest
+import functools, json, os, shutil, subprocess, time, wttest
 from run import wt_builddir
 
 # These routines help run the various page log sources used by disaggregated storage.
@@ -225,30 +225,71 @@ class DisaggConfigMixin:
         (_, _, _, m) = self.disagg_get_complete_checkpoint_ext(conn)
         return m
 
-    # Let the follower pick up the latest checkpoint
+    # The newest complete checkpoint as the server sees it: the metadata to install and the LSN of
+    # the entry that completed it, taken from the same page log record so the two always pair. A
+    # node is given both when it adopts a checkpoint, as the server passes the log entry's LSN
+    # along with the metadata it installs.
+    def disagg_get_checkpoint_install(self, conn=None):
+        (lsn, _, _, meta) = self.disagg_get_complete_checkpoint_ext(conn)
+        return (meta, lsn)
+
+    # Deliver the newest checkpoint to the follower. Adopting it is asynchronous while transaction
+    # snapshots that predate it are active, so a caller that needs the adoption observed must end
+    # those snapshots and deliver again.
     def disagg_advance_checkpoint(self, conn_follower, conn_leader=None):
-        m = self.disagg_get_complete_checkpoint_meta(conn_leader)
-        conn_follower.reconfigure(f'disaggregated=(checkpoint_meta="{m}")')
+        (m, lsn) = self.disagg_get_checkpoint_install(conn_leader)
+        conn_follower.reconfigure(
+            f'disaggregated=(checkpoint_meta="{m}",checkpoint_lsn={lsn})')
+
+    # Wait until every checkpoint delivered to the follower has been adopted. A caller that asserts
+    # on state the adoption produces needs this: a delivery that raced a snapshot's release is
+    # adopted by the pickup server rather than inline. Snapshots that predate a delivery block it
+    # indefinitely, so end them before waiting.
+    def disagg_wait_for_adoption(self, conn_follower, timeout=60):
+        session = conn_follower.open_session('')
+        try:
+            deadline = time.time() + timeout
+            while True:
+                cursor = session.open_cursor('statistics:')
+                delivered = cursor[wiredtiger.stat.conn.disagg_checkpoint_delivered_lsn][2]
+                adopted = cursor[wiredtiger.stat.conn.disagg_checkpoint_meta_lsn][2]
+                cursor.close()
+                if adopted >= delivered:
+                    return
+                if time.time() > deadline:
+                    raise Exception(f'checkpoint {delivered} not adopted within {timeout}s, ' +
+                                    f'newest adopted is {adopted}')
+                time.sleep(0.01)
+        finally:
+            session.close()
+
+    # Deliver the newest checkpoint to the follower and wait until it is adopted. Use this wherever
+    # the test reads data the new checkpoint carries; the reader's own snapshot does not force the
+    # adoption. Any snapshot that predates the delivery blocks it, so end them first.
+    def disagg_advance_checkpoint_and_wait(self, conn_follower, conn_leader=None, timeout=60):
+        self.disagg_advance_checkpoint(conn_follower, conn_leader)
+        self.disagg_wait_for_adoption(conn_follower, timeout)
 
     # Switch the leader and the follower
     def disagg_switch_follower_and_leader(self, conn_follower, conn_leader=None):
         if conn_leader is None:
             conn_leader = self.conn
 
+        (meta, lsn) = self.disagg_get_checkpoint_install(conn_leader)
+
         # Leader step down
         conn_leader.reconfigure(f'disaggregated=(role="follower")')
 
-        meta = self.disagg_get_complete_checkpoint_meta(conn_leader)
-
         # Follower step up, including picking up the last complete checkpoint
         conn_follower.reconfigure(f'disaggregated=(checkpoint_meta="{meta}",' +\
-                                  f'role="leader")')
+                                  f'checkpoint_lsn={lsn},role="leader")')
 
     def reopen_disagg_conn(self, base_config, directory="."):
         """
         Reopen the connection.
         """
-        config = base_config + f'disaggregated=(checkpoint_meta="{self.disagg_get_complete_checkpoint_meta()}"),'
+        (meta, lsn) = self.disagg_get_checkpoint_install()
+        config = base_config + f'disaggregated=(checkpoint_meta="{meta}",checkpoint_lsn={lsn}),'
         # Step down to avoid shutdown checkpoint
         self.conn.reconfigure('disaggregated=(role="follower")')
         self.close_conn()
@@ -262,7 +303,6 @@ class DisaggConfigMixin:
         if pickup_checkpoint:
             # Step down to avoid shutdown checkpoint
             self.conn.reconfigure('disaggregated=(role="follower")')
-            checkpoint_meta = self.disagg_get_complete_checkpoint_meta()
 
         # Close the current connection
         self.close_conn()
@@ -285,7 +325,9 @@ class DisaggConfigMixin:
 
         # Pick up the last checkpoint
         if pickup_checkpoint:
-            self.conn.reconfigure(f'disaggregated=(checkpoint_meta="{checkpoint_meta}")')
+            (checkpoint_meta, checkpoint_lsn) = self.disagg_get_checkpoint_install()
+            install = f'checkpoint_meta="{checkpoint_meta}",checkpoint_lsn={checkpoint_lsn}'
+            self.conn.reconfigure(f'disaggregated=({install})')
 
         # Step up as the leader
         if step_up:
@@ -640,11 +682,11 @@ class DisaggCorruptionMixin:
 
     # ---- Write helpers ----
 
-    def _palite_mutate(self, table_id, sql):
+    def _palite_mutate(self, table_id, sql, home=None):
         """Run sql against the pages_NN.db for table_id's shard. Returns the
         sqlite3 CLI's stdout split into non-empty lines."""
         shard = get_shard_id(table_id)
-        db_path = os.path.join(self.home, 'kv_home', f'pages_{shard:02d}.db')
+        db_path = os.path.join(home or self.home, 'kv_home', f'pages_{shard:02d}.db')
         sqlite_exe = os.path.join(wt_builddir, 'sqlite3')
         result = subprocess.run(
             [sqlite_exe, '-bail', db_path],
@@ -724,6 +766,16 @@ class DisaggCorruptionMixin:
         self._require_one_change(rows, table_id, page_id, lsn)
         return table_id, page_id, lsn
 
+    def delete_all_table_pages(self, table_id, home=None):
+        """Delete every page image for a table from the palite pages table,
+        standing in for a page server that has already reclaimed the table's
+        data."""
+        # FIXME-WT-18561: do this within Palite (a real trim/delete debug hook) instead of editing
+        # its SQLite pages table directly.
+        self.close_conn()
+        self._palite_mutate(table_id, f'DELETE FROM pages WHERE table_id={table_id};\n',
+            home=home)
+
     def set_random_page_discarded(self):
         """Pick one not-yet-discarded page image (one (page_id, lsn) row
         in the palite pages table) and OR WT_PAGE_LOG_DISCARDED into its
@@ -776,14 +828,184 @@ class DisaggCorruptionMixin:
                 f"expected 1 affected row, got {affected} for "
                 f"table_id={table_id}, page_id={page_id}, lsn={lsn}")
 
+# Shared helpers for tests that exercise WT_SESSION::publish and schema epochs on
+# layered tables. Tests using this mixin must define conn_config_follower.
+class DisaggSchemaEpochMixin:
+    def set_stable_epoch(self, epoch, conn=None):
+        """Set stable_disaggregated_schema_epoch on the given (or main) connection."""
+        if conn is None:
+            conn = self.conn
+        conn.set_timestamp(
+            'stable_disaggregated_schema_epoch=' + self.timestamp_str(epoch))
+
+    def leader_checkpoint(self, stable_ts, conn=None, session=None):
+        """Set the oldest and stable timestamps, then take a timestamped checkpoint."""
+        if conn is None:
+            conn = self.conn
+        if session is None:
+            session = self.session
+        conn.set_timestamp(
+            'stable_timestamp=' + self.timestamp_str(stable_ts) +
+            ',oldest_timestamp=' + self.timestamp_str(1))
+        session.checkpoint()
+
+    def publish(self, uri, epoch, session=None):
+        """Publish a schema change for uri at the given epoch."""
+        if session is None:
+            session = self.session
+        session.publish(uri, 'disaggregated=(schema_epoch=' + self.timestamp_str(epoch) + ')')
+
+    def stable_uri(self, uri):
+        """Return the stable component URI for a given layered table URI."""
+        tablename = uri[len('layered:'):]
+        return 'file:' + tablename + '.wt_stable'
+
+    def stable_in_local_metadata(self, conn, uri):
+        """
+        Return True if uri's stable constituent has a row in conn's local metadata.
+
+        This reads the metadata table directly, so unlike opening a cursor on the constituent the
+        answer cannot be confused with a transactional failure.
+        """
+        session = conn.open_session('')
+        cursor = session.open_cursor('metadata:')
+        cursor.set_key(self.stable_uri(uri))
+        found = cursor.search() != wiredtiger.WT_NOTFOUND
+        cursor.close()
+        session.close()
+        return found
+
+    def step_down(self, conn=None):
+        """Reconfigure the given (or main) connection to the follower role."""
+        if conn is None:
+            conn = self.conn
+        conn.reconfigure('disaggregated=(role="follower")')
+
+    def step_up(self, conn=None):
+        """Reconfigure the given (or main) connection to the leader role."""
+        if conn is None:
+            conn = self.conn
+        conn.reconfigure('disaggregated=(role="leader")')
+
+    def uri_in_shared_metadata(self, conn, uri):
+        """Return True if uri's stable constituent is present in the shared metadata table."""
+        session = conn.open_session('')
+        cursor = session.open_cursor('file:WiredTigerShared.wt_stable', None, None)
+        cursor.set_key(self.stable_uri(uri))
+        found = cursor.search() == 0
+        cursor.close()
+        session.close()
+        return found
+
+    def uri_stable_exists(self, conn, uri):
+        """Return True if uri's stable constituent is present in conn's local metadata.
+
+        Read the metadata directly: a follower cannot open the live stable table, and a
+        cursor-open error cannot be told apart from absence."""
+        session = conn.open_session('')
+        cursor = session.open_cursor('metadata:')
+        cursor.set_key(self.stable_uri(uri))
+        exists = cursor.search() == 0
+        cursor.close()
+        session.close()
+        return exists
+
+    def uri_in_local_metadata(self, conn, uri, leader=False):
+        """
+        Return True if uri is present in conn's local metadata.
+
+        On a follower, checks the ingest constituent. On a leader, checks both the ingest and
+        stable constituents.
+        """
+        tablename = uri[len('layered:'):]
+        session = conn.open_session('')
+        cursor = session.open_cursor('metadata:')
+        if leader:
+            cursor.set_key('file:' + tablename + '.wt_ingest')
+            ingest_found = cursor.search() == 0
+            cursor.set_key('file:' + tablename + '.wt_stable')
+            stable_found = cursor.search() == 0
+            found = ingest_found and stable_found
+        else:
+            cursor.set_key('file:' + tablename + '.wt_ingest')
+            found = cursor.search() == 0
+        cursor.close()
+        session.close()
+        return found
+
+    def open_follower(self):
+        """Open a follower, pick up the latest leader checkpoint, and open a session on it."""
+        conn = self.wiredtiger_open(
+            'follower',
+            self.extensionsConfig() + ',create,' + self.conn_config_follower)
+        self.ignoreStdoutPattern('WT_VERB_RTS|(wiredtiger_open:.*WT_VERB_METADATA)')
+        self.disagg_advance_checkpoint(conn)
+        session = conn.open_session('')
+        return conn, session
+
+    def close_follower(self, conn, session=None):
+        """Close a follower opened by open_follower without taking a final checkpoint."""
+        if session is not None:
+            session.close()
+        conn.close('debug=(skip_checkpoint=true)')
+
+    def open_follower_epoch(self, epoch=1):
+        """Open a follower already in epoch world (stable schema epoch set), ready to publish."""
+        conn, session = self.open_follower()
+        self.set_stable_epoch(epoch, conn)
+        return conn, session
+
+    def stable_config(self, conn, uri):
+        """Return the local metadata configuration of a table's stable constituent."""
+        session = conn.open_session('')
+        cursor = session.open_cursor('metadata:')
+        cursor.set_key(self.stable_uri(uri))
+        assert cursor.search() == 0, f'no local metadata for {self.stable_uri(uri)}'
+        config = cursor.get_value()
+        cursor.close()
+        session.close()
+        return config
+
+    def stable_id(self, conn, uri):
+        """Return the btree ID of a table's stable constituent in conn's local metadata."""
+        config = self.stable_config(conn, uri)
+        match = re.search(r'\bid=(\d+)', config)
+        self.assertIsNotNone(match, f'no id in stable config: {config}')
+        return int(match.group(1))
+
+    def inject_stable_entry(self, conn, key, config):
+        """
+        Write a stable file entry straight into a node's local metadata, bypassing the read-only
+        metadata cursor. Used to plant metadata a node could not have reached legitimately.
+        """
+        session = conn.open_session('')
+        cursor = session.open_cursor('file:WiredTiger.wt')
+        cursor.set_key(key)
+        cursor.set_value(config)
+        cursor.insert()
+        cursor.close()
+        session.close()
+
+    def run_panic_subprocess(self, name, *expected_messages):
+        """
+        Run subprocess_<name> in a subprocess and assert it died from the expected panic rather
+        than an unrelated failure, reporting every expected message. Requires the test class to mix
+        in suite_subprocess.
+        """
+        [returncode, home] = self.run_subprocess_function(f'SUBPROCESS_{name}',
+            f'{self.test_name}.{self.test_name}.subprocess_{name}', silent=True)
+        self.assertNotEqual(returncode, 0)
+        for expected_message in expected_messages:
+            self.check_file_contains(os.path.join(home, 'stderr.txt'), expected_message)
+
 class DisaggSizeTestMixin:
     def conn_extensions(self, extlist):
         extlist.skip_if_missing = True
         DisaggConfigMixin.conn_extensions(self, extlist)
 
-    def get_checkpoint_size(self):
+    def get_checkpoint_size(self, uri=None):
         mc = self.session.open_cursor('metadata:')
-        mc.set_key(self.stable_uri)
+        mc.set_key(uri if uri is not None else self.stable_uri)
         self.assertEqual(mc.search(), 0)
         sizes = re.findall(r',size=(\d+),', mc.get_value())
         mc.close()

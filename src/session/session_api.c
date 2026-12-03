@@ -61,7 +61,7 @@ __wt_session_cursor_cache_sweep(WT_SESSION_IMPL *session, bool big_sweep)
     uint64_t now, sweep_max, sweep_min;
     uint32_t i, nbuckets, nclosed, nexamined, position;
     int t_ret;
-    bool productive;
+    bool no_wait, productive;
 
     if (!F_ISSET(session, WT_SESSION_CACHE_CURSORS))
         return (0);
@@ -106,8 +106,13 @@ __wt_session_cursor_cache_sweep(WT_SESSION_IMPL *session, bool big_sweep)
     nbuckets = nclosed = nexamined = 0;
     saved_dhandle = session->dhandle;
 
-    /* Turn off caching so that cursor close doesn't try to cache. */
+    /*
+     * Turn off caching so that cursor close doesn't try to cache. Swept cursors are discarded, so
+     * don't wait for their dhandle locks: a busy handle is treated as dead.
+     */
     F_CLR(session, WT_SESSION_CACHE_CURSORS);
+    no_wait = FLD_ISSET(session->lock_flags, WT_SESSION_NO_DHANDLE_WAIT);
+    FLD_SET(session->lock_flags, WT_SESSION_NO_DHANDLE_WAIT);
     for (i = 0; i < sweep_max && productive; i++) {
         ++nbuckets;
         cached_list = &session->cursor_cache[position];
@@ -146,6 +151,8 @@ __wt_session_cursor_cache_sweep(WT_SESSION_IMPL *session, bool big_sweep)
 
     session->cursor_sweep_position = position;
     F_SET(session, WT_SESSION_CACHE_CURSORS);
+    if (!no_wait)
+        FLD_CLR(session->lock_flags, WT_SESSION_NO_DHANDLE_WAIT);
 
     WT_STAT_CONN_INCR(session, cursor_sweep);
     WT_STAT_CONN_INCRV(session, cursor_sweep_buckets, nbuckets);
@@ -381,6 +388,7 @@ __wt_session_close_internal(WT_SESSION_IMPL *session)
     WT_TRET(__session_close_cached_cursors(session));
 
     WT_ASSERT(session, session->ncursors == 0);
+    WT_ASSERT(session, __wt_atomic_load_uint32_relaxed(&session->open_cursor_count) == 0);
 
     /* Discard cached handles. */
     __wt_session_close_cache(session);
@@ -390,6 +398,9 @@ __wt_session_close_internal(WT_SESSION_IMPL *session)
 
     /* Discard metadata tracking. */
     __wt_meta_track_discard(session);
+
+    /* Remove any files a drop on this session left behind. */
+    __wt_drop_pending_apply(session);
 
     /*
      * Close the file where we tracked long operations. Do this before releasing resources, as we do
@@ -516,6 +527,11 @@ __session_config_int(WT_SESSION_IMPL *session, WT_CONF *conf)
             F_SET(session, WT_SESSION_IGNORE_CACHE_SIZE);
         else
             F_CLR(session, WT_SESSION_IGNORE_CACHE_SIZE);
+        /*
+         * The session now owns this flag, so drop any ownership a running transaction recorded in
+         * txn config; it must no longer undo the setting when it is released.
+         */
+        F_CLR(session->txn, WT_TXN_IGNORE_CACHE_SIZE);
     }
     WT_RET_NOTFOUND_OK(ret);
 
@@ -554,14 +570,8 @@ __session_config_int(WT_SESSION_IMPL *session, WT_CONF *conf)
     }
     WT_RET_NOTFOUND_OK(ret);
 
-    if ((ret = __wt_conf_getones(session, conf, cache_max_wait_ms, &cval)) == 0) {
-        if (cval.val > 1)
-            session->cache_max_wait_us = (uint64_t)(cval.val * WT_THOUSAND);
-        else if (cval.val == 1)
-            session->cache_max_wait_us = 1;
-        else
-            session->cache_max_wait_us = 0;
-    }
+    if ((ret = __wt_conf_getones(session, conf, cache_max_wait_ms, &cval)) == 0)
+        session->cache_max_wait_us = cval.val > 0 ? (uint64_t)(cval.val * WT_THOUSAND) : 0;
     WT_RET_NOTFOUND_OK(ret);
 
     return (0);
@@ -654,8 +664,6 @@ __session_open_cursor_int(WT_SESSION_IMPL *session, const char *uri, WT_CURSOR *
     case 't':
         if (WT_PREFIX_MATCH(uri, "table:"))
             WT_RET(__wt_curtable_open(session, uri, owner, cfg, cursorp));
-        if (WT_PREFIX_MATCH(uri, "tiered:"))
-            WT_RET(__wt_curfile_open(session, uri, owner, cfg, cursorp));
         break;
     case 'c':
         if (WT_PREFIX_MATCH(uri, "colgroup:")) {
@@ -893,7 +901,7 @@ __session_open_cursor(WT_SESSION *wt_session, const char *uri, WT_CURSOR *to_dup
         if (!WT_PREFIX_MATCH(uri, "backup:") && !WT_PREFIX_MATCH(uri, "colgroup:") &&
           !WT_PREFIX_MATCH(uri, "index:") && !WT_PREFIX_MATCH(uri, "file:") &&
           !WT_PREFIX_MATCH(uri, WT_METADATA_URI) && !WT_PREFIX_MATCH(uri, "table:") &&
-          !WT_PREFIX_MATCH(uri, "tiered:") && __wt_schema_get_source(session, uri) == NULL)
+          __wt_schema_get_source(session, uri) == NULL)
             WT_ERR(__wt_bad_object_type(session, uri));
     }
 
@@ -1140,7 +1148,11 @@ __session_create(WT_SESSION *wt_session, const char *uri, const char *config)
         WT_ERR_NOTFOUND_OK(ret, false);
     }
 
-    ret = __wt_session_create(session, uri, config);
+    /* Import runs verify, which needs checkpoints blocked out. */
+    if (is_import)
+        WT_WITH_CHECKPOINT_LOCK(session, ret = __wt_session_create(session, uri, config));
+    else
+        ret = __wt_session_create(session, uri, config);
 
 err:
     if (ret != 0)
@@ -1309,7 +1321,7 @@ __session_reset(WT_SESSION *wt_session)
 
     /* Reset the session statistics. */
     if (WT_STAT_ENABLED(session))
-        __wt_stat_session_clear_single(&session->stats);
+        __wt_stat_session_clear_single(&session->stats, 0);
 
 err:
     API_END_RET_NOTFOUND_MAP(session, ret);
@@ -1379,6 +1391,7 @@ __session_drop(WT_SESSION *wt_session, const char *uri, const char *config)
               WT_WITH_TABLE_WRITE_LOCK_NOWAIT(
                 session, ret, ret = __wt_schema_drop(session, uri, cfg, true)));
     }
+    __wt_drop_pending_apply(session);
 
 err:
     if (ret != 0)
@@ -1840,6 +1853,81 @@ err:
 }
 
 /*
+ * __session_verify_all --
+ *     Verify every table in the database. With the abort_on_error option set, stop at the first
+ *     failure.
+ */
+static int
+__session_verify_all(WT_SESSION_IMPL *session, const char *cfg[])
+{
+    WT_CONFIG_ITEM cval;
+    WT_CURSOR *cursor;
+    WT_DECL_RET;
+    int first_error;
+    const char *key;
+    bool abort_on_error;
+
+    cursor = NULL;
+    first_error = 0;
+
+    WT_RET(__wt_config_gets(session, cfg, "abort_on_error", &cval));
+    abort_on_error = cval.val != 0;
+
+    /*
+     * Iterate the metadata entries, verifying each table. Typically each table has multiple
+     * entries, so only verify table and layered entries; this skips the duplicate entries and any
+     * entries that are not supported with verify.
+     */
+    WT_ERR(__wt_metadata_cursor(session, &cursor));
+    while ((ret = cursor->next(cursor)) == 0) {
+        WT_ERR(cursor->get_key(cursor, &key));
+        if (!WT_PREFIX_MATCH(key, "table:") && !WT_PREFIX_MATCH(key, "layered:"))
+            continue;
+        ret = __wt_schema_worker(
+          session, key, __wt_verify, NULL, cfg, WT_DHANDLE_EXCLUSIVE | WT_BTREE_VERIFY);
+        if (ret == 0 || ret == ENOTSUP)
+            continue;
+        if (abort_on_error)
+            goto err;
+        if (first_error == 0)
+            first_error = ret;
+    }
+    WT_ERR_NOTFOUND_OK(ret, false);
+    ret = first_error;
+
+err:
+    if (cursor != NULL)
+        WT_TRET(__wt_metadata_cursor_release(session, &cursor));
+    return (ret);
+}
+
+/*
+ * __session_verify_dispatch --
+ *     Route a verify call: no URI verifies every table in the database, anything else verifies a
+ *     single object.
+ */
+static int
+__session_verify_dispatch(WT_SESSION_IMPL *session, const char *uri, const char *cfg[])
+{
+    WT_CONFIG_ITEM cval;
+
+    /* A specific URI verifies that object. */
+    if (uri != NULL)
+        return (__wt_schema_worker(
+          session, uri, __wt_verify, NULL, cfg, WT_DHANDLE_EXCLUSIVE | WT_BTREE_VERIFY));
+
+    /*
+     * With verify_internals set, run only the database-wide checks and return, without verifying
+     * any table. Otherwise verify every table; the checks never run implicitly.
+     */
+    WT_RET(__wt_config_gets(session, cfg, "verify_internals", &cval));
+    if (cval.val != 0)
+        return (__wt_verify_metadata_consistency(session));
+    else
+        return (__session_verify_all(session, cfg));
+}
+
+/*
  * __session_verify --
  *     WT_SESSION->verify method.
  */
@@ -1854,10 +1942,8 @@ __session_verify(WT_SESSION *wt_session, const char *uri, const char *config)
     WT_ERR(__wt_inmem_unsupported_op(session, NULL));
 
     /* Block out checkpoints to avoid spurious EBUSY errors. */
-    WT_WITH_CHECKPOINT_LOCK(session,
-      WT_WITH_SCHEMA_LOCK(session,
-        ret = __wt_schema_worker(
-          session, uri, __wt_verify, NULL, cfg, WT_DHANDLE_EXCLUSIVE | WT_BTREE_VERIFY)));
+    WT_WITH_CHECKPOINT_LOCK(
+      session, WT_WITH_SCHEMA_LOCK(session, ret = __session_verify_dispatch(session, uri, cfg)));
     WT_ERR(ret);
 err:
     if (ret != 0)
@@ -1913,6 +1999,8 @@ err:
     WT_TRET(__wt_call_log_begin_transaction(session, config, ret));
 #endif
     API_CONF_END(session, conf);
+    WT_ASSERT_ALWAYS(
+      session, ret != WT_ROLLBACK, "Transaction begin cannot return a rollback error");
     API_END_RET(session, ret);
 }
 
@@ -1945,9 +2033,11 @@ __session_commit_transaction(WT_SESSION *wt_session, const char *config)
     WT_DECL_RET;
     WT_SESSION_IMPL *session;
     WT_TXN *txn;
+    wt_timestamp_t step_down_ts;
 
     session = (WT_SESSION_IMPL *)wt_session;
     txn = session->txn;
+    step_down_ts = WT_TS_NONE;
     SESSION_API_CALL_PREPARE_ALLOWED(session, commit_transaction, config, cfg, false);
     WT_STAT_CONN_INCR(session, txn_commit);
 
@@ -1963,6 +2053,20 @@ __session_commit_transaction(WT_SESSION *wt_session, const char *config)
         WT_ERR_MSG(session, EINVAL, "failed %s transaction requires rollback",
           F_ISSET(txn, WT_TXN_PREPARE) ? "prepared " : "");
 
+    /*
+     * Cursor checks can reject an unprepared straddler early. Check again under the step-down lock,
+     * and pass the timestamp to commit so it can copy a prepared straddler's writes to ingest.
+     */
+    if (txn->mod_count != 0 && __wt_conn_is_disagg(session)) {
+        __wt_readlock(session, &S2C(session)->txn_global.step_down_lock);
+        step_down_ts =
+          __wt_atomic_load_uint64_relaxed(&S2C(session)->txn_global.step_down_timestamp);
+        if (!F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET | WT_TXN_PREPARE))
+            ret = __wt_txn_stepdown_straddler_check(session, true);
+        __wt_readunlock(session, &S2C(session)->txn_global.step_down_lock);
+        WT_ERR(ret);
+    }
+
 err:
     /*
      * We might have failed because an illegal configuration was specified or because there wasn't a
@@ -1971,7 +2075,7 @@ err:
      */
     if (ret == 0) {
         F_SET(session, WT_SESSION_RESOLVING_TXN);
-        ret = __wt_txn_commit(session, cfg);
+        ret = __wt_txn_commit(session, cfg, step_down_ts);
         F_CLR(session, WT_SESSION_RESOLVING_TXN);
     } else if (F_ISSET(txn, WT_TXN_RUNNING)) {
         if (F_ISSET(txn, WT_TXN_PREPARE))
@@ -1979,7 +2083,7 @@ err:
 
         WT_TRET(__wt_session_reset_cursors(session, false));
         F_SET(session, WT_SESSION_RESOLVING_TXN);
-        WT_TRET(__wt_txn_rollback(session, cfg, false));
+        WT_TRET(__wt_txn_rollback(session, cfg, false, step_down_ts));
         F_CLR(session, WT_SESSION_RESOLVING_TXN);
     }
 #ifdef HAVE_CALL_LOG
@@ -2016,13 +2120,23 @@ __session_prepare_transaction(WT_SESSION *wt_session, const char *config)
 {
     WT_DECL_RET;
     WT_SESSION_IMPL *session;
+    WT_TXN *txn;
 
     session = (WT_SESSION_IMPL *)wt_session;
     SESSION_API_CALL(session, ret, prepare_transaction, config, cfg, true);
+    txn = session->txn;
     WT_STAT_CONN_INCR(session, txn_prepare);
     WT_STAT_CONN_INCR(session, txn_prepare_active);
 
     WT_ERR(__wt_txn_context_check(session, true));
+
+    /* Reject straddlers before prepare, while the application can still retry them. */
+    if (txn->mod_count != 0 && __wt_conn_is_disagg(session)) {
+        __wt_readlock(session, &S2C(session)->txn_global.step_down_lock);
+        ret = __wt_txn_stepdown_straddler_check(session, true);
+        __wt_readunlock(session, &S2C(session)->txn_global.step_down_lock);
+        WT_ERR(ret);
+    }
 
     F_SET(session, WT_SESSION_RESOLVING_TXN);
     WT_ERR(__wt_txn_prepare(session, cfg));
@@ -2065,12 +2179,14 @@ __session_rollback_transaction(WT_SESSION *wt_session, const char *config)
     WT_DECL_RET;
     WT_SESSION_IMPL *session;
     WT_TXN *txn;
+    wt_timestamp_t step_down_ts;
 
     session = (WT_SESSION_IMPL *)wt_session;
     SESSION_API_CALL_PREPARE_ALLOWED(session, rollback_transaction, config, cfg, false);
     WT_STAT_CONN_INCR(session, txn_rollback);
 
     txn = session->txn;
+    step_down_ts = WT_TS_NONE;
     if (F_ISSET(txn, WT_TXN_PREPARE)) {
         WT_STAT_CONN_INCR(session, txn_prepare_rollback);
         WT_STAT_CONN_DECR(session, txn_prepare_active);
@@ -2078,10 +2194,14 @@ __session_rollback_transaction(WT_SESSION *wt_session, const char *config)
 
     WT_ERR(__wt_txn_context_check(session, true));
 
+    /* Only a prepared rollback can require recording the outcome in ingest. */
+    if (F_ISSET(txn, WT_TXN_PREPARE) && __wt_conn_is_disagg(session))
+        step_down_ts = __wt_txn_stepdown_ts_read(session);
+
     WT_TRET(__wt_session_reset_cursors(session, false));
 
     F_SET(session, WT_SESSION_RESOLVING_TXN);
-    WT_TRET(__wt_txn_rollback(session, cfg, true));
+    WT_TRET(__wt_txn_rollback(session, cfg, true, step_down_ts));
     F_CLR(session, WT_SESSION_RESOLVING_TXN);
 
 err:
@@ -2464,8 +2584,12 @@ __session_checkpoint(WT_SESSION *wt_session, const char *config)
 
     WT_ERR(__wt_inmem_unsupported_op(session, NULL));
 
-    /* Skip running checkpoint for standby. */
-    if (__wt_conn_is_disagg(session) && !S2C(session)->layered_table_manager.leader)
+    /*
+     * A follower has nothing to checkpoint: only the leader writes shared objects, and a follower
+     * writes nothing local either. Succeed without doing any work.
+     */
+    if (__wt_conn_is_disagg(session) &&
+      !__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
         goto done;
 
     /*
@@ -2658,6 +2782,7 @@ __open_session(WT_CONNECTION_IMPL *conn, WT_EVENT_HANDLER *event_handler, const 
 
     TAILQ_INIT(&session_ret->cursors);
     TAILQ_INIT(&session_ret->dhandles);
+    TAILQ_INIT(&session_ret->drop_pending);
 
     /*
      * If we don't have them, allocate the cursor and dhandle hash arrays. Allocate the table hash

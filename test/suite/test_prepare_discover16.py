@@ -32,12 +32,12 @@
 # fresh follower that opens the post-rollback checkpoint must read the
 # key's original committed value.
 
+import re
 import wiredtiger
 import wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from wtscenario import make_scenarios
 
-@wttest.skip_for_hook("tiered", "Layered tables are not supported with tiered storage")
 @disagg_test_class
 class test_prepare_discover16(wttest.WiredTigerTestCase):
     test_name = __qualname__
@@ -54,12 +54,13 @@ class test_prepare_discover16(wttest.WiredTigerTestCase):
     def conn_config(self):
         return self.conn_base_config + 'disaggregated=(role="leader")'
 
-    def _open_follower(self, checkpoint_meta):
+    def _open_follower(self, checkpoint_meta, checkpoint_lsn):
         conn = self.wiredtiger_open(
             'follower',
             self.extensionsConfig() + ',create,' +
             self.conn_base_config + 'disaggregated=(role="follower")')
-        conn.reconfigure(f'disaggregated=(checkpoint_meta="{checkpoint_meta}")')
+        conn.reconfigure(f'disaggregated=(checkpoint_meta="{checkpoint_meta}",'
+            f'checkpoint_lsn={checkpoint_lsn})')
         return conn
 
     def _checkpoint(self, conn):
@@ -112,7 +113,8 @@ class test_prepare_discover16(wttest.WiredTigerTestCase):
 
         self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(150))
         self._checkpoint(self.conn)
-        prepared_checkpoint_meta = self.disagg_get_complete_checkpoint_meta()
+        (prepared_checkpoint_meta, prepared_checkpoint_meta_lsn) = \
+            self.disagg_get_checkpoint_install()
         cursor.close()
         # Close the leader without an additional checkpoint, so the
         # follower observes exactly the checkpoint with the prepared
@@ -121,7 +123,7 @@ class test_prepare_discover16(wttest.WiredTigerTestCase):
 
         # On the follower, discover the prepared transaction, claim it,
         # and roll it back.
-        conn_follow = self._open_follower(prepared_checkpoint_meta)
+        conn_follow = self._open_follower(prepared_checkpoint_meta, prepared_checkpoint_meta_lsn)
         claim_session = conn_follow.open_session()
         discovered = self._discover_and_claim(conn_follow, claim_session)
         self.assertEqual(
@@ -137,7 +139,8 @@ class test_prepare_discover16(wttest.WiredTigerTestCase):
         conn_follow.reconfigure('disaggregated=(role="leader")')
         conn_follow.set_timestamp('stable_timestamp=' + self.timestamp_str(250))
         self._checkpoint(conn_follow)
-        post_rollback_meta = self.disagg_get_complete_checkpoint_meta(conn_follow)
+        (post_rollback_meta, post_rollback_meta_lsn) = \
+            self.disagg_get_checkpoint_install(conn_follow)
         # Close without a further checkpoint so the checkpoint chain
         # picked up below ends with the post-rollback checkpoint.
         conn_follow.close('debug=(skip_checkpoint=true)')
@@ -147,17 +150,24 @@ class test_prepare_discover16(wttest.WiredTigerTestCase):
         # return the original committed value; failing the open or
         # failing the search indicates the rollback was not durable.
         try:
-            conn_follow = self._open_follower(post_rollback_meta)
+            conn_follow = self._open_follower(post_rollback_meta, post_rollback_meta_lsn)
         except wiredtiger.WiredTigerError as e:
             self.fail(
                 f"Opening the post-rollback checkpoint as a follower "
                 f"failed ({e}); the rollback was not durable.")
 
         read_session = conn_follow.open_session()
-        read_session.begin_transaction('read_timestamp=' + self.timestamp_str(300))
         # Read the stable constituent directly so the assertion does not
-        # depend on the ingest constituent masking the stale state.
-        read_cursor = read_session.open_cursor(self.stable_uri)
+        # depend on the ingest constituent masking the stale state. A follower cannot
+        # open the live stable table: read its checkpoint view.
+        meta_cursor = read_session.open_cursor('metadata:')
+        meta_cursor.set_key(self.stable_uri)
+        self.assertEqual(meta_cursor.search(), 0)
+        ckpt_name = re.search(
+            r'checkpoint=\((WiredTigerCheckpoint\.\d+)=', meta_cursor.get_value()).group(1)
+        meta_cursor.close()
+        read_session.begin_transaction('read_timestamp=' + self.timestamp_str(300))
+        read_cursor = read_session.open_cursor(f'{self.stable_uri}/{ckpt_name}')
         read_cursor.set_key(target_key)
         try:
             ret = read_cursor.search()

@@ -149,7 +149,7 @@ cursor_ops(WT_SESSION *session)
 
     /* Switch to a composite table. */
     error_check(session->create(session, "table:composite", "key_format=SiH,value_format=S"));
-    error_check(session->open_cursor(session, "table:recno", NULL, NULL, &cursor));
+    error_check(session->open_cursor(session, "table:composite", NULL, NULL, &cursor));
 
     {
         /*! [Set the cursor's composite key] */
@@ -217,15 +217,27 @@ cursor_ops(WT_SESSION *session)
     error_check(cursor->reset(cursor));
     /*! [Reset the cursor] */
 
+    {
+        /*! [Return multiple records] */
+        WT_ITEM key;
+        WT_ITEM value;
+        size_t returned_count;
+        error_check(cursor->next_raw_key_value_batch(cursor, &key, &value, 1, &returned_count));
+        /*! [Return multiple records] */
+        error_check(cursor->reset(cursor));
+    }
+
     /*! [Return the previous record] */
     error_check(cursor->prev(cursor));
     /*! [Return the previous record] */
 
     {
         /*! [Get the table's largest key] */
-        const char *largest_key;
+        const char *first;
+        int32_t second;
+        uint16_t third;
         error_check(cursor->largest_key(cursor));
-        error_check(cursor->get_key(cursor, &largest_key));
+        error_check(cursor->get_key(cursor, &first, &second, &third));
         /*! [Get the table's largest key] */
     }
 
@@ -553,6 +565,28 @@ cursor_statistics(WT_SESSION *session)
     scan_end_check(ret == WT_NOTFOUND);
     error_check(cursor->close(cursor));
     /*! [Statistics cursor ignore column] */
+
+    /*! [Statistics cursor counters] */
+    error_check(session->open_cursor(
+      session, "statistics:", NULL, "statistics=(fast,otel_counters)", &cursor));
+    while ((ret = cursor->next(cursor)) == 0) {
+        error_check(cursor->get_key(cursor, &stat_key));
+        error_check(cursor->get_value(cursor, NULL, NULL, &stat_value));
+    }
+    scan_end_check(ret == WT_NOTFOUND);
+    error_check(cursor->close(cursor));
+    /*! [Statistics cursor counters] */
+
+    /*! [Statistics cursor OTel none] */
+    error_check(
+      session->open_cursor(session, "statistics:", NULL, "statistics=(otel_none)", &cursor));
+    while ((ret = cursor->next(cursor)) == 0) {
+        error_check(cursor->get_key(cursor, &stat_key));
+        error_check(cursor->get_value(cursor, NULL, NULL, &stat_value));
+    }
+    scan_end_check(ret == WT_NOTFOUND);
+    error_check(cursor->close(cursor));
+    /*! [Statistics cursor OTel none] */
 }
 
 static void

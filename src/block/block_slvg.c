@@ -18,6 +18,11 @@ __wt_block_salvage_start(WT_SESSION_IMPL *session, WT_BLOCK *block)
     wt_off_t len;
     uint32_t allocsize;
 
+    if (F_ISSET(block, WT_BLOCK_IN_MEMORY)) {
+        WT_ASSERT(session, block->fh == NULL);
+        WT_RET_MSG(session, EINVAL, "%s: no backing file", block->name);
+    }
+
     allocsize = block->allocsize;
 
     /* Reset the description information in the first block. */
@@ -64,6 +69,9 @@ __wt_block_salvage_start(WT_SESSION_IMPL *session, WT_BLOCK *block)
 int
 __wt_block_salvage_end(WT_SESSION_IMPL *session, WT_BLOCK *block)
 {
+    if (F_ISSET(block, WT_BLOCK_IN_MEMORY))
+        return (0);
+
     /* Salvage performs a checkpoint but doesn't start or resolve it. */
     WT_ASSERT(session, block->ckpt_state == WT_CKPT_SALVAGE);
     block->ckpt_state = WT_CKPT_NONE;
@@ -109,7 +117,6 @@ __wt_block_salvage_next(
 
     *eofp = 0;
 
-    /* Salvage isn't implemented (yet) for tiered trees. */
     objectid = 0;
 
     fh = block->fh;

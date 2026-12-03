@@ -209,25 +209,31 @@ __txn_logrec_init(WT_SESSION_IMPL *session)
     size_t header_size;
     uint32_t rectype;
     const char *fmt;
+    bool claimed_prepare;
 
     txn = session->txn;
     rectype = WT_LOGREC_COMMIT;
     fmt = WT_UNCHECKED_STRING(Iq);
 
+    /* Diagnostic logging must preserve the absence of an ID for claimed prepared transactions. */
+    claimed_prepare = FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_TABLE_LOGGING) &&
+      F_ISSET(txn, WT_TXN_PREPARE) &&
+      F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_PREPARED_ID) &&
+      txn->time_point.id == WT_TXN_NONE;
+
     if (txn->txn_log.logrec != NULL) {
-        WT_ASSERT(session, F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID));
+        WT_ASSERT(session, F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID) || claimed_prepare);
         return (0);
     }
 
     /*
-     * The only way we should ever get in here without a txn id is if we are recording diagnostic
-     * information. In that case, allocate an id.
+     * Allocate an ID for diagnostic records unless the transaction was claimed after recovery.
      */
     if (FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_TABLE_LOGGING) &&
-      txn->time_point.id == WT_TXN_NONE)
+      txn->time_point.id == WT_TXN_NONE && !claimed_prepare)
         WT_RET(__wt_txn_id_check(session));
     else
-        WT_ASSERT(session, txn->time_point.id != WT_TXN_NONE);
+        WT_ASSERT(session, txn->time_point.id != WT_TXN_NONE || claimed_prepare);
 
     WT_RET(__wt_struct_size(session, &header_size, fmt, rectype, txn->time_point.id));
     WT_RET(__wt_logrec_alloc(session, header_size, &logrec));
@@ -429,6 +435,22 @@ __wti_txn_ts_log(WT_SESSION_IMPL *session)
 }
 
 /*
+ * __checkpoint_log_cleanup --
+ *     Reset checkpoint logging state and free any allocated resources.
+ */
+static void
+__checkpoint_log_cleanup(WT_SESSION_IMPL *session)
+{
+    WT_TXN *txn;
+
+    txn = session->txn;
+    WT_INIT_LSN(&txn->ckpt_lsn);
+    txn->ckpt_nsnapshot = 0;
+    __wt_scr_free(session, &txn->ckpt_snapshot);
+    txn->full_ckpt = false;
+}
+
+/*
  * __wt_checkpoint_log --
  *     Write a log record for a checkpoint operation.
  */
@@ -512,6 +534,7 @@ __wt_checkpoint_log(WT_SESSION_IMPL *session, bool full, uint32_t flags, WT_LSN 
             end += recsize;
             for (i = 0; i < txn->snapshot_data.snapshot_count; i++)
                 WT_ERR(__wt_vpack_uint(&p, WT_PTRDIFF(end, p), txn->snapshot_data.snapshot[i]));
+            txn->ckpt_snapshot->size = WT_PTRDIFF(p, txn->ckpt_snapshot->mem);
         }
         break;
     case WT_TXN_LOG_CKPT_STOP:
@@ -556,10 +579,7 @@ __wt_checkpoint_log(WT_SESSION_IMPL *session, bool full, uint32_t flags, WT_LSN 
         /* FALLTHROUGH */
     case WT_TXN_LOG_CKPT_CLEANUP:
         /* Cleanup any allocated resources */
-        WT_INIT_LSN(ckpt_lsn);
-        txn->ckpt_nsnapshot = 0;
-        __wt_scr_free(session, &txn->ckpt_snapshot);
-        txn->full_ckpt = false;
+        __checkpoint_log_cleanup(session);
         break;
     default:
         WT_ERR(__wt_illegal_value(session, flags));
@@ -569,6 +589,8 @@ err:
 #ifdef HAVE_DIAGNOSTIC
     WT_CONN_CLOSE_ABORT(session, ret);
 #endif
+    if (ret != 0)
+        __checkpoint_log_cleanup(session);
     __wt_logrec_free(session, &logrec);
     return (ret);
 }
@@ -743,8 +765,6 @@ __txn_printlog(WT_SESSION_IMPL *session, WT_ITEM *rawrec, WT_LSN *lsnp, WT_LSN *
         break;
 
     case WT_LOGREC_SYSTEM:
-        WT_ERR(__wt_struct_unpack(
-          session, p, WT_PTRDIFF(end, p), WT_UNCHECKED_STRING(II), &lsnfile, &lsnoffset));
         WT_ERR(__wt_fprintf(session, args->fs, "    \"type\" : \"system\",\n"));
         WT_ERR(__txn_oplist_printlog(session, &p, end, args));
         break;

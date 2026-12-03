@@ -202,6 +202,38 @@ err:
 }
 
 /*
+ * __curfile_next_raw_kv_batch --
+ *     Read up to count keys and values, moving the cursor forward accordingly.
+ */
+static int
+__curfile_next_raw_kv_batch(
+  WT_CURSOR *cursor, WT_ITEM *keys, WT_ITEM *values, size_t count, size_t *returned_countp)
+{
+    WT_CURSOR_BTREE *cbt = (WT_CURSOR_BTREE *)cursor;
+    WT_DECL_RET;
+    WT_SESSION_IMPL *session;
+
+    CURSOR_API_CALL(cursor, session, ret, next_raw_kv_batch, cbt->dhandle);
+    CURSOR_REPOSITION_ENTER(cursor, session);
+    CURSOR_API_CHECK_SYSTEM_OVERLOAD(session, ret);
+    WT_ERR(__cursor_copy_release(cursor));
+    WT_ERR(__curfile_check_cbt_txn(session, cbt));
+
+    WT_WITH_CHECKPOINT(
+      session, cbt, ret = __wt_btcur_next_batch(cbt, keys, values, count, returned_countp));
+    WT_ERR(ret);
+
+    /* Next maintains a position, key and value. */
+    WT_ASSERT(session,
+      F_ISSET(cbt, WT_CBT_ACTIVE) && F_MASK(cursor, WT_CURSTD_KEY_SET) == WT_CURSTD_KEY_INT &&
+        F_MASK(cursor, WT_CURSTD_VALUE_SET) == WT_CURSTD_VALUE_INT);
+
+err:
+    CURSOR_REPOSITION_END(cursor, session);
+    API_END_RET_STAT(session, ret, cursor_next_raw_kv_batch);
+}
+
+/*
  * __wti_curfile_next_random --
  *     WT_CURSOR->next method for the btree cursor type when configured with next_random.
  */
@@ -421,38 +453,6 @@ __curfile_insert(WT_CURSOR *cursor)
 err:
     CURSOR_UPDATE_API_END_STAT(session, ret, cursor_insert);
     return (ret);
-}
-
-/*
- * __wt_curfile_insert_check --
- *     WT_CURSOR->insert_check method for the btree cursor type.
- */
-int
-__wt_curfile_insert_check(WT_CURSOR *cursor)
-{
-    WT_CURSOR_BTREE *cbt;
-    WT_DECL_RET;
-    WT_SESSION_IMPL *session;
-    int tret;
-
-    cbt = (WT_CURSOR_BTREE *)cursor;
-    tret = 0;
-    CURSOR_UPDATE_API_CALL_BTREE(cursor, session, ret, insert_check);
-
-    CURSOR_API_CHECK_SYSTEM_OVERLOAD(session, ret);
-
-    WT_ERR(__cursor_copy_release(cursor));
-    WT_ERR(__cursor_checkkey(cursor));
-
-    tret = __wt_btcur_insert_check(cbt);
-
-/*
- * Detecting a conflict should not cause transaction error.
- */
-err:
-    CURSOR_UPDATE_API_END(session, ret);
-    WT_TRET(tret);
-    API_RET_STAT(session, ret, cursor_insert_check);
 }
 
 /*
@@ -812,6 +812,17 @@ __curfile_reopen(WT_CURSOR *cursor, bool sweep_check_only)
         return (can_sweep ? WT_NOTFOUND : 0);
     }
 
+#if defined(__GNUC__)
+    /*
+     * Warm the dhandle's rwlock and btree handle: the reopen below is about to lock the former and
+     * dereference the latter, and both are commonly cold after a cursor has sat in the cache. No
+     * cache-prefetch intrinsic is available outside GCC/Clang, so this is skipped elsewhere; the
+     * warm is purely advisory.
+     */
+    __builtin_prefetch(&dhandle->rwlock, WT_WARM_WRITE, WT_WARM_LOCALITY_HIGH);
+    __builtin_prefetch(dhandle->handle, WT_WARM_READ, WT_WARM_LOCALITY_HIGH);
+#endif
+
     /*
      * Temporarily set the session's data handle to the data handle in the cursor. Reopen may be
      * called either as part of an open API call, or during cursor sweep as part of a different API
@@ -1063,6 +1074,7 @@ __curfile_create(WT_SESSION_IMPL *session, WT_CURSOR *owner, const char *cfg[], 
       __curfile_compare,                              /* compare */
       __curfile_equals,                               /* equals */
       __curfile_next,                                 /* next */
+      __curfile_next_raw_kv_batch,                    /* next-raw-kv-batch */
       __curfile_prev,                                 /* prev */
       __curfile_reset,                                /* reset */
       __curfile_search,                               /* search */
@@ -1174,6 +1186,23 @@ __curfile_create(WT_SESSION_IMPL *session, WT_CURSOR *owner, const char *cfg[], 
     if (cval.val != 0)
         F_SET(cbt, WT_CBT_READ_ONCE);
 
+    WT_ERR(__wti_btcur_config_prefetch(session, cbt, cfg));
+
+    /*
+     * Size-summary accounting accumulates into the shared data-source statistics as the cursor
+     * traverses the tree. Reset here so a fresh open starts from zero. The counters are not
+     * cursor-local: the consumer must not open another size_stats cursor on the same btree while a
+     * walk is in progress, or the reset will wipe a partial accumulation.
+     */
+    WT_ERR(__wt_config_gets_def(session, cfg, "debug.size_stats", 0, &cval));
+    if (cval.val != 0) {
+        if (btree->type != BTREE_ROW)
+            WT_ERR_MSG(
+              session, EINVAL, "debug=(size_stats) is only supported on row-store objects");
+        F_SET(cbt, WT_CBT_SIZE_STAT);
+        __wt_size_stat_reset(session);
+    }
+
     /* Underlying btree initialization. */
     __wt_btcur_open(cbt);
 
@@ -1185,7 +1214,11 @@ __curfile_create(WT_SESSION_IMPL *session, WT_CURSOR *owner, const char *cfg[], 
       __wt_version_gte(S2C(session)->compat_version, WT_LOG_V2_VERSION))
         cursor->modify = __curfile_modify;
 
-    /* Cursors on metadata should not be cached, doing so interferes with named checkpoints. */
+    /*
+     * Cursors on metadata should not be cached, doing so interferes with named checkpoints. The
+     * shared metadata is cached instead: it has no per-session cursor of its own and a cursor is
+     * opened and closed for every key it writes.
+     */
     if (cacheable && strcmp(WT_METAFILE_URI, cursor->internal_uri) != 0)
         F_SET(cursor, WT_CURSTD_CACHEABLE);
 
@@ -1209,8 +1242,41 @@ err:
     }
 
     if (ret == 0 && bulk)
-        WT_STAT_CONN_INCR_ATOMIC(session, cursor_bulk_count);
+        WT_STAT_CONN_INCR(session, cursor_bulk_count);
 
+    return (ret);
+}
+
+/*
+ * __wt_curfile_open_from_handle --
+ *     Open a non-cacheable cursor on a pinned data handle, keeping its read lock until cursor
+ *     close.
+ */
+int
+__wt_curfile_open_from_handle(WT_SESSION_IMPL *session, const char *cfg[], WT_CURSOR **cursorp)
+{
+    WT_CKPT_SNAPSHOT ckpt_snapshot;
+    WT_DECL_RET;
+
+    *cursorp = NULL;
+    WT_ASSERT(session, session->dhandle != NULL);
+
+    __wt_readlock(session, &session->dhandle->rwlock);
+    WT_ASSERT(session, F_ISSET(session->dhandle, WT_DHANDLE_OPEN));
+    WT_ASSERT(session, session->dhandle->checkpoint == NULL);
+    /* Cursor creation expects an empty snapshot even when not opening a checkpoint. */
+    __wt_checkpoint_snapshot_clear(&ckpt_snapshot);
+    if ((ret = __curfile_create(session, NULL, cfg, false, NULL, &ckpt_snapshot, cursorp)) != 0) {
+        WT_TRET(__wt_session_release_dhandle(session));
+        return (ret);
+    }
+
+    /* A name-based cache lookup may select a different tree after a role change. */
+    F_CLR(*cursorp, WT_CURSTD_CACHEABLE);
+    if ((ret = __wt_strdup(session, session->dhandle->name, &(*cursorp)->uri)) != 0) {
+        WT_TRET((*cursorp)->close(*cursorp));
+        *cursorp = NULL;
+    }
     return (ret);
 }
 

@@ -126,12 +126,39 @@ __wti_evict_clear_all_walks_and_saved_tree(WT_SESSION_IMPL *session)
     WT_CONNECTION_IMPL *conn;
     WT_DATA_HANDLE *dhandle;
     WT_DECL_RET;
+    WT_EVICT *evict;
 
     conn = S2C(session);
+    evict = conn->evict;
 
-    TAILQ_FOREACH (dhandle, &conn->dhqh, q)
-        if (WT_DHANDLE_BTREE(dhandle))
+    /*
+     * The walk session's hazard pointers are all held by walk points, one each, and clearing a walk
+     * point releases its own. Stop once none is left: either no tree had a walk point, or the last
+     * one was cleared.
+     */
+    TAILQ_FOREACH (dhandle, &conn->dhqh, q) {
+        if (__wt_atomic_load_uint32_relaxed(&evict->walk_session->hazards.num_active) == 0)
+            break;
+        if (WT_DHANDLE_BTREE(dhandle)) {
+            ((WT_BTREE *)dhandle->handle)->evict_walk_ends = 0;
             WT_WITH_DHANDLE(session, dhandle, WT_TRET(__evict_clear_walk(session, true)));
+        }
+    }
+
+#ifdef HAVE_DIAGNOSTIC
+    if (ret == 0)
+        TAILQ_FOREACH (dhandle, &conn->dhqh, q)
+            WT_ASSERT(session,
+              !WT_DHANDLE_BTREE(dhandle) ||
+                __wt_atomic_load_ptr_relaxed(&((WT_BTREE *)dhandle->handle)->evict_ref) == NULL);
+#endif
+
+    /*
+     * The scan resets a tree's end count when it moves on from the tree. The saved walk tree is
+     * dropped here without the scan moving on, so reset its count.
+     */
+    if ((dhandle = evict->walk_tree) != NULL && WT_DHANDLE_BTREE(dhandle))
+        ((WT_BTREE *)dhandle->handle)->evict_walk_ends = 0;
     __wti_evict_set_saved_walk_tree(session, NULL);
     return (ret);
 }
@@ -165,6 +192,10 @@ __evict_entry_priority(WT_SESSION_IMPL *session, WT_REF *ref)
 
     /* Any page set to the evict_soon or wont_need generation should be discarded. */
     if (__wti_evict_readgen_is_soon_or_wont_need(&page->read_gen))
+        return (WT_READGEN_EVICT_SOON);
+
+    /* Pages with a retained reconciliation image can be replaced with a clean in-memory image. */
+    if (__wt_page_evict_swap(page))
         return (WT_READGEN_EVICT_SOON);
 
     /* Any page from a dead tree is a great choice. */
@@ -266,10 +297,11 @@ __evict_walk_choose_dhandle(WT_SESSION_IMPL *session, WT_DATA_HANDLE **dhandle_p
 
 /*
  * __evict_btree_dominating_cache --
- *     Return if a single btree is occupying at least half of any of our target's cache usage.
+ *     Return if a single btree is occupying at least half of any of our target's cache usage. Only
+ *     the dimensions selected by the given eviction flags are considered.
  */
 static WT_INLINE bool
-__evict_btree_dominating_cache(WT_SESSION_IMPL *session, WT_BTREE *btree)
+__evict_btree_dominating_cache(WT_SESSION_IMPL *session, WT_BTREE *btree, uint32_t flags)
 {
     WT_CACHE *cache;
     WT_EVICT *evict;
@@ -280,21 +312,28 @@ __evict_btree_dominating_cache(WT_SESSION_IMPL *session, WT_BTREE *btree)
     evict = S2C(session)->evict;
     bytes_max = S2C(session)->cache_size + 1;
 
-    if (__wt_cache_bytes_plus_overhead(
-          cache, __wt_atomic_load_uint64_relaxed(&btree->bytes_inmem)) >
-      (uint64_t)(0.5 * evict->eviction_target *
-        (bytes_max + __wt_atomic_load_uint64_relaxed(&cache->bytes_shared_dsk_duplicate))) /
-        100)
+    if (LF_ISSET(WT_EVICT_CACHE_CLEAN) &&
+      __wt_cache_bytes_plus_overhead(cache, __wt_atomic_load_uint64_relaxed(&btree->bytes_inmem)) >
+        (uint64_t)(0.5 * __wt_atomic_load_double_relaxed(&evict->eviction_target) *
+          (bytes_max + __wt_atomic_load_uint64_relaxed(&cache->bytes_shared_dsk_duplicate))) /
+          100)
         return (true);
 
-    bytes_dirty = __wt_atomic_load_uint64_relaxed(&btree->bytes_dirty_intl) +
-      __wt_atomic_load_uint64_relaxed(&btree->bytes_dirty_leaf);
-    if (__wt_cache_bytes_plus_overhead(cache, bytes_dirty) >
-      (uint64_t)(0.5 * evict->eviction_dirty_target * bytes_max) / 100)
-        return (true);
-    if (__wt_cache_bytes_plus_overhead(
-          cache, __wt_atomic_load_uint64_relaxed(&btree->bytes_updates)) >
-      (uint64_t)(0.5 * evict->eviction_updates_target * bytes_max) / 100)
+    if (LF_ISSET(WT_EVICT_CACHE_DIRTY)) {
+        bytes_dirty = __wt_atomic_load_uint64_relaxed(&btree->bytes_dirty_intl) +
+          __wt_atomic_load_uint64_relaxed(&btree->bytes_dirty_leaf);
+        if (__wt_cache_bytes_plus_overhead(cache, bytes_dirty) >
+          (uint64_t)(0.5 * __wt_atomic_load_double_relaxed(&evict->eviction_dirty_target) *
+            bytes_max) /
+            100)
+            return (true);
+    }
+    if (LF_ISSET(WT_EVICT_CACHE_UPDATES) &&
+      __wt_cache_bytes_plus_overhead(
+        cache, __wt_atomic_load_uint64_relaxed(&btree->bytes_updates)) >
+        (uint64_t)(0.5 * __wt_atomic_load_double_relaxed(&evict->eviction_updates_target) *
+          bytes_max) /
+          100)
         return (true);
 
     return (false);
@@ -316,11 +355,31 @@ __evict_disagg_btree_skip_count(WT_SESSION_IMPL *session, WT_BTREE *btree)
 }
 
 /*
+ * __evict_btree_has_interest --
+ *     Return true if the btree in the session's data handle has bytes of interest for the current
+ *     eviction mode: evictable bytes (excluding the root page) when looking for clean pages, dirty
+ *     leaf bytes when looking for dirty pages, update bytes when looking for pages with updates.
+ */
+static WT_INLINE bool
+__evict_btree_has_interest(WT_SESSION_IMPL *session)
+{
+    WT_EVICT *evict;
+
+    evict = S2C(session)->evict;
+
+    return ((F_ISSET(evict, WT_EVICT_CACHE_CLEAN) && __wt_btree_bytes_evictable(session) > 0) ||
+      (F_ISSET(evict, WT_EVICT_CACHE_DIRTY) && __wt_btree_dirty_leaf_inuse(session) > 0) ||
+      (F_ISSET(evict, WT_EVICT_CACHE_UPDATES) && __wt_btree_bytes_updates(session) > 0));
+}
+
+/*
  * __wti_evict_walk --
- *     Fill in the array by walking the next set of pages.
+ *     Fill in the array by walking the next set of pages, and return the time spent walking trees
+ *     and waiting for the handle list lock.
  */
 int
-__wti_evict_walk(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue)
+__wti_evict_walk(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, uint64_t *tree_walk_nsp,
+  uint64_t *lock_wait_nsp)
 {
     WT_BTREE *btree;
     WT_CACHE *cache;
@@ -329,12 +388,16 @@ __wti_evict_walk(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue)
     WT_DECL_RET;
     WT_EVICT *evict;
     WT_TRACK_OP_DECL;
-    uint32_t evict_walk_period;
+    wt_timestamp_t create_epoch;
+    uint64_t time_start, time_stop;
+    uint32_t dominating_flags, evict_walk_flags, evict_walk_period;
     u_int loop_count, max_entries, retries, slot, start_slot;
     u_int total_candidates;
-    bool aggressive, dhandle_list_locked;
+    bool aggressive, covered, dhandle_list_locked, resume, shutdown, try_publish, wanted;
 
     WT_TRACK_OP_INIT(session);
+
+    *tree_walk_nsp = *lock_wait_nsp = 0;
 
     conn = S2C(session);
     cache = conn->cache;
@@ -361,42 +424,69 @@ __wti_evict_walk(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue)
 
 retry:
     loop_count = 0;
+    shutdown = false;
     while (slot < max_entries && loop_count++ < conn->dhandle_count) {
         /* We're done if shutting down or reconfiguring. */
-        if (F_ISSET_ATOMIC_32(conn, WT_CONN_CLOSING))
+        if (F_ISSET_ATOMIC_32(conn, WT_CONN_CLOSING)) {
+            shutdown = true;
             break;
+        }
 
         /* Eviction server will be suspended if cache pool is reconfiguring. */
-        if (F_ISSET_ATOMIC_32(conn, WT_CONN_RECONFIGURING_CACHE_POOL))
+        if (F_ISSET_ATOMIC_32(conn, WT_CONN_RECONFIGURING_CACHE_POOL)) {
+            shutdown = true;
             break;
+        }
 
         /*
          * If another thread is waiting on the eviction server to clear the walk point in a tree,
          * give up.
          */
-        if (__wt_atomic_load_uint32_v_relaxed(&evict->pass_intr) != 0)
+        if (__wt_atomic_load_uint32_v_relaxed(&evict->pass_intr) != 0) {
+            WT_STAT_CONN_INCR(session, eviction_server_refill_end_interrupted);
             WT_ERR(EBUSY);
+        }
 
         /*
          * Lock the dhandle list to find the next handle and bump its reference count to keep it
          * alive while we sweep.
          */
         if (!dhandle_list_locked) {
-            WT_ERR(__wti_evict_lock_handle_list(session));
+            /* The lock attempt only gives up when the walk is interrupted. */
+            time_start = WT_STAT_ENABLED(session) ? __wt_clock(session) : 0;
+            ret = __wti_evict_lock_handle_list(session);
+            if (time_start != 0) {
+                time_stop = __wt_clock(session);
+                *lock_wait_nsp += WT_CLOCKDIFF_NS(time_stop, time_start);
+            }
+            if (ret == EBUSY)
+                WT_STAT_CONN_INCR(session, eviction_server_refill_end_interrupted);
+            WT_ERR(ret);
             dhandle_list_locked = true;
         }
 
+        /* Pick the tree to walk. On entry, resume the tree the last pass stopped on */
+        resume = false;
         if (dhandle == NULL) {
-            /*
-             * On entry, continue from wherever we got to in the scan last time through. If we don't
-             * have a saved handle, pick one randomly from the list.
-             */
-            if ((dhandle = evict->walk_tree) != NULL)
-                __wti_evict_set_saved_walk_tree(session, NULL);
-            else
-                __evict_walk_choose_dhandle(session, &dhandle);
-        } else {
-            __wti_evict_set_saved_walk_tree(session, NULL);
+            dhandle = evict->walk_tree;
+            resume = dhandle != NULL;
+        }
+        __wti_evict_set_saved_walk_tree(session, NULL);
+        btree = dhandle != NULL && WT_DHANDLE_BTREE(dhandle) ? dhandle->handle : NULL;
+
+        /*
+         * Stop resuming and clear the walk point once the walk has reached the end of the tree
+         * twice as the tree must have been fully traversed.
+         */
+        if (resume && btree != NULL && btree->evict_walk_ends >= WTI_EVICT_WALK_MAX_ENDS) {
+            WT_STAT_CONN_INCR(session, eviction_server_skip_trees_walk_complete);
+            WT_WITH_DHANDLE(session, dhandle, ret = __evict_clear_walk(session, true));
+            WT_ERR(ret);
+            resume = false;
+        }
+        if (!resume) {
+            if (btree != NULL)
+                btree->evict_walk_ends = 0;
             __evict_walk_choose_dhandle(session, &dhandle);
         }
 
@@ -408,19 +498,50 @@ retry:
         if (!WT_DHANDLE_BTREE(dhandle) || !F_ISSET(dhandle, WT_DHANDLE_OPEN))
             continue;
 
-        /* Skip files that don't allow eviction. */
         btree = dhandle->handle;
-        if (btree->evict_disabled > 0) {
-            WT_STAT_CONN_INCR(session, eviction_server_skip_trees_eviction_disabled);
-            __evict_disagg_btree_skip_count(session, btree);
-            continue;
+
+        /* Skip files that don't allow eviction. */
+        try_publish = false;
+        if (!__wt_btree_eviction_enabled(btree)) {
+            /*
+             * A disaggregated btree is held out of eviction until it is published. Compare the
+             * epochs, which takes no lock, and try publishing the btree below instead of skipping
+             * it here.
+             */
+            create_epoch = __wt_atomic_load_uint64_relaxed(&btree->create_schema_epoch);
+            covered = create_epoch != WT_SCHEMA_EPOCH_NONE &&
+              create_epoch <= __wt_get_stable_disaggregated_schema_epoch(session);
+
+            try_publish = covered && F_ISSET_ATOMIC_32(btree, WT_BTREE_AWAITS_PUBLISH) &&
+              __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader);
+            if (!try_publish) {
+                WT_STAT_CONN_INCR(session, eviction_server_skip_trees_eviction_disabled);
+                __evict_disagg_btree_skip_count(session, btree);
+                continue;
+            }
         }
 
-        /* Skip read-only btrees if we are not looking for clean pages. */
-        if (F_ISSET(btree, WT_BTREE_READONLY) && !F_ISSET(evict, WT_EVICT_CACHE_CLEAN)) {
-            WT_STAT_CONN_INCR(session, eviction_server_skip_trees_read_only);
-            __evict_disagg_btree_skip_count(session, btree);
-            continue;
+        /*
+         * Skip a read-only btree on a pass that isn't looking for clean pages if it holds none of
+         * the content the pass is looking for. Most read-only btrees are read-only from open and
+         * never dirty, but can hold updates when a fast-truncated page is instantiated. A step-down
+         * can make a live btree outdated while it still holds dirty pages and updates that only
+         * eviction can discard.
+         */
+        if ((F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) ||
+              __wt_btree_dhandle_is_outdated_disagg(dhandle, btree)) &&
+          !F_ISSET(evict, WT_EVICT_CACHE_CLEAN)) {
+            uint64_t bytes_dirty = __wt_atomic_load_uint64_relaxed(&btree->bytes_dirty_intl) +
+              __wt_atomic_load_uint64_relaxed(&btree->bytes_dirty_leaf);
+            uint64_t bytes_updates = __wt_atomic_load_uint64_relaxed(&btree->bytes_updates);
+
+            /* Skip a read-only tree unless it holds the content being looked for. */
+            if ((!F_ISSET(evict, WT_EVICT_CACHE_DIRTY) || bytes_dirty == 0) &&
+              (!F_ISSET(evict, WT_EVICT_CACHE_UPDATES) || bytes_updates == 0)) {
+                WT_STAT_CONN_INCR(session, eviction_server_skip_trees_read_only);
+                __evict_disagg_btree_skip_count(session, btree);
+                continue;
+            }
         }
 
         /* Skip files that are checkpointing if we are only looking for dirty pages. */
@@ -454,7 +575,7 @@ retry:
          * its pages.
          */
         if (btree->evict_priority != 0 && !aggressive &&
-          !__evict_btree_dominating_cache(session, btree)) {
+          !__evict_btree_dominating_cache(session, btree, WT_EVICT_CACHE_ALL)) {
             WT_STAT_CONN_INCR(session, eviction_server_skip_trees_stick_in_cache);
             __evict_disagg_btree_skip_count(session, btree);
             continue;
@@ -481,23 +602,50 @@ retry:
          * If the cache walk flags have changed since the prior eviction pass on this tree then
          * reset the walk effectiveness tracking. Imagine a case where only dirty content has been
          * looked for and this tree doesn't have much dirty content. Then eviction starts looking
-         * for clean content - this tree might be a cornucopia of good clean candidate pages.
-         * Specific for disaggregated connections, where we are using WT_EVICT_MODIFY_COUNT_MIN and
-         * WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD values to change the priority for this heuristic.
+         * for clean content - this tree might be a cornucopia of good clean candidate pages. This
+         * is particularly important for disaggregated connections, where we are using
+         * WT_EVICT_MODIFY_COUNT_MIN and WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD values to change the
+         * priority for this heuristic.
+         *
+         * Compare only the dimensions being evicted. The remaining flags track pressure levels and
+         * the urgent queue, which turn over almost every pass, and resetting on those would leave
+         * no effectiveness history at all.
          */
-        if (__wt_conn_is_disagg(session) && btree->last_evict_walk_flags != evict->flags) {
+        evict_walk_flags = evict->flags & WT_EVICT_CACHE_ALL;
+        if (btree->last_evict_walk_flags != evict_walk_flags) {
             __wt_atomic_store_uint32_relaxed(&btree->evict_walk_period, 0);
-            btree->last_evict_walk_flags = evict->flags;
+            btree->last_evict_walk_flags = evict_walk_flags;
         }
 
         /*
-         * If we are filling the queue, skip files that haven't been useful in the past.
+         * Consider every dimension eviction is targeting, except dirty content in a tree that is
+         * syncing: every modified page in such a tree is rejected, so its dirty footprint cannot
+         * translate into candidates.
+         */
+        dominating_flags = evict_walk_flags;
+        if (WT_BTREE_SYNCING(btree))
+            FLD_CLR(dominating_flags, WT_EVICT_CACHE_DIRTY);
+
+        /*
+         * If we are filling the queue, skip files that haven't been useful in the past. The walk
+         * period only records that previous walks found few candidates, not what the tree holds
+         * now: if the tree dominates the cache usage for a dimension eviction is currently
+         * targeting, skipping it can stall eviction entirely, so walk it regardless.
+         *
+         * A saturated walk period is excluded from that override because it means many consecutive
+         * walks of this tree came up short, so the tree's size is not translating into candidates.
          */
         evict_walk_period = __wt_atomic_load_uint32_relaxed(&btree->evict_walk_period);
+        btree->evict_walk_dominating = false;
         if (evict_walk_period != 0 && btree->evict_walk_skips++ < evict_walk_period) {
-            WT_STAT_CONN_INCR(session, eviction_server_skip_trees_not_useful_before);
-            __evict_disagg_btree_skip_count(session, btree);
-            continue;
+            if (evict_walk_period >= WTI_EVICT_WALK_PERIOD_MAX ||
+              !__evict_btree_dominating_cache(session, btree, dominating_flags)) {
+                WT_STAT_CONN_INCR(session, eviction_server_skip_trees_not_useful_before);
+                __evict_disagg_btree_skip_count(session, btree);
+                continue;
+            }
+            btree->evict_walk_dominating = true;
+            WT_STAT_CONN_INCR(session, eviction_server_walk_dominating_cache);
         }
 
         /*
@@ -505,7 +653,7 @@ retry:
          * walking them serves no purpose. Such pages are not eligible for clean eviction, making
          * the operation unnecessary.
          */
-        if (F_ISSET(btree, WT_BTREE_IN_MEMORY) &&
+        if (__wt_btree_stays_in_memory(btree) &&
           !F_ISSET(evict, WT_EVICT_CACHE_DIRTY | WT_EVICT_CACHE_UPDATES)) {
             __evict_disagg_btree_skip_count(session, btree);
             continue;
@@ -513,9 +661,54 @@ retry:
 
         btree->evict_walk_skips = 0;
 
+        /*
+         * Skip a tree with nothing to evict for the current eviction mode without releasing the
+         * handle list lock. A tree awaiting publication takes the full path.
+         *
+         * Looking for clean content counts the tree's evictable bytes, which reads the root page to
+         * leave out its size, and a closing thread takes the walk lock before discarding the root.
+         * Only try for the lock: a thread disabling eviction holds it while waiting for the
+         * eviction server.
+         */
+        if (!try_publish && !__wt_spin_trylock(session, &evict->evict_walk_lock)) {
+            wanted = true;
+            if (__wt_btree_eviction_enabled(btree) && btree->root.page != NULL)
+                WT_WITH_DHANDLE(session, dhandle, wanted = __evict_btree_has_interest(session));
+            __wt_spin_unlock(session, &evict->evict_walk_lock);
+            if (!wanted) {
+                WT_STAT_CONN_INCR(session, eviction_server_skip_unwanted_tree_early);
+                WT_STAT_CONN_INCR(session, eviction_server_skip_unwanted_tree);
+                /*
+                 * Let a queued writer in, as it may hold the schema lock. The saved walk tree keeps
+                 * this handle alive and marks where to resume.
+                 */
+                if (__wt_rwlock_writer_waiting(&conn->dhandle_lock)) {
+                    __wti_evict_set_saved_walk_tree(session, dhandle);
+                    __wt_readunlock(session, &conn->dhandle_lock);
+                    dhandle_list_locked = false;
+                }
+                continue;
+            }
+        }
+
         __wti_evict_set_saved_walk_tree(session, dhandle);
         __wt_readunlock(session, &conn->dhandle_lock);
         dhandle_list_locked = false;
+
+        /*
+         * Publish the btree so eviction can write its pages. The schema lock orders publication
+         * against the checkpoint, which selects the btrees to write under that same lock, and
+         * against the role transitions. The lock order puts the schema lock before the handle list
+         * lock, so this waits for the release above.
+         */
+        if (try_publish) {
+            WT_WITH_DHANDLE(session, dhandle,
+              WT_WITH_SCHEMA_LOCK_NOWAIT(
+                session, ret, __wt_disagg_btree_publish_for_eviction(session)));
+
+            /* A busy schema lock is not an error here: a later pass publishes the tree. */
+            WT_ERR_ERROR_OK(ret, EBUSY, false);
+        }
 
         /*
          * Re-check the "no eviction" flag, used to enforce exclusive access when a handle is being
@@ -527,15 +720,29 @@ retry:
          *
          * If a handle is being discarded, it will still be marked open, but won't have a root page.
          */
-        if (btree->evict_disabled == 0 && !__wt_spin_trylock(session, &evict->evict_walk_lock)) {
-            if (btree->evict_disabled == 0 && btree->root.page != NULL) {
+        if (__wt_btree_eviction_enabled(btree) &&
+          !__wt_spin_trylock(session, &evict->evict_walk_lock)) {
+            if (__wt_btree_eviction_enabled(btree) && btree->root.page != NULL) {
+                time_start = WT_STAT_ENABLED(session) ? __wt_clock(session) : 0;
                 WT_WITH_DHANDLE(
                   session, dhandle, ret = __evict_walk_tree(session, queue, max_entries, &slot));
+                if (time_start != 0) {
+                    time_stop = __wt_clock(session);
+                    *tree_walk_nsp += WT_CLOCKDIFF_NS(time_stop, time_start);
+                }
 
                 WT_ASSERT(session, __wt_session_gen(session, WT_GEN_SPLIT) == 0);
             }
             __wt_spin_unlock(session, &evict->evict_walk_lock);
             WT_ERR(ret);
+            /*
+             * The saved walk tree holds a session_inuse reference, and eviction won't discard a
+             * non-clean page from an outdated tree while any reference is held. Drop it now so the
+             * pages just queued can be discarded this pass; the tree keeps its walk position for a
+             * later pass.
+             */
+            if (__wt_btree_dhandle_is_outdated_disagg(dhandle, btree))
+                __wti_evict_set_saved_walk_tree(session, NULL);
             /*
              * If there is a checkpoint thread gathering handles, which means it is holding the
              * schema lock, then there is often contention on the evict walk lock with that thread.
@@ -560,6 +767,14 @@ retry:
         ++retries;
         goto retry;
     }
+
+    /* Count why the last pass ended; interrupts are counted where they end the walk. */
+    if (slot >= max_entries)
+        WT_STAT_CONN_INCR(session, eviction_server_refill_end_filled);
+    else if (shutdown)
+        WT_STAT_CONN_INCR(session, eviction_server_refill_end_shutdown);
+    else
+        WT_STAT_CONN_INCR(session, eviction_server_refill_end_lap_complete);
 
 err:
     if (dhandle_list_locked)
@@ -591,7 +806,7 @@ __wti_evict_push_candidate(
      * Threads can race to queue a page (e.g., an ordinary LRU walk can race with a page being
      * queued for urgent eviction).
      */
-    orig_flags = new_flags = ref->page->flags_atomic;
+    orig_flags = new_flags = __wt_atomic_load_uint16_relaxed(&ref->page->flags_atomic);
     FLD_SET(new_flags, WT_PAGE_EVICT_LRU);
     if (orig_flags == new_flags ||
       !__wt_atomic_cas_uint16(&ref->page->flags_atomic, orig_flags, new_flags)) {
@@ -632,11 +847,9 @@ __evict_walk_target(WT_SESSION_IMPL *session)
     WT_EVICT *evict;
     uint64_t btree_clean_inuse, btree_dirty_inuse, btree_updates_inuse, bytes_per_slot, cache_inuse;
     uint32_t target_pages, target_pages_clean, target_pages_dirty, target_pages_updates;
-    bool want_tree;
 
     cache = S2C(session)->cache;
     evict = S2C(session)->evict;
-    btree_clean_inuse = btree_dirty_inuse = btree_updates_inuse = 0;
     target_pages_clean = target_pages_dirty = target_pages_updates = 0;
 
 /*
@@ -681,15 +894,9 @@ __evict_walk_target(WT_SESSION_IMPL *session)
      * them use enough of the cache to be allocated slots. Only skip a tree if it has no bytes of
      * interest.
      */
-    if (target_pages == 0) {
-        want_tree = (F_ISSET(evict, WT_EVICT_CACHE_CLEAN) && (btree_clean_inuse > 0)) ||
-          (F_ISSET(evict, WT_EVICT_CACHE_DIRTY) && (btree_dirty_inuse > 0)) ||
-          (F_ISSET(evict, WT_EVICT_CACHE_UPDATES) && (btree_updates_inuse > 0));
-
-        if (!want_tree) {
-            WT_STAT_CONN_INCR(session, eviction_server_skip_unwanted_tree);
-            return (0);
-        }
+    if (target_pages == 0 && !__evict_btree_has_interest(session)) {
+        WT_STAT_CONN_INCR(session, eviction_server_skip_unwanted_tree);
+        return (0);
     }
 
     /*
@@ -713,9 +920,11 @@ __evict_walk_target(WT_SESSION_IMPL *session)
 static WT_INLINE bool
 __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
 {
+    WT_BTREE *btree;
     WT_CONNECTION_IMPL *conn;
     WT_TXN *txn;
 
+    btree = S2BT(session);
     conn = S2C(session);
     txn = session->txn;
 
@@ -743,21 +952,14 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
         WT_STAT_CONN_INCR(session, eviction_server_skip_pages_last_running);
         return (true);
     } else if (F_ISSET(conn, WT_CONN_PRECISE_CHECKPOINT)) {
-        WT_BTREE *btree = S2BT(session);
         wt_timestamp_t newest_commit_timestamp =
           __wt_atomic_load_uint64_relaxed(&page->modify->newest_commit_timestamp);
         if (F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT)) {
             wt_timestamp_t prune_timestamp =
               __wt_atomic_load_uint64_relaxed(&btree->prune_timestamp);
-            if (prune_timestamp != WT_TS_NONE) {
-                if (newest_commit_timestamp > prune_timestamp) {
-                    WT_STAT_CONN_INCR(session, eviction_server_skip_pages_prune_timestamp);
-                    return (true);
-                }
-                if (page->modify->rec_prune_timestamp >= prune_timestamp) {
-                    WT_STAT_CONN_INCR(session, eviction_server_skip_pages_prune_timestamp_not_move);
-                    return (true);
-                }
+            if (prune_timestamp != WT_TS_NONE && newest_commit_timestamp > prune_timestamp) {
+                WT_STAT_CONN_INCR(session, eviction_server_skip_pages_prune_timestamp);
+                return (true);
             }
         } else {
             if (newest_commit_timestamp > __wt_txn_pinned_stable_timestamp(session)) {
@@ -777,18 +979,24 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
      * hopefully they can accumulate more changes before being reconciled. The cache has low
      * pressure if cache usage is less than 90% of the eviction dirty trigger threshold. Currently
      * only for disaggregated storage.
+     *
+     * A read-only or outdated tree is exempt. The only such tree that reaches here with dirty pages
+     * is a live btree that a step-down made outdated: nothing will write its pages again, and
+     * eviction is the only way those pages are discarded.
      */
 #define WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD \
     0.9 /* Cache usage below 90% of the eviction trigger threshold is considered low pressure */
-    if (__wt_conn_is_disagg(session) &&
+    if (__wt_conn_is_disagg(session) && !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) &&
+      !__wt_btree_is_outdated_disagg(session) &&
       __wt_atomic_load_uint32_relaxed(&page->modify->page_state) < WT_EVICT_MODIFY_COUNT_MIN) {
         double pct_dirty = 0.0, pct_updates = 0.0;
         bool high_pressure = false;
 
         if (F_ISSET(conn->evict, WT_EVICT_CACHE_DIRTY)) {
             WT_IGNORE_RET(__wt_evict_dirty_needed(session, &pct_dirty));
-            high_pressure = (pct_dirty >
-              (conn->evict->eviction_dirty_trigger * WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD));
+            high_pressure =
+              (pct_dirty > (__wt_atomic_load_double_relaxed(&conn->evict->eviction_dirty_trigger) *
+                             WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD));
         }
 
         if (!high_pressure && F_ISSET(conn->evict, WT_EVICT_CACHE_UPDATES)) {
@@ -889,20 +1097,32 @@ __evict_get_target_pages(WT_SESSION_IMPL *session, u_int max_entries, uint32_t s
 static WT_INLINE uint64_t
 __evict_get_min_pages(WT_SESSION_IMPL *session, uint32_t target_pages)
 {
+    WT_CACHE *cache;
     WT_EVICT *evict;
-    uint64_t min_pages;
+    uint64_t cache_inuse, min_pages, tree_inuse;
+    bool cache_share_walk_budget, clean, clean_only;
 
+    cache = S2C(session)->cache;
     evict = S2C(session)->evict;
+    clean = F_ISSET(evict, WT_EVICT_CACHE_CLEAN);
+    clean_only = clean && !F_ISSET(evict, WT_EVICT_CACHE_DIRTY | WT_EVICT_CACHE_UPDATES);
+    cache_share_walk_budget =
+      __wt_atomic_load_bool_relaxed(&S2C(session)->evict_config.cache_share_walk_budget);
 
     /*
      * Examine at least a reasonable number of pages before deciding whether to give up. When we are
-     * not looking for clean pages, search the tree for longer.
+     * also looking for dirty pages or updates, search the tree for longer.
      */
-    min_pages = 10 * (uint64_t)target_pages;
-    if (F_ISSET(evict, WT_EVICT_CACHE_CLEAN))
+    tree_inuse = cache_inuse = 0;
+    if (clean)
         WT_STAT_CONN_INCR(session, eviction_target_strategy_clean);
-    else
-        min_pages *= 10;
+    if (clean && cache_share_walk_budget) {
+        cache_inuse = __wt_cache_bytes_inuse(cache);
+        if (cache_inuse != 0)
+            tree_inuse = __wt_btree_bytes_evictable(session);
+    }
+    min_pages = __evict_min_walk_pages(
+      target_pages, clean, clean_only, cache_share_walk_budget, tree_inuse, cache_inuse);
     if (F_ISSET(evict, WT_EVICT_CACHE_UPDATES))
         WT_STAT_CONN_INCR(session, eviction_target_strategy_updates);
     if (F_ISSET(evict, WT_EVICT_CACHE_DIRTY))
@@ -1108,6 +1328,9 @@ __evict_try_queue_page(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, WT_REF 
     modified = __wt_page_is_modified(page);
     *queuedp = false;
 
+    /* Eviction stays disabled on a btree awaiting publication, so the walk never reaches it. */
+    WT_ASSERT(session, !F_ISSET_ATOMIC_32(btree, WT_BTREE_AWAITS_PUBLISH));
+
     /* Don't queue dirty pages in trees during checkpoints. */
     if (modified && WT_BTREE_SYNCING(btree)) {
         WT_STAT_CONN_INCR(session, eviction_server_skip_dirty_pages_during_checkpoint);
@@ -1179,7 +1402,7 @@ __evict_try_queue_page(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, WT_REF 
      * Since there is no history store for metadata, we won't be able to serve an older reader if we
      * evict this page.
      */
-    if (WT_IS_METADATA(session->dhandle) && F_ISSET(evict, WT_EVICT_CACHE_CLEAN_HARD) &&
+    if (WT_IS_ANY_METADATA(session->dhandle) && F_ISSET(evict, WT_EVICT_CACHE_CLEAN_HARD) &&
       F_ISSET(ref, WT_REF_FLAG_LEAF) && !modified && page->modify != NULL &&
       !__wt_txn_visible_all(session, page->modify->rec_max_txn, page->modify->rec_max_timestamp)) {
         WT_STAT_CONN_INCR(session, eviction_server_skip_metatdata_with_history);
@@ -1207,9 +1430,47 @@ __evict_try_queue_page(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, WT_REF 
         }
     }
 
+    /*
+     * Skip while the prune timestamp is stalled for leaf pages, one that never advances floods the
+     * queue and pins the eviction server on this tree forever.
+     */
+    if (modified && F_ISSET(ref, WT_REF_FLAG_LEAF) && F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) &&
+      __wti_evict_prune_ts_unmoved(session, page)) {
+        WT_STAT_CONN_INCR(session, eviction_server_skip_pages_prune_timestamp_not_move);
+        return;
+    }
+
+    /*
+     * Under precise checkpoints, avoid repeatedly queuing a restored leaf page when neither the
+     * pinned stable timestamp nor the oldest transaction ID has advanced, even during aggressive
+     * eviction.
+     */
+    if (modified && F_ISSET(ref, WT_REF_FLAG_LEAF) && F_ISSET(conn, WT_CONN_PRECISE_CHECKPOINT) &&
+      !F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) &&
+      __wti_evict_restored_page_unchanged(session, page)) {
+        WT_STAT_CONN_INCR(session, eviction_server_skip_pages_restored_unchanged);
+        return;
+    }
+
     /* Evaluate dirty page candidacy, when eviction is not aggressive. */
     if (!__wt_evict_aggressive(session) && modified && __evict_skip_dirty_candidate(session, page))
         return;
+
+    /*
+     * An outdated-disagg page that is not clean-evictable is ignored for queuing. Unlike ordinary
+     * pages, whose content remains readable from storage after eviction, this page's content cannot
+     * be reproduced once discarded: it belongs to an outdated checkpoint that shared storage no
+     * longer serves. A reader positioned elsewhere on this tree may still navigate back to it, so
+     * any reader on the tree, not just one holding this page, must be treated as blocking eviction;
+     * that tree-wide state is tracked by session_inuse rather than this page's own hazard pointer.
+     * The walk itself holds one session_inuse reference on the tree it is currently visiting, so a
+     * genuine external reader shows up as a count greater than one.
+     */
+    if (__wt_btree_is_outdated_disagg(session) && !__wt_page_evict_clean(page) &&
+      __wt_atomic_load_int32_relaxed(&session->dhandle->session_inuse) > 1) {
+        WT_STAT_CONN_INCR(session, eviction_server_skip_stale_disagg_pages);
+        return;
+    }
 
 fast:
     /* If the page can't be evicted, give up. */
@@ -1306,7 +1567,7 @@ __evict_walk_tree(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, u_int max_en
     root_pages_skipped = 0;
     for (evict_entry = start, pages_already_queued = pages_queued = pages_seen = refs_walked = 0;
       evict_entry < end && (ret == 0 || ret == WT_NOTFOUND);
-      last_parent = ref == NULL ? NULL : ref->home,
+      last_parent = ref == NULL ? NULL : (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home),
         ret = __wt_tree_walk_count(session, &ref, &refs_walked, walk_flags)) {
 
         if ((give_up = __evict_should_give_up_walk(
@@ -1314,6 +1575,7 @@ __evict_walk_tree(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, u_int max_en
             break;
 
         if (ref == NULL) {
+            ++btree->evict_walk_ends;
             WT_STAT_CONN_INCR(session, eviction_walks_ended);
 
             if (++restarts == 2) {
@@ -1403,11 +1665,25 @@ __evict_walk_tree(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, u_int max_en
       "%s walk: target %" PRIu32 ", seen %" PRIu64 ", queued %" PRIu64, session->dhandle->name,
       target_pages, pages_seen, pages_queued);
 
-    /* If we couldn't find the number of pages we were looking for, skip the tree next time. */
+    /*
+     * A walk that only happened because the tree dominates the cache and queued nothing is the cost
+     * of that override, so track it separately.
+     */
+    if (btree->evict_walk_dominating && pages_queued == 0)
+        WT_STAT_CONN_INCR(session, eviction_server_walk_dominating_cache_unproductive);
+
+    /* Count walks that queued nothing for a one-page target. */
+    if (target_pages == 1 && pages_queued == 0)
+        WT_STAT_CONN_INCR(session, eviction_server_walk_one_page_target_unproductive);
+
+    /*
+     * If we couldn't find the number of pages we were looking for, skip the tree next time. Round
+     * the half up so that a walk that queued nothing still misses a one-page target.
+     */
     evict_walk_period = __wt_atomic_load_uint32_relaxed(&btree->evict_walk_period);
-    if (pages_queued < target_pages / 2 && !urgent_queued)
-        __wt_atomic_store_uint32_relaxed(
-          &btree->evict_walk_period, WT_MIN(WT_MAX(1, 2 * evict_walk_period), 100));
+    if (pages_queued < ((uint64_t)target_pages + 1) / 2 && !urgent_queued)
+        __wt_atomic_store_uint32_relaxed(&btree->evict_walk_period,
+          WT_MIN(WT_MAX(1, 2 * evict_walk_period), WTI_EVICT_WALK_PERIOD_MAX));
     else if (pages_queued == target_pages) {
         __wt_atomic_store_uint32_relaxed(&btree->evict_walk_period, 0);
         /*
@@ -1443,6 +1719,10 @@ __evict_walk_tree(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, u_int max_en
               (WT_REF_GET_STATE(ref) != WT_REF_MEM ||
                 __wti_evict_readgen_is_soon_or_wont_need(&ref->page->read_gen)))
                 WT_RET_NOTFOUND_OK(__wt_tree_walk_count(session, &ref, &refs_walked, walk_flags));
+
+            /* The root holds no hazard pointer, so never save it as the walk point. */
+            if (ref != NULL && __wt_ref_is_root(ref))
+                ref = NULL;
         }
         /*
          * The current ref is obtained from tree walk and is protected by a hazard pointer, so there

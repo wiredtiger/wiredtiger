@@ -111,13 +111,12 @@ __wti_rec_col_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *pageref)
     WT_PAGE_DELETED *page_del;
     WTI_REC_KV *val;
     WT_REF *ref;
-    WT_TIME_AGGREGATE ft_ta, ta;
+    WT_TIME_AGGREGATE ta;
 
     btree = S2BT(session);
     page = pageref->page;
     child = NULL;
     WT_TIME_AGGREGATE_INIT(&ta);
-    WT_TIME_AGGREGATE_INIT_MERGE(&ft_ta);
 
     val = &r->v;
     vpack = &_vpack;
@@ -207,8 +206,9 @@ __wti_rec_col_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *pageref)
             }
             WT_TIME_AGGREGATE_COPY(&ta, &vpack->ta);
         }
+        /* A fast-truncate supplies the global stop point for every record on the child page. */
         if (page_del != NULL)
-            WT_TIME_AGGREGATE_UPDATE_PAGE_DEL(session, &ft_ta, page_del);
+            WT_TIME_AGGREGATE_MERGE_PAGE_DEL(&ta, page_del);
 
         /* Boundary: split or write the page. */
         if (__wti_rec_need_split(r, val->len))
@@ -220,8 +220,6 @@ __wti_rec_col_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *pageref)
          */
         __wti_rec_image_copy(session, r, val);
         WTI_CHILD_RELEASE_ERR(session, cms.hazard, ref);
-        if (page_del != NULL)
-            WTI_REC_CHUNK_TA_MERGE(session, r->cur_ptr, &ft_ta);
         WTI_REC_CHUNK_TA_MERGE(session, r->cur_ptr, &ta);
     }
     WT_INTL_FOREACH_END;
@@ -454,24 +452,14 @@ record_loop:
                 WT_ERR(__wti_rec_upd_select(session, r, ins, NULL, vpack, &upd_select));
                 upd = upd_select.upd;
                 ins = WT_SKIP_NEXT(ins);
-            } else
-                upd_select.skip_aborted_prepared_value = false;
+            }
 
             update_no_copy = true; /* No data copy */
             repeat_count = 1;      /* Single record */
             deleted = false;
 
-            if (upd == NULL && orig_stale &&
-              (!F_ISSET(conn, WT_CONN_PRESERVE_PREPARED) || !F_ISSET(r, WT_REC_EVICT) ||
-                !upd_select.skip_aborted_prepared_value)) {
-                /*
-                 * The on-disk value is stale and there was no update. Treat it as deleted.
-                 *
-                 * Keep the on-disk cell when the chain still has an unstable aborted prepared
-                 * update that we skipped this round: the cell is its only rollback fallback, and
-                 * dropping it now would strand the prepared update with nothing to fall back to on
-                 * a later reconciliation.
-                 */
+            if (upd == NULL && orig_stale) {
+                /* The on-disk value is stale and there was no update. Treat it as deleted. */
                 deleted = true;
                 ++r->keys_removed_from_disk_image_count;
                 twp = &clear_tw;
@@ -546,7 +534,7 @@ record_loop:
                      * items we use.
                      */
                     if (ovfl_used) {
-                        r->ovfl_items = true; /* Track if page has overflow items. */
+                        FLD_SET(r->state_flags, WTI_REC_OVFL_ITEMS); /* Track overflow items. */
                         ovfl_state = OVFL_USED;
                     }
                     continue;
@@ -607,7 +595,8 @@ record_loop:
                  * When a tombstone without a timestamp is written to disk, remove any historical
                  * versions that are greater in the history store for this key.
                  */
-                if (upd_select.no_ts_tombstone && r->hs_clear_on_tombstone)
+                if (upd_select.no_ts_tombstone &&
+                  FLD_ISSET(r->state_flags, WTI_REC_HS_CLEAR_ON_TOMBSTONE))
                     WT_ERR(__wti_rec_hs_clear_on_tombstone(session, r, src_recno, NULL,
                       upd->type == WT_UPDATE_TOMBSTONE ? false : true));
             }
@@ -753,7 +742,8 @@ compare:
                  * When a tombstone without a timestamp is written to disk, remove any historical
                  * versions that are greater in the history store for this key.
                  */
-                if (upd_select.no_ts_tombstone && r->hs_clear_on_tombstone)
+                if (upd_select.no_ts_tombstone &&
+                  FLD_ISSET(r->state_flags, WTI_REC_HS_CLEAR_ON_TOMBSTONE))
                     WT_ERR(__wti_rec_hs_clear_on_tombstone(session, r, src_recno, NULL,
                       upd->type == WT_UPDATE_TOMBSTONE ? false : true));
             }
@@ -844,7 +834,8 @@ next:
      *       entries at all (not just one with no or only aborted updates) gets marked dirty somehow
      *       and reconciled; this is apparently possible in some circumstances.
      */
-    if (!wrote_real_values && salvage == NULL && r->leave_dirty == false && r->entries > 0) {
+    if (!wrote_real_values && salvage == NULL && !FLD_ISSET(r->state_flags, WTI_REC_LEAVE_DIRTY) &&
+      r->entries > 0) {
         WT_ASSERT(session, r->entries == 1);
         r->entries = 0;
         WT_STAT_CONN_DSRC_INCR(session, rec_vlcs_emptied_pages);

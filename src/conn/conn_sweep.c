@@ -47,7 +47,7 @@ __sweep_file_dhandle_check_and_reset_tod(WT_SESSION_IMPL *session, WT_DATA_HANDL
          * Reset the time of death if the file dhandle exists for the associated table dhandle.
          */
         if (ret == 0) {
-            dhandle->timeofdeath = 0;
+            __wt_atomic_store_uint64_relaxed(&dhandle->timeofdeath, 0);
             WT_DHANDLE_CLEAR(session);
             return (WT_ERROR_LOG_ADD(ret));
         }
@@ -69,6 +69,18 @@ __sweep_mark(WT_SESSION_IMPL *session, uint64_t now)
 
     conn = S2C(session);
 
+    /*
+     * This walk, like the other sweep-server walks below, doesn't take the handle list lock. During
+     * normal operation, the sweep server is the only thing that ever removes a handle from this
+     * list, so nothing else invalidates the pointers this walk follows. A new handle is fully
+     * initialized, behind a release barrier, before it is linked in, so this walk never finds one
+     * half-built either.
+     *
+     * That only holds walking forward. Removing whatever handle currently sits at the tail is
+     * routine, not rare -- it happens on every ordinary reap of the oldest resident handle -- and
+     * it updates only the tail-side pointers. Walking this list backwards without the lock would
+     * routinely follow one of those into a handle that has already been freed.
+     */
     TAILQ_FOREACH (dhandle, &conn->dhqh, q) {
         if (WT_IS_METADATA(dhandle))
             continue;
@@ -79,14 +91,15 @@ __sweep_mark(WT_SESSION_IMPL *session, uint64_t now)
          * of death.
          */
         if (__wt_atomic_load_int32_relaxed(&dhandle->session_inuse) > 1)
-            dhandle->timeofdeath = 0;
+            __wt_atomic_store_uint64_relaxed(&dhandle->timeofdeath, 0);
 
         /*
          * If the handle is open exclusive or currently in use, or the time of death is already set,
          * move on.
          */
         if (F_ISSET(dhandle, WT_DHANDLE_EXCLUSIVE) ||
-          __wt_atomic_load_int32_relaxed(&dhandle->session_inuse) > 0 || dhandle->timeofdeath != 0)
+          __wt_atomic_load_int32_relaxed(&dhandle->session_inuse) > 0 ||
+          __wt_atomic_load_uint64_relaxed(&dhandle->timeofdeath) != 0)
             continue;
 
         /* For table dhandles, skip expiration if associated file dhandles exist. */
@@ -122,7 +135,7 @@ __sweep_mark(WT_SESSION_IMPL *session, uint64_t now)
         __wt_verbose_level(session, WT_VERB_SWEEP, WT_VERBOSE_DEBUG_3,
           "Sweep server setting the time of death for dhandle %s", dhandle->name);
 
-        dhandle->timeofdeath = now;
+        __wt_atomic_store_uint64_relaxed(&dhandle->timeofdeath, now);
         WT_STAT_CONN_INCR(session, dh_sweep_tod);
     }
 }
@@ -136,25 +149,43 @@ __sweep_close_dhandle_locked(WT_SESSION_IMPL *session)
 {
     WT_BTREE *btree;
     WT_DATA_HANDLE *dhandle;
+    bool redundant_ingest;
 
     dhandle = session->dhandle;
     btree = WT_DHANDLE_BTREE(dhandle) ? dhandle->handle : NULL;
+    redundant_ingest = false;
 
     /* This method expects dhandle write lock. */
     WT_ASSERT(session, FLD_ISSET(dhandle->lock_flags, WT_DHANDLE_LOCK_WRITE));
 
     /*
-     * Sweep only closes clean trees, with one exception: an ingest btree whose entire contents are
+     * A tree awaiting publication holds the only copy of its contents, and that state cannot be
+     * recovered once the handle is closed.
+     */
+    if (btree != NULL && F_ISSET_ATOMIC_32(btree, WT_BTREE_AWAITS_PUBLISH))
+        return (0);
+
+    /*
+     * Sweep never closes a tree that is in use. The in-use check made before taking the write lock
+     * can be stale, so repeat it under the lock. For example, a session can write to an outdated
+     * disaggregated btree or an ingest btree and close its cursor while its transaction is still
+     * open.
+     */
+    if (btree != NULL && __wt_atomic_load_int32_relaxed(&dhandle->session_inuse) != 0)
+        return (0);
+
+    /*
+     * Sweep only closes clean trees, with two exceptions: an outdated disaggregated btree, whose
+     * dirty pages are discarded rather than written, and an ingest btree whose entire contents are
      * known to be durable in the stable table.
      */
-    if (btree != NULL && btree->modified) {
+    if (btree != NULL && __wt_atomic_load_bool_relaxed(&btree->modified) &&
+      !__wt_btree_dhandle_is_outdated_disagg(dhandle, btree)) {
         /*
-         * We check that there are no cursors open that can be adding new content, and we hold the
-         * dhandle write lock, which blocks new opens. Open transaction modifications also bump the
-         * in use counter, so we won't close trees in that state.
+         * Only an ingest btree can be closed while dirty, and the in-use check above ensures no
+         * cursors are open that can be adding new content and no open transaction has modified it.
          */
-        if (!F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) ||
-          __wt_atomic_load_int32_acquire(&dhandle->session_inuse) != 0)
+        if (!F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT))
             return (0);
 
         /* Be certain that we're dealing with an ingest table. */
@@ -169,8 +200,9 @@ __sweep_close_dhandle_locked(WT_SESSION_IMPL *session)
         wt_timestamp_t max_write_ts = __wt_atomic_load_uint64_relaxed(&btree->max_ingest_write_ts);
         if (max_write_ts == WT_TS_NONE ||
           max_write_ts >
-            __wt_atomic_load_uint64_relaxed(&S2C(session)->txn_global.last_ckpt_timestamp))
+            __wt_atomic_load_uint64_acquire(&S2C(session)->txn_global.last_ckpt_timestamp))
             return (0);
+        redundant_ingest = true;
     }
 
     /*
@@ -179,8 +211,19 @@ __sweep_close_dhandle_locked(WT_SESSION_IMPL *session)
      * For btree handles, closing the handle decrements the open file count, meaning the close loop
      * won't overrun the configured minimum.
      */
-    return (__wt_conn_dhandle_close(session, false, true, false));
+    WT_RET(__wt_conn_dhandle_close(session, false, true, false));
+    if (redundant_ingest)
+        WT_STAT_CONN_INCR(session, dh_sweep_ingest_close);
+    return (0);
 }
+
+#ifdef HAVE_UNITTEST
+int
+__ut_sweep_close_dhandle_locked(WT_SESSION_IMPL *session)
+{
+    return (__sweep_close_dhandle_locked(session));
+}
+#endif
 
 /*
  * __sweep_expire_one --
@@ -221,6 +264,17 @@ __sweep_expire(WT_SESSION_IMPL *session, uint64_t now)
 
     conn = S2C(session);
 
+    /*
+     * This walk doesn't take the handle list lock. During normal operation, the sweep server is the
+     * only thing that ever removes a handle from this list, so nothing else invalidates the
+     * pointers this walk follows. A new handle is fully initialized, behind a release barrier,
+     * before it is linked in, so this walk never finds one half-built either.
+     *
+     * That only holds walking forward. Removing whatever handle currently sits at the tail is
+     * routine, not rare -- it happens on every ordinary reap of the oldest resident handle -- and
+     * it updates only the tail-side pointers. Walking this list backwards without the lock would
+     * routinely follow one of those into a handle that has already been freed.
+     */
     TAILQ_FOREACH (dhandle, &conn->dhqh, q) {
         bool sweep_non_outdated_handle =
           __wt_atomic_load_uint32_relaxed(&conn->open_btree_count) >= conn->sweep.handles_min;
@@ -230,7 +284,7 @@ __sweep_expire(WT_SESSION_IMPL *session, uint64_t now)
         if (!__wt_conn_is_disagg(session) && !sweep_non_outdated_handle)
             break;
 
-        if (!F_ISSET(dhandle, WT_DHANDLE_OUTDATED) && !sweep_non_outdated_handle)
+        if (!__wt_atomic_load_bool_relaxed(&dhandle->outdated) && !sweep_non_outdated_handle)
             continue;
         /*
          * For outdated btrees, hold standby node checkpoint handles for a short grace period,
@@ -238,10 +292,11 @@ __sweep_expire(WT_SESSION_IMPL *session, uint64_t now)
          * time has elapsed since time of death.
          */
         uint64_t tod = __wt_atomic_load_uint64_relaxed(&dhandle->timeofdeath);
-        if (F_ISSET(dhandle, WT_DHANDLE_OUTDATED)) {
+        if (__wt_atomic_load_bool_relaxed(&dhandle->outdated)) {
             if (__wt_atomic_load_int32_relaxed(&dhandle->session_inuse) > 0)
                 continue;
-            if (__wt_conn_is_disagg(session) && WT_URI_IS_STABLE_CHECKPOINT(dhandle->name)) {
+            if (__wt_conn_is_disagg(session) &&
+              __wt_dhandle_shared_btree_kind(dhandle) == WT_SHARED_BTREE_CHECKPOINT) {
                 if (tod == 0) {
                     __wt_atomic_store_uint64_relaxed(&dhandle->timeofdeath, now);
                     continue;
@@ -275,8 +330,79 @@ __sweep_expire(WT_SESSION_IMPL *session, uint64_t now)
 }
 
 /*
+ * Per-tree cache statistics. Trees with leaf pages are bucketed by resident leaf bytes at 1MB, 16MB
+ * and 256MB; trees with no leaf pages are counted separately, as the eviction handle scan finds
+ * nothing in them.
+ */
+#define WT_SWEEP_CACHE_TREES_BUCKETS 4
+struct __wt_sweep_cache_trees {
+    uint64_t dirty_leaf;                            /* Trees with dirty leaf pages */
+    uint64_t no_leaf;                               /* Trees with no leaf pages */
+    uint64_t buckets[WT_SWEEP_CACHE_TREES_BUCKETS]; /* Trees per bucket */
+};
+typedef struct __wt_sweep_cache_trees WT_SWEEP_CACHE_TREES;
+
+/*
+ * __sweep_cache_trees_add --
+ *     Add a handle's tree to the cache tree statistics. Only byte counters are read: unlike
+ *     __wt_btree_bytes_evictable, this never touches the root page, so it needs no eviction walk
+ *     lock.
+ */
+static WT_INLINE void
+__sweep_cache_trees_add(WT_DATA_HANDLE *dhandle, WT_SWEEP_CACHE_TREES *cache_trees)
+{
+    WT_BTREE *btree;
+    uint64_t inmem, internal, leaf;
+    u_int bucket;
+
+    if (!WT_DHANDLE_BTREE(dhandle) ||
+      F_MASK(dhandle, WT_DHANDLE_DEAD | WT_DHANDLE_OPEN) != WT_DHANDLE_OPEN ||
+      WT_IS_ANY_METADATA(dhandle) || WT_IS_HS(dhandle))
+        return;
+
+    btree = dhandle->handle;
+    if (__wt_atomic_load_uint64_relaxed(&btree->bytes_dirty_leaf) != 0)
+        ++cache_trees->dirty_leaf;
+
+    /* The counters are read separately, so internal bytes can briefly exceed resident bytes. */
+    inmem = __wt_atomic_load_uint64_relaxed(&btree->bytes_inmem);
+    internal = __wt_atomic_load_uint64_relaxed(&btree->bytes_internal);
+    if (inmem <= internal) {
+        ++cache_trees->no_leaf;
+        return;
+    }
+
+    leaf = inmem - internal;
+    if (leaf < WT_MEGABYTE)
+        bucket = 0;
+    else if (leaf < 16 * WT_MEGABYTE)
+        bucket = 1;
+    else if (leaf < 256 * WT_MEGABYTE)
+        bucket = 2;
+    else
+        bucket = 3;
+    ++cache_trees->buckets[bucket];
+}
+
+/*
+ * __sweep_cache_trees_publish --
+ *     Publish the completed cache tree statistics.
+ */
+static void
+__sweep_cache_trees_publish(WT_SESSION_IMPL *session, const WT_SWEEP_CACHE_TREES *cache_trees)
+{
+    WT_STAT_CONN_SET(session, cache_trees_dirty_leaf, cache_trees->dirty_leaf);
+    WT_STAT_CONN_SET(session, cache_trees_no_leaf, cache_trees->no_leaf);
+
+    WT_STAT_CONN_SET(session, cache_trees_lt_1mb, cache_trees->buckets[0]);
+    WT_STAT_CONN_SET(session, cache_trees_1mb_16mb, cache_trees->buckets[1]);
+    WT_STAT_CONN_SET(session, cache_trees_16mb_256mb, cache_trees->buckets[2]);
+    WT_STAT_CONN_SET(session, cache_trees_ge_256mb, cache_trees->buckets[3]);
+}
+
+/*
  * __sweep_discard_trees --
- *     Discard pages from dead trees.
+ *     Discard pages from dead trees, gathering the cache tree statistics in the same walk.
  */
 static int
 __sweep_discard_trees(WT_SESSION_IMPL *session, u_int *dead_handlesp)
@@ -284,12 +410,30 @@ __sweep_discard_trees(WT_SESSION_IMPL *session, u_int *dead_handlesp)
     WT_CONNECTION_IMPL *conn;
     WT_DATA_HANDLE *dhandle;
     WT_DECL_RET;
+    WT_SWEEP_CACHE_TREES cache_trees;
+    bool cache_trees_on;
 
     *dead_handlesp = 0;
 
     conn = S2C(session);
+    WT_CLEAR(cache_trees);
+    cache_trees_on = WT_STAT_ENABLED(session);
 
+    /*
+     * This walk doesn't take the handle list lock. During normal operation, the sweep server is the
+     * only thing that ever removes a handle from this list, so nothing else invalidates the
+     * pointers this walk follows. A new handle is fully initialized, behind a release barrier,
+     * before it is linked in, so this walk never finds one half-built either.
+     *
+     * That only holds walking forward. Removing whatever handle currently sits at the tail is
+     * routine, not rare -- it happens on every ordinary reap of the oldest resident handle -- and
+     * it updates only the tail-side pointers. Walking this list backwards without the lock would
+     * routinely follow one of those into a handle that has already been freed.
+     */
     TAILQ_FOREACH (dhandle, &conn->dhqh, q) {
+        if (cache_trees_on)
+            __sweep_cache_trees_add(dhandle, &cache_trees);
+
         if (WT_DHANDLE_CAN_DISCARD(dhandle))
             ++*dead_handlesp;
 
@@ -308,6 +452,9 @@ __sweep_discard_trees(WT_SESSION_IMPL *session, u_int *dead_handlesp)
 
         WT_RET_BUSY_OK(ret);
     }
+
+    if (cache_trees_on)
+        __sweep_cache_trees_publish(session, &cache_trees);
 
     return (0);
 }
@@ -357,6 +504,20 @@ __sweep_remove_handles(WT_SESSION_IMPL *session)
 
     conn = S2C(session);
 
+    /*
+     * This walk doesn't take the handle list lock. During normal operation, the sweep server is the
+     * only thing that ever removes a handle from this list, so nothing else invalidates the
+     * pointers this walk follows. A new handle is fully initialized, behind a release barrier,
+     * before it is linked in, so this walk never finds one half-built either.
+     *
+     * The safe variant lets this loop remove the handle it is currently visiting, which is the one
+     * thing it does that the other sweep walks don't.
+     *
+     * That only holds walking forward. Removing whatever handle currently sits at the tail is
+     * routine, not rare -- it happens on every ordinary reap of the oldest resident handle -- and
+     * it updates only the tail-side pointers. Walking this list backwards without the lock would
+     * routinely follow one of those into a handle that has already been freed.
+     */
     TAILQ_FOREACH_SAFE(dhandle, &conn->dhqh, q, dhandle_tmp)
     {
         if (WT_IS_METADATA(dhandle))
@@ -523,6 +684,13 @@ __sweep_server(void *arg)
             continue;
         }
         WT_STAT_CONN_INCR(session, dh_sweeps);
+
+        /*
+         * Report the cache-consumer rankings if their verbose category is enabled. A diagnostic
+         * report that cannot allocate is not a reason to lose the connection.
+         */
+        WT_IGNORE_RET(__wt_cache_top_maintain(session));
+
         /*
          * Mark handles with a time of death, and report whether any handles are marked dead. If
          * sweep_idle_time is 0, handles never become idle.
@@ -553,7 +721,8 @@ __sweep_server(void *arg)
         __sweep_check_session_sweep(session, now);
 
         /* On a stepped-up leader, mark the shared disk cache dead once its reuse window elapses. */
-        if (__wt_conn_is_disagg(session) && conn->layered_table_manager.leader &&
+        if (__wt_conn_is_disagg(session) &&
+          __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader) &&
           __wt_atomic_load_uint8_acquire(&conn->cache->shared_dsk_cache.state) ==
             WT_DSK_CACHE_READONLY) {
             uint64_t readonly_since =

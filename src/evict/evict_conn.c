@@ -69,71 +69,68 @@ __evict_validate_config(WT_SESSION_IMPL *session, const char *cfg[])
         FLD_CLR(conn->debug.flags, WT_CONN_DEBUG_CONFIGURATION);
 
     WT_RET(__wt_config_gets(session, cfg, "eviction_target", &cval));
-    evict->eviction_target = (double)cval.val;
-    WT_RET(__evict_config_abs_to_pct(
-      session, &(evict->eviction_target), "eviction target", conn->cache_size, shared));
+    double target = (double)cval.val;
+    WT_RET(
+      __evict_config_abs_to_pct(session, &target, "eviction target", conn->cache_size, shared));
 
     WT_RET(__wt_config_gets(session, cfg, "eviction_trigger", &cval));
-    evict->eviction_trigger = (double)cval.val;
-    WT_RET(__evict_config_abs_to_pct(
-      session, &(evict->eviction_trigger), "eviction trigger", conn->cache_size, shared));
+    double trigger = (double)cval.val;
+    WT_RET(
+      __evict_config_abs_to_pct(session, &trigger, "eviction trigger", conn->cache_size, shared));
 
     WT_RET(__wt_config_gets(session, cfg, "eviction_dirty_target", &cval));
-    evict->eviction_dirty_target = (double)cval.val;
+    double dirty_target = (double)cval.val;
     WT_RET(__evict_config_abs_to_pct(
-      session, &(evict->eviction_dirty_target), "eviction dirty target", conn->cache_size, shared));
+      session, &dirty_target, "eviction dirty target", conn->cache_size, shared));
 
     WT_RET(__wt_config_gets(session, cfg, "eviction_dirty_trigger", &cval));
-    evict->eviction_dirty_trigger = (double)cval.val;
-    WT_RET(__evict_config_abs_to_pct(session, &(evict->eviction_dirty_trigger),
-      "eviction dirty trigger", conn->cache_size, shared));
+    double dirty_trigger = (double)cval.val;
+    WT_RET(__evict_config_abs_to_pct(
+      session, &dirty_trigger, "eviction dirty trigger", conn->cache_size, shared));
 
     WT_RET(__wt_config_gets(session, cfg, "eviction_updates_target", &cval));
-    evict->eviction_updates_target = (double)cval.val;
-    WT_RET(__evict_config_abs_to_pct(session, &(evict->eviction_updates_target),
-      "eviction updates target", conn->cache_size, shared));
+    double updates_target = (double)cval.val;
+    WT_RET(__evict_config_abs_to_pct(
+      session, &updates_target, "eviction updates target", conn->cache_size, shared));
 
     WT_RET(__wt_config_gets(session, cfg, "eviction_updates_trigger", &cval));
-    double updates_trigger_val = (double)cval.val;
+    double updates_trigger = (double)cval.val;
     WT_RET(__evict_config_abs_to_pct(
-      session, &updates_trigger_val, "eviction updates trigger", conn->cache_size, shared));
-    __wt_atomic_store_double_relaxed(&evict->eviction_updates_trigger, updates_trigger_val);
+      session, &updates_trigger, "eviction updates trigger", conn->cache_size, shared));
 
     WT_RET(__wt_config_gets(session, cfg, "eviction_checkpoint_target", &cval));
-    evict->eviction_checkpoint_target = (double)cval.val;
-    WT_RET(__evict_config_abs_to_pct(session, &(evict->eviction_checkpoint_target),
-      "eviction checkpoint target", conn->cache_size, shared));
+    double checkpoint_target = (double)cval.val;
+    WT_RET(__evict_config_abs_to_pct(
+      session, &checkpoint_target, "eviction checkpoint target", conn->cache_size, shared));
 
     /* Check for invalid configurations and automatically fix them to suitable values. */
-    if (evict->eviction_dirty_target > evict->eviction_target) {
+    if (dirty_target > target) {
         WT_CONFIG_DEBUG(session,
           "config eviction_dirty_target=%f cannot exceed eviction_target=%f. Setting "
           "eviction_dirty_target to %f.",
-          evict->eviction_dirty_target, evict->eviction_target, evict->eviction_target);
-        evict->eviction_dirty_target = evict->eviction_target;
+          dirty_target, target, target);
+        dirty_target = target;
     }
 
-    if (evict->eviction_checkpoint_target > 0 &&
-      evict->eviction_checkpoint_target < evict->eviction_dirty_target) {
+    if (checkpoint_target > 0 && checkpoint_target < dirty_target) {
         WT_CONFIG_DEBUG(session,
           "config eviction_checkpoint_target=%f cannot be less than eviction_dirty_target=%f. "
           "Setting "
           "eviction_checkpoint_target to %f.",
-          evict->eviction_checkpoint_target, evict->eviction_dirty_target,
-          evict->eviction_dirty_target);
-        evict->eviction_checkpoint_target = evict->eviction_dirty_target;
+          checkpoint_target, dirty_target, dirty_target);
+        checkpoint_target = dirty_target;
     }
 
-    if (evict->eviction_dirty_trigger > evict->eviction_trigger) {
+    if (dirty_trigger > trigger) {
         WT_CONFIG_DEBUG(session,
           "config eviction_dirty_trigger=%f cannot exceed eviction_trigger=%f. Setting "
           "eviction_dirty_trigger to %f.",
-          evict->eviction_dirty_trigger, evict->eviction_trigger, evict->eviction_trigger);
-        evict->eviction_dirty_trigger = evict->eviction_trigger;
+          dirty_trigger, trigger, trigger);
+        dirty_trigger = trigger;
     }
 
     bool precise_checkpoint = F_ISSET(conn, WT_CONN_PRECISE_CHECKPOINT);
-    if (evict->eviction_updates_target < DBL_EPSILON) {
+    if (updates_target < DBL_EPSILON) {
         if (precise_checkpoint) {
             /*
              * If we are running with precise checkpoint enabled we want to discourage update based
@@ -146,18 +143,17 @@ __evict_validate_config(WT_SESSION_IMPL *session, const char *cfg[])
             WT_CONFIG_DEBUG(session,
               "config eviction_updates_target (%f) cannot be zero. Setting "
               "to eviction_dirty_target (%f) for precise checkpoint.",
-              evict->eviction_updates_target, evict->eviction_dirty_target);
-            evict->eviction_updates_target = evict->eviction_dirty_target;
+              updates_target, dirty_target);
+            updates_target = dirty_target;
         } else {
             WT_CONFIG_DEBUG(session,
               "config eviction_updates_target (%f) cannot be zero. Setting "
               "to 50%% of eviction_dirty_target (%f).",
-              evict->eviction_updates_target, evict->eviction_dirty_target / 2);
-            evict->eviction_updates_target = evict->eviction_dirty_target / 2;
+              updates_target, dirty_target / 2);
+            updates_target = dirty_target / 2;
         }
     }
 
-    double updates_trigger = __wt_atomic_load_double_relaxed(&evict->eviction_updates_trigger);
     if (updates_trigger < DBL_EPSILON) {
         /*
          * Generally we want to allow a reasonable amount of updates content, the default dirty
@@ -166,42 +162,47 @@ __evict_validate_config(WT_SESSION_IMPL *session, const char *cfg[])
          * in cache, but handle cases where non-default dirty configurations would cause updates
          * target to exceed the trigger value with an asymmetric formula.
          */
-        if (precise_checkpoint &&
-          evict->eviction_dirty_trigger / 2 < evict->eviction_updates_target) {
+        if (precise_checkpoint && dirty_trigger / 2 < updates_target) {
             WT_CONFIG_DEBUG(session,
               "config eviction_updates_trigger (%f) cannot be zero. Setting "
               "to eviction_dirty_trigger (%f) for precise checkpoint.",
-              updates_trigger, evict->eviction_dirty_trigger);
-            updates_trigger = evict->eviction_dirty_trigger;
+              updates_trigger, dirty_trigger);
+            updates_trigger = dirty_trigger;
         } else {
             WT_CONFIG_DEBUG(session,
               "config eviction_updates_trigger (%f) cannot be zero. Setting "
               "to 50%% of eviction_dirty_trigger (%f).",
-              updates_trigger, evict->eviction_dirty_trigger / 2);
-            updates_trigger = evict->eviction_dirty_trigger / 2;
+              updates_trigger, dirty_trigger / 2);
+            updates_trigger = dirty_trigger / 2;
         }
     }
 
     /* Don't allow the trigger to be larger than the overall trigger. */
-    if (updates_trigger > evict->eviction_trigger) {
+    if (updates_trigger > trigger) {
         WT_CONFIG_DEBUG(session,
           "config eviction_updates_trigger=%f cannot exceed eviction_trigger=%f. Setting "
           "eviction_updates_trigger to %f.",
-          updates_trigger, evict->eviction_trigger, evict->eviction_trigger);
-        updates_trigger = evict->eviction_trigger;
+          updates_trigger, trigger, trigger);
+        updates_trigger = trigger;
     }
 
     /* The target size must be lower than the trigger size or we will never get any work done. */
-    if (evict->eviction_target >= evict->eviction_trigger)
+    if (target >= trigger)
         WT_RET_MSG(session, EINVAL, "eviction target must be lower than the eviction trigger");
-    if (evict->eviction_dirty_target >= evict->eviction_dirty_trigger)
+    if (dirty_target >= dirty_trigger)
         WT_RET_MSG(
           session, EINVAL, "eviction dirty target must be lower than the eviction dirty trigger");
-    if (evict->eviction_updates_target >= updates_trigger)
+    if (updates_target >= updates_trigger)
         WT_RET_MSG(session, EINVAL,
           "eviction updates target must be lower than the eviction updates trigger");
 
-    /* Store the value back to eviction updates trigger after we have validated it. */
+    /* Thresholds can be read concurrently with reconfiguration. */
+    __wt_atomic_store_double_relaxed(&evict->eviction_checkpoint_target, checkpoint_target);
+    __wt_atomic_store_double_relaxed(&evict->eviction_dirty_target, dirty_target);
+    __wt_atomic_store_double_relaxed(&evict->eviction_dirty_trigger, dirty_trigger);
+    __wt_atomic_store_double_relaxed(&evict->eviction_target, target);
+    __wt_atomic_store_double_relaxed(&evict->eviction_trigger, trigger);
+    __wt_atomic_store_double_relaxed(&evict->eviction_updates_target, updates_target);
     __wt_atomic_store_double_relaxed(&evict->eviction_updates_trigger, updates_trigger);
     return (0);
 }
@@ -251,6 +252,9 @@ __wt_evict_config(WT_SESSION_IMPL *session, const char *cfg[], bool reconfig)
     conn->evict_config.threads_max = evict_threads_max;
     conn->evict_config.threads_min = evict_threads_min;
 
+    WT_RET(__wt_config_gets(session, cfg, "eviction.cache_share_walk_budget", &cval));
+    __wt_atomic_store_bool_relaxed(&conn->evict_config.cache_share_walk_budget, cval.val != 0);
+
     WT_RET(__wt_config_gets(session, cfg, "eviction.evict_sample_inmem", &cval));
     conn->evict_config.sample_inmem = cval.val != 0;
 
@@ -262,12 +266,7 @@ __wt_evict_config(WT_SESSION_IMPL *session, const char *cfg[], bool reconfig)
 
     /* Retrieve the wait time and convert from milliseconds */
     WT_RET(__wt_config_gets(session, cfg, "cache_max_wait_ms", &cval));
-    if (cval.val > 1)
-        evict->cache_max_wait_us = (uint64_t)(cval.val * WT_THOUSAND);
-    else if (cval.val == 1)
-        evict->cache_max_wait_us = 1;
-    else
-        evict->cache_max_wait_us = 0;
+    evict->cache_max_wait_us = cval.val > 0 ? (uint64_t)(cval.val * WT_THOUSAND) : 0;
 
     /* Retrieve the timeout value and convert from seconds */
     WT_RET(__wt_config_gets(session, cfg, "cache_stuck_timeout_ms", &cval));
@@ -288,17 +287,42 @@ __wt_evict_config(WT_SESSION_IMPL *session, const char *cfg[], bool reconfig)
       &cache->cache_eviction_controls.cache_tolerance_for_app_eviction,
       (((uint8_t)cval.val / 10) * 10));
 
+    /* The boolean options are set or cleared on every reconfigure, so they can be turned off. */
     WT_RET(__wt_config_gets(session, cfg, "eviction.incremental_app_eviction", &cval));
     if (cval.val != 0)
         F_SET_ATOMIC_32(&(cache->cache_eviction_controls), WT_CACHE_EVICT_INCREMENTAL_APP);
+    else
+        F_CLR_ATOMIC_32(&(cache->cache_eviction_controls), WT_CACHE_EVICT_INCREMENTAL_APP);
 
     WT_RET(__wt_config_gets(session, cfg, "eviction.prefer_scrub_eviction", &cval));
     if (cval.val != 0)
         F_SET_ATOMIC_32(&(cache->cache_eviction_controls), WT_CACHE_PREFER_SCRUB_EVICTION);
+    else
+        F_CLR_ATOMIC_32(&(cache->cache_eviction_controls), WT_CACHE_PREFER_SCRUB_EVICTION);
 
     WT_RET(__wt_config_gets(session, cfg, "eviction.skip_update_obsolete_check", &cval));
     if (cval.val != 0)
         F_SET_ATOMIC_32(&(cache->cache_eviction_controls), WT_CACHE_SKIP_UPDATE_OBSOLETE_CHECK);
+    else
+        F_CLR_ATOMIC_32(&(cache->cache_eviction_controls), WT_CACHE_SKIP_UPDATE_OBSOLETE_CHECK);
+
+    WT_RET(__wt_config_gets(session, cfg, "eviction.bounded_wake", &cval));
+    if (cval.val != 0)
+        F_SET_ATOMIC_32(&(cache->cache_eviction_controls), WT_CACHE_BOUNDED_WAKE);
+    else
+        F_CLR_ATOMIC_32(&(cache->cache_eviction_controls), WT_CACHE_BOUNDED_WAKE);
+
+    /* Always store the override so reconfigure can return it to the heuristic default. */
+    WT_RET(__wt_config_gets(session, cfg, "eviction.checkpoint_scrub_eviction", &cval));
+    __wt_atomic_store_uint8_relaxed(&cache->cache_eviction_controls.checkpoint_scrub_eviction,
+      WT_CONFIG_LIT_MATCH("on", cval) ?
+        WT_CACHE_CHECKPOINT_SCRUB_EVICT_ON :
+        (WT_CONFIG_LIT_MATCH("off", cval) ? WT_CACHE_CHECKPOINT_SCRUB_EVICT_OFF :
+                                            WT_CACHE_CHECKPOINT_SCRUB_EVICT_AUTO));
+
+    WT_RET(__wt_config_gets(session, cfg, "eviction.checkpoint_scrub_image_max", &cval));
+    __wt_atomic_store_uint8_relaxed(
+      &cache->cache_eviction_controls.checkpoint_scrub_image_max, (uint8_t)cval.val);
 
     WT_RET(__wt_config_gets(session, cfg, "eviction.app_eviction_min_cache_fill_ratio", &cval));
     __wt_atomic_store_uint8_relaxed(
@@ -489,7 +513,7 @@ __wt_evict_stats_init(WT_SESSION_IMPL *session)
     evict = conn->evict;
     stats = conn->stats;
 
-    WT_STATP_CONN_SET(session, stats, block_cache_put_time_max,
+    WT_STATP_CONN_SET(session, stats, disagg_victim_cache_put_time_max,
       __wt_atomic_load_uint64_relaxed(&evict->evict_max_victim_cache_put_us));
     WT_STATP_CONN_SET(session, stats, eviction_maximum_clean_page_size_per_checkpoint,
       __wt_atomic_load_uint64_relaxed(&evict->evict_max_clean_page_size_per_checkpoint));

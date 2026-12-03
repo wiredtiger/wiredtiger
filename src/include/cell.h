@@ -219,11 +219,10 @@ struct __wt_cell_unpack_kv {
 
 /*
  * WT_CELL_UNPACK_DELTA_INT --
- *     Unpacked internal delta cell.
+ *     Unpacked internal delta key+address pair, decoded exactly as a full internal page pair.
  */
 struct __wt_cell_unpack_delta_int {
-    uint32_t __len;
-    WT_CELL_UNPACK_KV key;
+    WT_CELL_UNPACK_ADDR key;
     WT_CELL_UNPACK_ADDR value;
 };
 
@@ -266,6 +265,8 @@ struct __wt_cell_kv {
  */
 struct __wti_delta_int_merge_state {
     WT_CELL_UNPACK_DELTA_INT unpack; /* Current unpacked key+value entry */
+    const WT_PAGE_HEADER *base_dsk;  /* Base image's disk header (timestamp resolution) */
+    const WT_PAGE_HEADER *delta_dsk; /* This delta's disk header (clearing decisions) */
     uint8_t *cell;                   /* Current position in the delta byte stream */
     uint32_t entries;                /* Remaining cell count (key+value pairs each count as 2) */
     bool unpacked;                   /* true when unpack holds a valid, not-yet-consumed entry */

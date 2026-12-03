@@ -14,29 +14,31 @@
 /*
  * Initialize a static WT_CURSOR structure.
  */
-#define WT_CURSOR_STATIC_INIT(n, get_key, get_value, get_raw_key_value, set_key, set_value,      \
-  compare, equals, next, prev, reset, search, search_near, insert, modify, update, remove,       \
-  reserve, reconfigure, largest_key, bound, cache, reopen, checkpoint_id, close)                 \
-    static const WT_CURSOR n = {                                                                 \
-      NULL, /* session */                                                                        \
-      NULL, /* uri */                                                                            \
-      NULL, /* key_format */                                                                     \
-      NULL, /* value_format */                                                                   \
-      get_key, get_value, get_raw_key_value, set_key, set_value, compare, equals, next, prev,    \
-      reset, search, search_near, insert, modify, update, remove, reserve, checkpoint_id, close, \
-      largest_key, reconfigure, bound, cache, reopen, 0, /* uri_hash */                          \
-      {NULL, NULL},                                      /* TAILQ_ENTRY q */                     \
-      0,                                                 /* recno key */                         \
-      {0},                                               /* recno raw buffer */                  \
-      NULL,                                              /* json_private */                      \
-      NULL,                                              /* lang_private */                      \
-      {NULL, 0, NULL, 0, 0},                             /* WT_ITEM key */                       \
-      {NULL, 0, NULL, 0, 0},                             /* WT_ITEM value */                     \
-      0,                                                 /* int saved_err */                     \
-      NULL,                                              /* internal_uri */                      \
-      {NULL, 0, NULL, 0, 0},                             /* WT_ITEM lower bound */               \
-      {NULL, 0, NULL, 0, 0},                             /* WT_ITEM upper bound */               \
-      0                                                  /* uint32_t flags */                    \
+#define WT_CURSOR_STATIC_INIT(n, get_key, get_value, get_raw_key_value, set_key, set_value,       \
+  compare, equals, next, next_raw_key_value_batch, prev, reset, search, search_near, insert,      \
+  modify, update, remove, reserve, reconfigure, largest_key, bound, cache, reopen, checkpoint_id, \
+  close)                                                                                          \
+    static const WT_CURSOR n = {                                                                  \
+      NULL, /* session */                                                                         \
+      NULL, /* uri */                                                                             \
+      NULL, /* key_format */                                                                      \
+      NULL, /* value_format */                                                                    \
+      get_key, get_value, get_raw_key_value, set_key, set_value, compare, equals, next,           \
+      next_raw_key_value_batch, prev, reset, search, search_near, insert, modify, update, remove, \
+      reserve, checkpoint_id, close, largest_key, reconfigure, bound, cache, reopen,              \
+      0,                     /* uri_hash */                                                       \
+      {NULL, NULL},          /* TAILQ_ENTRY q */                                                  \
+      0,                     /* recno key */                                                      \
+      {0},                   /* recno raw buffer */                                               \
+      NULL,                  /* json_private */                                                   \
+      NULL,                  /* lang_private */                                                   \
+      {NULL, 0, NULL, 0, 0}, /* WT_ITEM key */                                                    \
+      {NULL, 0, NULL, 0, 0}, /* WT_ITEM value */                                                  \
+      0,                     /* int saved_err */                                                  \
+      NULL,                  /* internal_uri */                                                   \
+      {NULL, 0, NULL, 0, 0}, /* WT_ITEM lower bound */                                            \
+      {NULL, 0, NULL, 0, 0}, /* WT_ITEM upper bound */                                            \
+      0                      /* uint32_t flags */                                                 \
     }
 
 /* Call a function without the evict reposition cursor flag, restore afterwards. */
@@ -51,6 +53,9 @@
 
 /* Maximum number of incremental backups. */
 #define WT_BLKINCR_MAX 2
+
+/* Maximum number of keys or values returned per batch call. */
+#define WT_CURSOR_BATCH_MAX 1000
 
 struct __wt_cursor_backup {
     WT_CURSOR iface;
@@ -124,8 +129,9 @@ struct __wt_cursor_btree {
      * stack (the stack of skiplist entries leading to the insert point). The search functions also
      * return the relationship of the search key to the found key.
      */
-    WT_REF *ref;   /* Current page */
-    uint32_t slot; /* WT_COL/WT_ROW 0-based slot */
+    WT_REF *ref;                 /* Current page */
+    uint32_t slot;               /* WT_COL/WT_ROW 0-based slot */
+    uint32_t page_deleted_count; /* Deleted items on the page */
 
     WT_INSERT_HEAD *ins_head; /* Insert chain head */
     WT_INSERT *ins;           /* Current insert node */
@@ -134,8 +140,6 @@ struct __wt_cursor_btree {
 
     /* Next item(s) found during search */
     WT_INSERT *next_stack[WT_SKIP_MAXDEPTH];
-
-    uint32_t page_deleted_count; /* Deleted items on the page */
 
     uint64_t recno; /* Record number */
 
@@ -166,6 +170,13 @@ struct __wt_cursor_btree {
     WT_ITEM *row_key, _row_key;
 
     /*
+     * A set of keys returned by a batch read that can't reference on-page memory, e.g. keys that
+     * are prefix compressed. The count is measured in bytes rather than item count.
+     */
+    WT_ITEM *batch_keys;
+    size_t batch_keys_allocated;
+
+    /*
      * It's relatively expensive to calculate the last record on a variable- length column-store
      * page because of the repeat values. Calculate it once per page and cache it. This value
      * doesn't include the skiplist of appended entries on the last page.
@@ -180,6 +191,12 @@ struct __wt_cursor_btree {
      * means WT_INSERT lists are odd-numbered slots, and WT_ROW array slots are even-numbered slots.
      */
     uint32_t row_iteration_slot; /* Row-store iteration slot */
+
+    /*
+     * We have to restart cursor next/prev after a prepare conflict. Keep the state of the cursor
+     * separately so we can restart at exactly the right point.
+     */
+    enum { WT_CBT_RETRY_NOTSET = 0, WT_CBT_RETRY_INSERT, WT_CBT_RETRY_PAGE } iter_retry;
 
     /*
      * Variable-length column-store values are run-length encoded and may be overflow values. To
@@ -240,14 +257,6 @@ struct __wt_cursor_btree {
     uint64_t checkpoint_write_gen;
     uint64_t checkpoint_id;
 
-    uint8_t append_tree; /* Cursor appended to the tree */
-
-    /*
-     * We have to restart cursor next/prev after a prepare conflict. Keep the state of the cursor
-     * separately so we can restart at exactly the right point.
-     */
-    enum { WT_CBT_RETRY_NOTSET = 0, WT_CBT_RETRY_INSERT, WT_CBT_RETRY_PAGE } iter_retry;
-
     /*
      * The random number state is used for random cursor operations. The random number can be seeded
      * by the user or is randomly set based on the time and thread ID.
@@ -261,27 +270,37 @@ struct __wt_cursor_btree {
 
     /* Record where the last key is when we see it to help debugging out of order issues. */
     WT_REF *lastref;    /* The page where the last key is */
-    uint32_t lastslot;  /* WT_COL/WT_ROW 0-based slot */
     WT_INSERT *lastins; /* The last insert list */
+    uint32_t lastslot;  /* WT_COL/WT_ROW 0-based slot */
 #endif
 
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */
-#define WT_CBT_ACTIVE 0x001u             /* Active in the tree */
-#define WT_CBT_CACHEABLE_RLE_CELL 0x002u /* Col-store: value in RLE cell valid for its keys */
-#define WT_CBT_ITERATE_APPEND 0x004u     /* Col-store: iterating append list */
-#define WT_CBT_ITERATE_NEXT 0x008u       /* Next iteration configuration */
-#define WT_CBT_ITERATE_PREV 0x010u       /* Prev iteration configuration */
-#define WT_CBT_ITERATE_RETRY_NEXT 0x020u /* Prepare conflict by next. */
-#define WT_CBT_ITERATE_RETRY_PREV 0x040u /* Prepare conflict by prev. */
-#define WT_CBT_READ_ONCE 0x080u          /* Page in with WT_READ_WONT_NEED */
-#define WT_CBT_SEARCH_SMALLEST 0x100u    /* Row-store: small-key insert list */
-#define WT_CBT_VAR_ONPAGE_MATCH 0x200u   /* Var-store: on-page recno match */
+#define WT_CBT_ACTIVE 0x0001u             /* Active in the tree */
+#define WT_CBT_APPEND_TREE 0x0002u        /* Cursor has appended to the tree */
+#define WT_CBT_CACHEABLE_RLE_CELL 0x0004u /* Col-store: value in RLE cell valid for its keys */
+#define WT_CBT_ITERATE_APPEND 0x0008u     /* Col-store: iterating append list */
+#define WT_CBT_ITERATE_NEXT 0x0010u       /* Next iteration configuration */
+#define WT_CBT_ITERATE_PREV 0x0020u       /* Prev iteration configuration */
+#define WT_CBT_ITERATE_RETRY_NEXT 0x0040u /* Prepare conflict by next. */
+#define WT_CBT_ITERATE_RETRY_PREV 0x0080u /* Prepare conflict by prev. */
+#define WT_CBT_PREFETCH_DISABLED 0x0100u  /* Pre-fetch disabled for this cursor */
+#define WT_CBT_PREFETCH_ENABLED 0x0200u   /* Pre-fetch enabled for this cursor */
+#define WT_CBT_READ_ONCE 0x0400u          /* Page in with WT_READ_WONT_NEED */
+#define WT_CBT_SEARCH_SMALLEST 0x0800u    /* Row-store: small-key insert list */
+#define WT_CBT_SIZE_STAT 0x1000u          /* Accumulate size summary during traversal */
+#define WT_CBT_VAR_ONPAGE_MATCH 0x2000u   /* Var-store: on-page recno match */
     /* AUTOMATIC FLAG VALUE GENERATION STOP 32 */
 
 #define WT_CBT_POSITION_MASK /* Flags associated with position */                      \
     (WT_CBT_ITERATE_APPEND | WT_CBT_ITERATE_NEXT | WT_CBT_ITERATE_PREV |               \
       WT_CBT_ITERATE_RETRY_NEXT | WT_CBT_ITERATE_RETRY_PREV | WT_CBT_SEARCH_SMALLEST | \
       WT_CBT_VAR_ONPAGE_MATCH)
+
+/*
+ * Flags set from a cursor's configuration, cleared and re-parsed whenever the cursor is reused from
+ * the cache.
+ */
+#define WT_CBT_CONFIG_FLAGS (WT_CBT_PREFETCH_DISABLED | WT_CBT_PREFETCH_ENABLED | WT_CBT_READ_ONCE)
 
     uint32_t flags;
 };
@@ -412,6 +431,10 @@ struct __wt_cursor_stat {
     int (*stats_desc)(WT_CURSOR_STAT *, int, const char **);
     /* Statistics descriptions */
     int (*next_set)(WT_SESSION_IMPL *, WT_CURSOR_STAT *, bool, bool); /* Advance to next set */
+
+    const int *otel_keys; /* Sorted keys of the requested OTel type */
+    u_int otel_count;     /* Count of OTel keys */
+    u_int otel_idx;       /* Current position in the OTel keys */
 
     union { /* Copies of the statistics */
         WT_DSRC_STATS dsrc_stats;

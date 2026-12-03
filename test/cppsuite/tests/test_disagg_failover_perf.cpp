@@ -434,7 +434,8 @@ wt_disagg_pick_up_latest_checkpoint()
     wt_timestamp_t timestamp = args.checkpoint_timestamp;
 
     std::ostringstream config;
-    config << "disaggregated=(checkpoint_meta=\"" << checkpoint_meta << "\")";
+    config << "disaggregated=(checkpoint_meta=\"" << checkpoint_meta
+           << "\",checkpoint_lsn=" << args.checkpoint_lsn << ")";
     free(checkpoint_meta);
 
     std::string config_str = config.str();
@@ -580,7 +581,8 @@ main(int argc, char *argv[])
 
     /* Optionally scan created tables to warm the WT cache. */
     if (opt.warm_cache_pct > 0)
-        cache_warming(opt.collection_count * opt.key_count * opt.warm_cache_pct / 100);
+        cache_warming(
+          static_cast<int64_t>(opt.collection_count) * opt.key_count * opt.warm_cache_pct / 100);
 
     crud_operations();
 

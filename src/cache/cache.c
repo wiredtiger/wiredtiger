@@ -94,6 +94,8 @@ __wt_cache_create(WT_SESSION_IMPL *session, const char *cfg[])
         }
     }
 
+    WT_RET(__wti_cache_top_init(session));
+
     /*
      * We get/set some values in the cache statistics (rather than have two copies), configure them.
      */
@@ -171,6 +173,10 @@ __wt_cache_stats_update(WT_SESSION_IMPL *session)
     WT_STATP_CONN_SET(session, stats, cache_shared_dsk_bytes_duplicate,
       __wt_atomic_load_uint64_relaxed(&cache->bytes_shared_dsk_duplicate));
     WT_STATP_CONN_SET(session, stats, cache_bytes_image, __wt_cache_bytes_image(cache));
+    WT_STATP_CONN_SET(session, stats, cache_scrub_image_bytes,
+      __wt_atomic_load_uint64_relaxed(&cache->bytes_scrub_image));
+    WT_STATP_CONN_SET(session, stats, cache_scrub_image_pages,
+      __wt_atomic_load_uint64_relaxed(&cache->pages_scrub_image));
     WT_STATP_CONN_SET(
       session, stats, cache_bytes_image_ingest, __wt_cache_bytes_image_ingest(cache));
     WT_STATP_CONN_SET(
@@ -241,34 +247,56 @@ __wt_cache_destroy(WT_SESSION_IMPL *session)
 {
     WT_CACHE *cache;
     WT_CONNECTION_IMPL *conn;
+    const char *shutdown_mode;
 
     conn = S2C(session);
     cache = conn->cache;
+    shutdown_mode = F_ISSET_ATOMIC_32(conn, WT_CONN_LEAK_MEMORY) ? " leak_memory=true;" : "";
 
     if (cache == NULL)
         return (0);
 
-    /* The cache should be empty at this point.  Complain if not. */
+    __wti_cache_top_destroy(session);
+
+    /*
+     * The cache should be empty after a normal close. With leak-memory enabled, page cleanup may
+     * skip operations that also release cache accounting.
+     */
     if (cache->pages_inmem != cache->pages_evicted)
         __wt_errx(session,
-          "cache server: exiting with %" PRIu64 " pages in memory and %" PRIu64 " pages evicted",
-          cache->pages_inmem, cache->pages_evicted);
+          "cache server:%s exiting with %" PRIu64 " pages in memory and %" PRIu64 " pages evicted",
+          shutdown_mode, cache->pages_inmem, cache->pages_evicted);
     if ((__wt_atomic_load_uint64_relaxed(&cache->bytes_image_intl) +
           __wt_atomic_load_uint64_relaxed(&cache->bytes_image_leaf)) != 0)
-        __wt_errx(session, "cache server: exiting with %" PRIu64 " image bytes in memory",
+        __wt_errx(session, "cache server:%s exiting with %" PRIu64 " image bytes in memory",
+          shutdown_mode,
           __wt_atomic_load_uint64_relaxed(&cache->bytes_image_intl) +
             __wt_atomic_load_uint64_relaxed(&cache->bytes_image_leaf));
     if (__wt_atomic_load_uint64_relaxed(&cache->bytes_inmem) != 0)
-        __wt_errx(session, "cache server: exiting with %" PRIu64 " bytes in memory",
-          __wt_atomic_load_uint64_relaxed(&cache->bytes_inmem));
+        __wt_errx(session, "cache server:%s exiting with %" PRIu64 " bytes in memory",
+          shutdown_mode, __wt_atomic_load_uint64_relaxed(&cache->bytes_inmem));
     if ((__wt_atomic_load_uint64_relaxed(&cache->bytes_dirty_intl) +
           __wt_atomic_load_uint64_relaxed(&cache->bytes_dirty_leaf)) != 0 ||
       cache->pages_dirty_intl + cache->pages_dirty_leaf != 0)
         __wt_errx(session,
-          "cache server: exiting with %" PRIu64 " bytes dirty and %" PRIu64 " pages dirty",
+          "cache server:%s exiting with %" PRIu64 " bytes dirty and %" PRIu64 " pages dirty",
+          shutdown_mode,
           __wt_atomic_load_uint64_relaxed(&cache->bytes_dirty_intl) +
             __wt_atomic_load_uint64_relaxed(&cache->bytes_dirty_leaf),
           cache->pages_dirty_intl + cache->pages_dirty_leaf);
+
+    /*
+     * A normal close discards every page and closes every dhandle, freeing retained
+     * checkpoint-scrub images and their accounting. With leak-memory enabled, page cleanup skips
+     * that work, so the counters may remain non-zero.
+     */
+    if (__wt_atomic_load_uint64_relaxed(&cache->bytes_scrub_image) != 0 ||
+      __wt_atomic_load_uint64_relaxed(&cache->pages_scrub_image) != 0)
+        __wt_errx(session,
+          "cache server:%s exiting with %" PRIu64 " scrub image bytes and %" PRIu64
+          " scrub image pages",
+          shutdown_mode, __wt_atomic_load_uint64_relaxed(&cache->bytes_scrub_image),
+          __wt_atomic_load_uint64_relaxed(&cache->pages_scrub_image));
 
     /* Destroy the shared disk cache if it was initialized. */
     if (conn->cache->shared_dsk_cache.hash != NULL)

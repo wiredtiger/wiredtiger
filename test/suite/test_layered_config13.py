@@ -57,6 +57,9 @@ class test_layered_config13(wttest.WiredTigerTestCase):
     uri = f"layered:{test_name}"
     uri_local = f"table:{test_name}local"
 
+    # Keep track of the timestamps this test uses.
+    timestamp = 0
+
     def wiredtiger_open(self, *args, **kwargs):
         os.makedirs(logdir, exist_ok=True)
         return super().wiredtiger_open(*args, **kwargs)
@@ -70,22 +73,27 @@ class test_layered_config13(wttest.WiredTigerTestCase):
 
         # Put data to tables with checkpoints to ensure that we generate some history.
         for value in ["aaa", "bbb", "ccc"]:
+            self.timestamp += 1
             cursor = self.session.open_cursor(self.uri, None, None)
+            self.session.begin_transaction()
             cursor["A"] = value
+            self.session.commit_transaction("commit_timestamp=" + self.timestamp_str(self.timestamp))
             cursor.close()
             cursor = self.session.open_cursor(self.uri_local, None, None)
             cursor["A"] = value
             cursor.close()
+            self.conn.set_timestamp("stable_timestamp=" + self.timestamp_str(self.timestamp))
             self.session.checkpoint()
 
         # Reopen the connection.
-        checkpoint_meta = self.disagg_get_complete_checkpoint_meta()
+        (checkpoint_meta, checkpoint_lsn) = self.disagg_get_checkpoint_install()
         self.close_conn()
 
         with self.expectedStdoutPattern("Removing local file"):
             self.open_conn()
 
-        self.conn.reconfigure(f'disaggregated=(checkpoint_meta="{checkpoint_meta}")')
+        self.conn.reconfigure(
+            f'disaggregated=(checkpoint_meta="{checkpoint_meta}",checkpoint_lsn={checkpoint_lsn})')
         self.conn.reconfigure('disaggregated=(role="leader")')
 
         # Check the data.

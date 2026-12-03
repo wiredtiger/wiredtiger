@@ -31,7 +31,7 @@ B-tree (\c __tree_walk_internal) and (2) when verifying a tree (\c __verify_tree
 The \c __wt_session_prefetch_check function contains a few checks to decide if
 pre-fetching should be performed for a given \c ref. Pre-fetching does not operate
 on internal pages, and should not be performed until we have triggered at least two leaf page reads from sequential read requests. Pre-fetching is also disabled for
-tiered tables, and special operations with the exception of verify.
+special operations with the exception of verify.
 
 @subsection prefetch_algorithm_populate_queue Populating the Pre-fetch Queue
 
@@ -72,6 +72,17 @@ on or off for all sessions belonging to the connection.
 
 The session-level configuration can be used to override the connection-level
 configuration for specific sessions if desired.
+
+@subsection prefetch_api_cursor Cursor-Level Configuration
+
+\c WT_SESSION.open_cursor("prefetch=(enabled=true)")
+
+The cursor-level configuration can be used to override the session-level configuration
+for a single cursor, which is useful when a session is shared by operations with
+different pre-fetching needs. If not set, the cursor inherits the session's setting.
+Pre-fetching applies to cursor next and prev iteration; other cursor operations are
+unaffected. Enabling pre-fetching on a cursor is an error if pre-fetching is configured
+as unavailable at the connection level.
 
 @section prefetch_other Interaction With Other Components
 

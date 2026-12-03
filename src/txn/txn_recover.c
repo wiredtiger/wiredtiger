@@ -186,6 +186,7 @@ __txn_system_op_apply(WT_RECOVERY *r, WT_LSN *lsnp, const uint8_t **pp, const ui
             __wt_verbose_multi(session, WT_VERB_RECOVERY_ALL,
               "Backup ID: LSN [%s]: Clearing slot %" PRIu32, lsn_str, index);
             /* This is the result of a force stop, clear the entry. */
+            __wt_free(session, blk->id_str);
             WT_CLEAR(*blk);
         }
     } else
@@ -841,42 +842,6 @@ __recovery_metadata_scan_prefix(WT_RECOVERY *r, const char *prefix, const char *
 }
 
 /*
- * __metadata_assert_complete_layered_table --
- *     Assert that all required metadata entries are present for a layered table.
- */
-static int
-__metadata_assert_complete_layered_table(WT_SESSION_IMPL *session, const char *name, bool leader)
-{
-    WT_DECL_ITEM(meta_key_buf);
-    WT_DECL_RET;
-    char *ingest_meta_value, *stable_meta_value;
-
-    ingest_meta_value = stable_meta_value = NULL;
-    WT_ERR(__wt_scr_alloc(session, 0, &meta_key_buf));
-
-    WT_ERR(__wt_buf_fmt(session, meta_key_buf, "file:%s.wt_ingest", name));
-    WT_ASSERT_ALWAYS(session,
-      __wt_metadata_search(session, meta_key_buf->data, &ingest_meta_value) == 0,
-      "layered table '%s' is missing its ingest file metadata", name);
-
-    /*
-     * The stable table may not exist on the follower in some situations, e.g. we created a new
-     * layered table from the oplog but haven't yet picked up a checkpoint. Thus the stable file
-     * metadata entry is only strictly required in leader mode.
-     */
-    WT_ERR(__wt_buf_fmt(session, meta_key_buf, "file:%s.wt_stable", name));
-    WT_ASSERT_ALWAYS(session,
-      !leader || __wt_metadata_search(session, meta_key_buf->data, &stable_meta_value) == 0,
-      "layered table '%s' is missing its stable file metadata on a leader node", name);
-
-err:
-    __wt_free(session, ingest_meta_value);
-    __wt_free(session, stable_meta_value);
-    __wt_scr_free(session, &meta_key_buf);
-    return (ret);
-}
-
-/*
  * __metadata_clean_incomplete_table --
  *     For each table metadata entry, check that the table was fully created. If not, clean up the
  *     incomplete table.
@@ -918,7 +883,13 @@ __metadata_clean_incomplete_table(WT_RECOVERY *r, const char *uri, const char *c
     WT_ERR_NOTFOUND_OK(
       __wt_metadata_search(r->session, meta_key_buf->data, &layered_meta_value), true);
     if (ret == 0) {
-        WT_ERR(__metadata_assert_complete_layered_table(r->session, name, r->leader));
+        /* Ingest metadata is created lazily, and stable metadata is optional on followers. */
+        if (r->leader) {
+            WT_ERR(__wt_buf_fmt(r->session, meta_key_buf, "file:%s.wt_stable", name));
+            WT_ASSERT_ALWAYS(r->session,
+              __wt_metadata_search(r->session, meta_key_buf->data, &file_meta_value) == 0,
+              "layered table '%s' is missing its stable file metadata on a leader node", name);
+        }
         goto done;
     }
 
@@ -946,6 +917,7 @@ __metadata_clean_incomplete_table(WT_RECOVERY *r, const char *uri, const char *c
         __wt_verbose_level_multi(r->session, WT_VERB_RECOVERY_ALL, WT_VERBOSE_WARNING,
           "cannot remove incomplete table '%s' (%s, %s) in readonly mode", uri, colgroup_msg,
           file_msg);
+        ret = 0;
         goto done;
     }
 
@@ -955,6 +927,7 @@ __metadata_clean_incomplete_table(WT_RECOVERY *r, const char *uri, const char *c
     WT_WITH_SCHEMA_LOCK(r->session,
       WT_WITH_TABLE_WRITE_LOCK(
         r->session, ret = __wt_schema_drop(r->session, uri, drop_cfg, false)));
+    __wt_drop_pending_apply(r->session);
     WT_ERR(ret);
 
 err:
@@ -985,11 +958,9 @@ __recovery_file_scan(WT_RECOVERY *r)
       "scanning metadata to find the largest file ID");
 
     /*
-     * Scan through all files and tiered entries in the metadata and gather information about each
-     * entry for recovery.
+     * Scan through all files in the metadata and gather information about each entry for recovery.
      */
-    WT_RET(__recovery_metadata_scan_prefix(r, "file:", ".wtobj", __recovery_setup_file));
-    WT_RET(__recovery_metadata_scan_prefix(r, "tiered:", NULL, __recovery_setup_file));
+    WT_RET(__recovery_metadata_scan_prefix(r, "file:", NULL, __recovery_setup_file));
 
     /*
      * Set the connection level file id tracker, as such upon creation of a new file we'll begin

@@ -26,6 +26,10 @@ __evict_force_check(WT_SESSION_IMPL *session, WT_REF *ref)
     size_t footprint;
 
     btree = S2BT(session);
+
+    if (!__wt_btree_eviction_enabled(btree))
+        return (false);
+
     page = ref->page;
 
     /* Leaf pages only. */
@@ -137,7 +141,16 @@ __wt_page_release_evict(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
             return (ret);
         }
     }
-    (void)__wt_atomic_add_uint32_v(&btree->evict_busy, 1);
+
+    /*
+     * Mark ourselves busy only after caching the history store cursor: opening it can wait for the
+     * handle list lock, which a thread turning off eviction for the tree may hold while it waits
+     * for busy evictions to finish.
+     */
+    if (!__wt_evict_busy_incr(session)) {
+        WT_REF_SET_STATE(ref, previous_state);
+        return (EBUSY);
+    }
     ret = __wt_evict(session, ref, previous_state, evict_flags);
     (void)__wt_atomic_sub_uint32_v(&btree->evict_busy, 1);
 
@@ -200,6 +213,33 @@ __page_read_build_full_disk_image(WT_SESSION_IMPL *session, WT_ITEM *deltas, siz
 err:
 
     return (ret);
+}
+
+/*
+ * __page_read_trim_image --
+ *     Copy a page image into a right-sized buffer if the read buffer is mostly unused space.
+ */
+static WT_INLINE int
+__page_read_trim_image(WT_SESSION_IMPL *session, WT_ITEM *image)
+{
+    WT_ITEM trimmed;
+    const WT_PAGE_HEADER *dsk;
+    size_t mem_size;
+
+    /* Mapped images have no allocated buffer, so the unused-space test below skips them. */
+    dsk = image->data;
+    mem_size = dsk->mem_size;
+
+    /* Skip the copy unless more than half of the buffer is unused. */
+    if (image->memsize <= 2 * mem_size)
+        return (0);
+
+    WT_CLEAR(trimmed);
+    WT_RET(__wt_buf_initsize(session, &trimmed, mem_size));
+    memcpy(trimmed.mem, image->data, mem_size);
+    __wt_buf_free(session, image);
+    WT_ITEM_MOVE(*image, trimmed);
+    return (0);
 }
 
 /*
@@ -338,7 +378,7 @@ __page_read(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
     }
 
     /* There's an address, read the backing disk page and build an in-memory version of the page. */
-    WT_ERR(__wt_blkcache_read_multi(session, &tmp, &count, &block_meta, addr.addr, addr.size));
+    WT_ERR(__wt_bm_read_multi(session, &tmp, &count, &block_meta, addr.addr, addr.size));
 
     WT_ASSERT(session, tmp != NULL && count > 0);
 
@@ -377,9 +417,9 @@ __page_read(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
         addr_tmp.type = addr.type;
         WT_TIME_AGGREGATE_COPY(&addr_tmp.ta, &full_image_ta);
 
-        int verify_ret =
-          __wt_verify_dsk_image(session, "[verify the newly built full disk image from deltas]",
-            new_image.data, new_image.size, &addr_tmp, WT_VRFY_DISK_EMPTY_PAGE_OK);
+        int verify_ret = __wt_verify_dsk_image(session,
+          "[verify the newly built full disk image from deltas]", new_image.data, new_image.size,
+          &addr_tmp, WT_VRFY_DISK_EMPTY_PAGE_OK | WT_VRFY_DISK_FROM_DELTA);
         WT_ASSERT_ALWAYS(session, verify_ret == 0,
           "verification failed for the newly built full disk image from deltas!");
 #endif
@@ -404,7 +444,8 @@ __page_read(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
         __wt_buf_free(session, &tmp[0]);
 
         WT_ERR(ret);
-    }
+    } else
+        WT_ERR(__page_read_trim_image(session, &tmp[0]));
 
     disk_image_buf = build_full_disk_image_from_deltas ? &new_image_copy : &tmp[0];
 
@@ -489,7 +530,8 @@ skip_disk_read:
     WT_ERR(__wt_conn_page_history_track_read(session, page));
 
     /* Read only page must be clean. */
-    WT_ASSERT(session, !F_ISSET(btree, WT_BTREE_READONLY) || !__wt_page_is_modified(page));
+    WT_ASSERT(
+      session, !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) || !__wt_page_is_modified(page));
 
 skip_read:
     F_CLR_ATOMIC_8(ref, WT_REF_FLAG_READING);
@@ -606,7 +648,7 @@ read:
              */
             if (!LF_ISSET(WT_READ_IGNORE_CACHE_SIZE))
                 WT_RET(__wt_evict_app_assist_worker_check(
-                  session, true, txn->mod_count == 0, false, NULL));
+                  session, true, txn->mod_count == 0, false, false, NULL));
             WT_RET(__page_read(session, ref, flags));
             read_from_disk = true;
             /* We just read a page, don't evict it before we have a chance to use it. */
@@ -619,10 +661,14 @@ read:
              * soon as possible. We don't do that set here because we don't want to evict the page
              * before we "acquire" it. Also avoid queuing a pre-fetch page for forced eviction
              * before it has a chance of being used. Otherwise the work we've just done is wasted.
+             *
+             * Don't apply the cache-wide no-keep mode to internal pages: their children are usually
+             * in memory, so the forced eviction fails and only wastes eviction work.
              */
             wont_need = LF_ISSET(WT_READ_WONT_NEED) ||
               F_ISSET(session, WT_SESSION_READ_WONT_NEED) ||
-              (!LF_ISSET(WT_READ_PREFETCH) && F_ISSET(S2C(session)->evict, WT_EVICT_CACHE_NOKEEP));
+              (!LF_ISSET(WT_READ_PREFETCH) && !F_ISSET(ref, WT_REF_FLAG_INTERNAL) &&
+                F_ISSET(S2C(session)->evict, WT_EVICT_CACHE_NOKEEP));
             continue;
         case WT_REF_LOCKED:
             if (LF_ISSET(WT_READ_NO_WAIT))
@@ -682,7 +728,7 @@ read:
              * making the problem better.
              */
             if (evict_skip || F_ISSET(session, WT_SESSION_RESOLVING_TXN) ||
-              LF_ISSET(WT_READ_NO_SPLIT) || btree->evict_disabled > 0)
+              LF_ISSET(WT_READ_NO_SPLIT))
                 goto skip_evict;
 
             /*
@@ -808,7 +854,8 @@ skip_evict:
          * cache, substitute that for a sleep.
          */
         if (!LF_ISSET(WT_READ_IGNORE_CACHE_SIZE)) {
-            WT_RET(__wt_evict_app_assist_worker_check(session, true, true, false, &cache_work));
+            WT_RET(
+              __wt_evict_app_assist_worker_check(session, true, true, false, false, &cache_work));
             if (cache_work)
                 continue;
         }
