@@ -26,6 +26,7 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
+import time
 import wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_stepdown import LayeredStepdownMixin
@@ -64,22 +65,26 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
             f'preserve_prepared={str(self.preserve_prepared).lower()},' + \
             'disaggregated=(role="leader")'
 
-    # Leave a prepared update to the key open in the returned session and demote the node.
-    def prepare_and_step_down(self):
+    def prepare_updates(self, updates):
         self.set_global_ts(1, 1)
-        self.session.create(self.uri, 'key_format=S,value_format=S')
-        self.write_at(self.uri, {self.key: self.old_value}, 10)
+        for uri, writes in updates.items():
+            self.session.create(uri, 'key_format=S,value_format=S')
+            self.write_at(uri, {key: self.old_value for key, _ in writes}, 10)
         self.set_global_ts(10, 10)
         self.session.checkpoint()
 
         prepare_session = self.conn.open_session()
-        cursor = prepare_session.open_cursor(self.uri)
         prepare_session.begin_transaction()
-        cursor[self.key] = self.new_value
-        cursor.close()
+        for uri, writes in updates.items():
+            cursor = prepare_session.open_cursor(uri)
+            for key, value in writes:
+                cursor[key] = value
+            cursor.close()
         prepare_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(self.prepare_ts) +
             ',prepared_id=' + self.prepared_id_str(1))
+        return prepare_session
 
+    def step_down(self):
         if self.async_step_down:
             self.set_step_down_ts(self.step_down_ts)
             self.complete_step_down(self.step_down_ts)
@@ -87,6 +92,10 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
             self.set_global_ts(10, self.step_down_ts)
             self.session.checkpoint()
             self.conn.reconfigure('disaggregated=(role="follower")')
+
+    def prepare_and_step_down(self):
+        prepare_session = self.prepare_updates({self.uri: [(self.key, self.new_value)]})
+        self.step_down()
         return prepare_session
 
     def resolve(self, prepare_session):
@@ -107,6 +116,75 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
         self.resolve(prepare_session)
         self.assertEqual(self.read_kvs_at(self.uri, self.resolve_ts + 10),
             {self.key: self.expected_after_resolve()})
+
+    def test_resolve_repeated_keys_on_multiple_tables(self):
+        other_uri = self.uri + '_other'
+        writes = [('b', 'intermediate'), ('a', self.new_value), ('b', self.new_value)]
+        prepare_session = self.prepare_updates({self.uri: writes, other_uri: writes})
+        self.step_down()
+        self.resolve(prepare_session)
+        for uri in (self.uri, other_uri):
+            self.assertEqual(self.read_kvs_at(uri, self.resolve_ts + 10),
+                {key: self.expected_after_resolve() for key in ('a', 'b')})
+
+    def test_resolve_claimed_prepare_after_step_down(self):
+        if not self.preserve_prepared:
+            self.set_global_ts(1, 1)
+            self.skipTest('claiming a checkpointed prepare requires preserve_prepared')
+
+        self.prepare_updates({self.uri: [(self.key, self.new_value)]})
+        self.set_global_ts(10, self.prepare_ts)
+        self.session.checkpoint()
+        self.reopen_conn()
+
+        discover = self.session.open_cursor('prepared_discover:')
+        self.assertEqual(discover.next(), 0)
+        self.assertEqual(discover.get_key(), 1)
+        prepare_session = self.conn.open_session()
+        prepare_session.begin_transaction('claim_prepared_id=' + self.prepared_id_str(1))
+        self.assertEqual(discover.next(), wiredtiger.WT_NOTFOUND)
+        discover.close()
+
+        self.step_down()
+        self.resolve(prepare_session)
+        self.assertEqual(self.read_kvs_at(self.uri, self.resolve_ts + 10),
+            {self.key: self.expected_after_resolve()})
+
+    def test_prepare_survives_checkpoint_adoption_and_sweep(self):
+        self.conn.reconfigure('file_manager=(close_idle_time=1,close_scan_interval=1,' +
+            'close_handle_minimum=0)')
+        prepare_session = self.prepare_and_step_down()
+
+        # A newer checkpoint covers a different write in the same table while this prepare is open.
+        cover_ts = self.step_down_ts + 2
+        self.write_at(self.uri, {'covered': 'value'}, cover_ts)
+        leader = self.wiredtiger_open('follower', self.extensionsConfig() + ',create,' +
+            self.conn_config().replace('role="leader"', 'role="follower"'))
+        self.disagg_advance_checkpoint_and_wait(leader)
+        leader.reconfigure('disaggregated=(role="leader")')
+        leader_session = leader.open_session()
+        cursor = leader_session.open_cursor(self.uri)
+        leader_session.begin_transaction()
+        cursor['covered'] = 'value'
+        leader_session.commit_transaction('commit_timestamp=' + self.timestamp_str(cover_ts))
+        cursor.close()
+        leader.set_timestamp('stable_timestamp=' + self.timestamp_str(cover_ts))
+        leader_session.checkpoint()
+        self.disagg_advance_checkpoint_and_wait(self.conn, leader)
+
+        # Wait long enough in sweep passes for an idle table to be eligible for reclamation.
+        stat = wiredtiger.stat.conn.dh_sweeps
+        minimum_sweeps = self.get_stat(stat) + 5
+        deadline = time.monotonic() + 30
+        while self.get_stat(stat) < minimum_sweeps:
+            self.assertLess(time.monotonic(), deadline, 'sweep did not run')
+            time.sleep(0.1)
+
+        self.resolve(prepare_session)
+        self.assertEqual(self.read_kvs_at(self.uri, self.resolve_ts + 10),
+            {'covered': 'value', self.key: self.expected_after_resolve()})
+        leader_session.close()
+        leader.close('debug=(skip_checkpoint=true)')
 
     def test_unresolved_prepare_conflicts_with_follower_reader(self):
         prepare_session = self.prepare_and_step_down()
@@ -138,9 +216,12 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
             writer_session.close()
             self.resolve(prepare_session)
 
-    # The prepared update must not come back as an unowned prepare when the node steps up again.
+    # The prepared update must not be rediscovered when the node steps up again.
     def test_step_up_finds_no_prepared_after_resolution(self):
         prepare_session = self.prepare_and_step_down()
+        if self.preserve_prepared and not self.commit:
+            self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
+                prepare_session.rollback_transaction, '/rollback_timestamp is required/')
         self.resolve(prepare_session)
 
         self.conn.reconfigure('disaggregated=(role="leader")')
@@ -149,6 +230,8 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
         discover.close()
         self.assertEqual(self.read_kvs_at(self.uri, self.resolve_ts + 10),
             {self.key: self.expected_after_resolve()})
+        self.set_global_ts(10, self.resolve_ts)
+        self.session.checkpoint()
 
 if __name__ == '__main__':
     wttest.run()

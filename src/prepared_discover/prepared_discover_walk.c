@@ -167,6 +167,10 @@ __prepared_discover_process_update_list(
     WT_UPDATE *upd;
 
     for (upd = first_upd; upd != NULL; upd = upd->next) {
+        /* Rolled-back prepares retain their prepare state for ingest drain. */
+        if (upd->txnid == WT_TXN_ABORTED)
+            continue;
+
         /*
          * Prepared updates must be at the start of the chain, so the first time an update that
          * hasn't been prepared is seen, it's safe to terminate the update chain traversal

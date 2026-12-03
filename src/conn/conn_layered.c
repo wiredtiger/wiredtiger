@@ -2149,6 +2149,24 @@ __layered_assert_step_down_created(WT_SESSION_IMPL *session)
     return (__wt_metadata_cursor_release(session, &metadata_cursor));
 }
 
+#ifdef HAVE_DIAGNOSTIC
+/*
+ * __disagg_assert_no_stepdown_mirrors_callback --
+ *     Check that prepared transactions mirrored at demotion have been resolved.
+ */
+static int
+__disagg_assert_no_stepdown_mirrors_callback(
+  WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_session, bool *exit_walkp, void *cookiep)
+{
+    WT_UNUSED(exit_walkp);
+    WT_UNUSED(cookiep);
+
+    WT_ASSERT_ALWAYS(session, !__wt_txn_has_stepdown_mirror(txn_session->txn),
+      "prepared transaction mirrored at step-down is unresolved during disaggregated step-up");
+    return (0);
+}
+#endif
+
 /*
  * __disagg_step_up --
  *     Step up to the node to the leader mode.
@@ -2197,6 +2215,15 @@ __disagg_step_up(WT_SESSION_IMPL *session)
       __wt_atomic_load_uint64_relaxed(&conn->txn_global.step_down_disaggregated_schema_epoch) ==
         WT_SCHEMA_EPOCH_NONE,
       "stepping up while the step-down disaggregated schema epoch is set");
+
+#ifdef HAVE_DIAGNOSTIC
+    WT_STAT_CONN_INCR(session, txn_walk_sessions);
+    __wt_spin_lock(session, &conn->api_lock);
+    ret =
+      __wt_session_array_walk(session, __disagg_assert_no_stepdown_mirrors_callback, true, NULL);
+    __wt_spin_unlock(session, &conn->api_lock);
+    WT_ERR(ret);
+#endif
 
     /*
      * Step up to the leader mode. We need to do this first, because the rest of the operations
@@ -2395,11 +2422,77 @@ __disagg_assert_no_active_writes_callback(
     WT_ASSERT_ALWAYS(session,
       txn_session->txn->mod_count == 0 ||
         (F_ISSET(txn_session->txn, WT_TXN_PREPARE) &&
-          !F_ISSET(txn_session, WT_SESSION_RESOLVING_TXN)),
+          !F_ISSET(txn_session, WT_SESSION_RESOLVING_TXN) && txn_session->api_call_counter == 0),
       "application write transaction is active during disaggregated step-down");
     return (0);
 }
 #endif
+
+typedef struct {
+    WT_SESSION_IMPL **sessions;
+    uint32_t count;
+} WT_STEPDOWN_PREPARED;
+
+/*
+ * __disagg_stepdown_collect_prepared_callback --
+ *     Record the sessions whose prepared writes may need mirroring.
+ */
+static int
+__disagg_stepdown_collect_prepared_callback(
+  WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_session, bool *exit_walkp, void *cookiep)
+{
+    WT_STEPDOWN_PREPARED *prepared;
+    WT_TXN *txn;
+
+    WT_UNUSED(exit_walkp);
+    prepared = cookiep;
+    txn = txn_session->txn;
+    if (F_ISSET(txn, WT_TXN_PREPARE) && txn->mod_count != 0 &&
+      !F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET)) {
+        WT_ASSERT(session, prepared->count < S2C(session)->session_array.size);
+        prepared->sessions[prepared->count++] = txn_session;
+    }
+    return (0);
+}
+
+/*
+ * __disagg_stepdown_mirror_prepared --
+ *     Install prepared copies before follower cursors can bind to ingest.
+ */
+static int
+__disagg_stepdown_mirror_prepared(WT_SESSION_IMPL *session)
+{
+    WT_CONNECTION_IMPL *conn;
+    WT_DECL_RET;
+    WT_STEPDOWN_PREPARED prepared;
+    uint32_t i;
+
+    conn = S2C(session);
+    WT_CLEAR(prepared);
+    WT_RET(__wt_calloc_def(session, conn->session_array.size, &prepared.sessions));
+
+    /*
+     * Opening an ingest cursor can take the API lock, so collect owners under the lock and mirror
+     * after releasing it. Owners must remain idle, including not closing (which would roll back).
+     */
+    WT_STAT_CONN_INCR(session, txn_walk_sessions);
+    __wt_spin_lock(session, &conn->api_lock);
+    ret = __wt_session_array_walk(
+      session, __disagg_stepdown_collect_prepared_callback, true, &prepared);
+    __wt_spin_unlock(session, &conn->api_lock);
+    WT_ERR(ret);
+
+    for (i = 0; i < prepared.count; ++i) {
+        WT_SAVE_DHANDLE(
+          session, ret = __wt_txn_stepdown_mirror_prepared(session, prepared.sessions[i]->txn));
+        WT_ASSERT(session, session->dhandle == NULL);
+        WT_ERR(ret);
+    }
+
+err:
+    __wt_free(session, prepared.sessions);
+    return (ret);
+}
 
 /*
  * __disagg_step_down_int --
@@ -2437,6 +2530,8 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
     __wt_spin_unlock(session, &conn->api_lock);
     WT_ERR(ret);
 #endif
+
+    WT_ERR(__disagg_stepdown_mirror_prepared(session));
 
     /*
      * Mark disaggregated btrees outdated before switching role to follower so eviction discards

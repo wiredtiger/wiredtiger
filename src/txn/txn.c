@@ -1682,7 +1682,7 @@ __txn_check_if_stable_has_moved_ahead_commit_ts(WT_SESSION_IMPL *session)
  */
 static int
 __txn_stepdown_clone_update(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *stable_cbt,
-  WT_CURSOR_BTREE *ingest_cbt, WT_ITEM *key, WT_UPDATE *orig)
+  WT_CURSOR_BTREE *ingest_cbt, WT_ITEM *key, WT_UPDATE *orig, WT_UPDATE **clonep)
 {
     WT_DECL_ITEM(tmp);
     WT_DECL_RET;
@@ -1690,6 +1690,8 @@ __txn_stepdown_clone_update(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *stable_cb
     WT_UPDATE *clone;
     uint64_t sleep_usecs, yield_count;
 
+    if (clonep != NULL)
+        *clonep = NULL;
     clone = NULL;
     sleep_usecs = yield_count = 0;
 
@@ -1766,11 +1768,43 @@ retry:
         goto retry;
     }
     WT_ERR(ret);
+    if (clonep != NULL)
+        *clonep = clone;
     clone = NULL;
 
 err:
     __wt_free(session, clone);
     __wt_scr_free(session, &tmp);
+    return (ret);
+}
+
+/*
+ * __txn_stepdown_open_ingest_cursor --
+ *     Open or reuse an ingest cursor for the given stable btree.
+ */
+static int
+__txn_stepdown_open_ingest_cursor(
+  WT_SESSION_IMPL *session, WT_BTREE *stable_btree, WT_CURSOR **cursorp, uint32_t *stable_idp)
+{
+    WT_CURSOR *cursor;
+    WT_DECL_ITEM(ingest_uri);
+    WT_DECL_RET;
+
+    if (*cursorp != NULL) {
+        if (*stable_idp == stable_btree->id)
+            return (0);
+        cursor = *cursorp;
+        *cursorp = NULL;
+        WT_RET(cursor->close(cursor));
+    }
+
+    WT_RET(__wt_scr_alloc(session, 0, &ingest_uri));
+    WT_ERR(__wt_layered_derive_ingest_uri(session, stable_btree->dhandle->name, ingest_uri));
+    WT_ERR(__wt_open_cursor(session, ingest_uri->data, NULL, NULL, cursorp));
+    *stable_idp = stable_btree->id;
+
+err:
+    __wt_scr_free(session, &ingest_uri);
     return (ret);
 }
 
@@ -1787,13 +1821,8 @@ __txn_stepdown_resolve_straddler(WT_SESSION_IMPL *session, WT_TXN_OP *op, WT_ITE
 {
     WT_BTREE *ingest_btree;
     WT_CURSOR *ingest_cursor;
-    WT_CURSOR_BTREE *cbt;
-    WT_DECL_ITEM(ingest_uri);
     WT_DECL_RET;
     WT_UPDATE *orig;
-    const char *stable_uri;
-
-    stable_uri = op->btree->dhandle->name;
 
     /* Prepared straddler relocation supports only row-store tables. */
     WT_ASSERT_ALWAYS(session, op->type == WT_TXN_OP_BASIC_ROW,
@@ -1803,40 +1832,28 @@ __txn_stepdown_resolve_straddler(WT_SESSION_IMPL *session, WT_TXN_OP *op, WT_ITE
     WT_RET(__txn_search_prepared_op(session, op->btree, key, recno, stable_cursorp, &orig));
     WT_ASSERT(session, orig != NULL && orig->prepare_state == WT_PREPARE_INPROGRESS);
 
-    if (*ingest_cursorp != NULL && *ingest_cursor_stable_idp == op->btree->id)
-        ingest_cursor = *ingest_cursorp;
-    else {
-        if (*ingest_cursorp != NULL) {
-            WT_RET((*ingest_cursorp)->close(*ingest_cursorp));
-            *ingest_cursorp = NULL;
-        }
-
-        WT_RET(__wt_scr_alloc(session, 0, &ingest_uri));
-        WT_ERR(__wt_layered_derive_ingest_uri(session, stable_uri, ingest_uri));
-        WT_ERR(__wt_open_cursor(session, ingest_uri->data, NULL, NULL, &ingest_cursor));
-        *ingest_cursorp = ingest_cursor;
-        *ingest_cursor_stable_idp = op->btree->id;
-    }
+    WT_RET(__txn_stepdown_open_ingest_cursor(
+      session, op->btree, ingest_cursorp, ingest_cursor_stable_idp));
 
     /* Make ingest the active tree so the insert is charged to it. */
-    cbt = (WT_CURSOR_BTREE *)ingest_cursor;
-    ingest_btree = CUR2BT(cbt);
+    ingest_cursor = *ingest_cursorp;
+    ingest_btree = CUR2BT(ingest_cursor);
     WT_WITH_BTREE(session, ingest_btree,
-      ret =
-        __txn_stepdown_clone_update(session, (WT_CURSOR_BTREE *)*stable_cursorp, cbt, key, orig));
-    WT_ERR(ret);
+      ret = __txn_stepdown_clone_update(session, (WT_CURSOR_BTREE *)*stable_cursorp,
+        (WT_CURSOR_BTREE *)ingest_cursor, key, orig, NULL));
+    WT_RET(ret);
 
     /* Release the page pinned by the insert: resolution searches again and needs none pinned. */
-    WT_ERR(ingest_cursor->reset(ingest_cursor));
+    WT_RET(ingest_cursor->reset(ingest_cursor));
 
     WT_WITH_BTREE(session, op->btree,
       ret = __wt_txn_resolve_prepared_op(
         session, op->btree, &session->txn->time_point, key, recno, commit, stable_cursorp));
-    WT_ERR(ret);
+    WT_RET(ret);
     WT_WITH_BTREE(session, ingest_btree,
       ret = __wt_txn_resolve_prepared_op(
         session, ingest_btree, &session->txn->time_point, key, recno, commit, ingest_cursorp));
-    WT_ERR(ret);
+    WT_RET(ret);
 
     /*
      * Sweep discards an ingest table once a checkpoint covers its newest write. The copy is not a
@@ -1846,9 +1863,150 @@ __txn_stepdown_resolve_straddler(WT_SESSION_IMPL *session, WT_TXN_OP *op, WT_ITE
       commit ? session->txn->time_point.durable_timestamp :
                session->txn->time_point.rollback_timestamp);
 
+    return (0);
+}
+
+/*
+ * __txn_stepdown_mirror_prepared_op --
+ *     Copy a prepared update into ingest and register the copy with its owner.
+ */
+static int
+__txn_stepdown_mirror_prepared_op(WT_SESSION_IMPL *session, WT_TXN *txn, uint32_t op_index,
+  uint32_t original_count, uint32_t existing_count, WT_CURSOR **stable_cursorp,
+  WT_CURSOR **ingest_cursorp, uint32_t *ingest_cursor_stable_idp)
+{
+    WT_BTREE *ingest_btree, *stable_btree;
+    WT_DECL_RET;
+    WT_ITEM *key;
+    WT_TXN_OP *op;
+    WT_UPDATE *clone, *orig;
+    uint32_t i;
+
+    op = &txn->mod[op_index];
+    stable_btree = op->btree;
+    WT_ASSERT(session, stable_btree->type == BTREE_ROW);
+    key = &op->u.op_row.key;
+    WT_RET(
+      __txn_search_prepared_op(session, stable_btree, key, WT_RECNO_OOB, stable_cursorp, &orig));
+    WT_RET_ASSERT(session, WT_DIAGNOSTIC_PREPARED,
+      orig != NULL && orig->prepare_state == WT_PREPARE_INPROGRESS, WT_NOTFOUND,
+      "unable to locate prepared update to mirror at step-down");
+    WT_RET(__txn_stepdown_open_ingest_cursor(
+      session, stable_btree, ingest_cursorp, ingest_cursor_stable_idp));
+    ingest_btree = CUR2BT(*ingest_cursorp);
+
+    /* A retry can find copies installed by an earlier attempt. */
+    for (i = original_count; i < existing_count; ++i) {
+        op = &txn->mod[i];
+        if (op->btree == ingest_btree && key->size == op->u.op_row.key.size &&
+          memcmp(key->data, op->u.op_row.key.data, key->size) == 0)
+            return (0);
+    }
+
+    /* Reserve the operation before inserting so no copy can be left without an owner. */
+    WT_RET(__wt_realloc_def(session, &txn->mod_alloc, txn->mod_count + 1, &txn->mod));
+    key = &txn->mod[op_index].u.op_row.key;
+    op = &txn->mod[txn->mod_count];
+    WT_CLEAR(*op);
+    WT_ERR(__wt_buf_set(session, &op->u.op_row.key, key->data, key->size));
+    WT_WITH_BTREE(session, ingest_btree,
+      ret = __txn_stepdown_clone_update(session, (WT_CURSOR_BTREE *)*stable_cursorp,
+        (WT_CURSOR_BTREE *)*ingest_cursorp, key, orig, &clone));
+    WT_ERR(ret);
+
+    op->type = WT_TXN_OP_BASIC_ROW;
+    op->u.op_upd = clone;
+    WT_WITH_BTREE(
+      session, ingest_btree, (void)__wt_atomic_add_int32(&session->dhandle->session_inuse, 1));
+    op->btree = ingest_btree;
+    ++txn->mod_count;
+#ifdef HAVE_DIAGNOSTIC
+    ++txn->prepare_count;
+#endif
+    return ((*ingest_cursorp)->reset(*ingest_cursorp));
+
 err:
-    __wt_scr_free(session, &ingest_uri);
+    __wt_buf_free(session, &op->u.op_row.key);
     return (ret);
+}
+
+/*
+ * __wt_txn_stepdown_mirror_prepared --
+ *     Mirror a prepared transaction's stable writes in the order they were prepared.
+ */
+int
+__wt_txn_stepdown_mirror_prepared(WT_SESSION_IMPL *session, WT_TXN *txn)
+{
+    WT_CURSOR *ingest_cursor, *stable_cursor;
+    WT_DECL_RET;
+    WT_TXN_OP *op;
+    uint32_t existing_count, i, ingest_cursor_stable_id, original_count;
+
+    if (!F_ISSET(txn, WT_TXN_PREPARE) || txn->mod_count == 0 ||
+      F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET))
+        return (0);
+
+    ingest_cursor = stable_cursor = NULL;
+    ingest_cursor_stable_id = 0;
+    original_count = existing_count = txn->mod_count;
+    while (original_count > 0) {
+        op = &txn->mod[original_count - 1];
+        if (op->type != WT_TXN_OP_BASIC_ROW || !WT_URI_IS_INGEST(op->btree->dhandle->name))
+            break;
+        --original_count;
+    }
+
+    for (i = 0; i < original_count; ++i) {
+        op = &txn->mod[i];
+        if (op->type == WT_TXN_OP_NONE || F_ISSET(op, WT_TXN_OP_KEY_REPEATED))
+            continue;
+        WT_ASSERT(session, !WT_URI_IS_INGEST(op->btree->dhandle->name));
+        if (!WT_URI_IS_STABLE(op->btree->dhandle->name) ||
+          __wt_dhandle_shared_btree_kind(op->btree->dhandle) != WT_SHARED_BTREE_LIVE)
+            continue;
+        WT_ASSERT_ALWAYS(session,
+          op->type != WT_TXN_OP_BASIC_COL && op->type != WT_TXN_OP_INMEM_COL,
+          "a prepared column-store layered table has no step-down mirroring support");
+        if (op->type != WT_TXN_OP_BASIC_ROW && op->type != WT_TXN_OP_INMEM_ROW)
+            continue;
+        WT_ERR(__txn_stepdown_mirror_prepared_op(session, txn, i, original_count, existing_count,
+          &stable_cursor, &ingest_cursor, &ingest_cursor_stable_id));
+    }
+
+err:
+    if (stable_cursor != NULL)
+        WT_TRET(stable_cursor->close(stable_cursor));
+    if (ingest_cursor != NULL)
+        WT_TRET(ingest_cursor->close(ingest_cursor));
+    return (ret);
+}
+
+/*
+ * __wt_txn_has_stepdown_mirror --
+ *     Return whether a prepared transaction has both its stable writes and demotion copies.
+ */
+bool
+__wt_txn_has_stepdown_mirror(WT_TXN *txn)
+{
+    WT_TXN_OP *op;
+    uint32_t i;
+    const char *uri;
+    bool ingest, stable;
+
+    if (!F_ISSET(txn, WT_TXN_PREPARE) || F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET))
+        return (false);
+
+    ingest = stable = false;
+    for (i = 0, op = txn->mod; i < txn->mod_count; ++i, ++op) {
+        if (op->type != WT_TXN_OP_BASIC_ROW && op->type != WT_TXN_OP_INMEM_ROW)
+            continue;
+        uri = op->btree->dhandle->name;
+        ingest = ingest || WT_URI_IS_INGEST(uri);
+        stable = stable || WT_URI_IS_STABLE(uri);
+        if (ingest && stable)
+            return (true);
+    }
+    return (false);
 }
 
 /*
@@ -1955,7 +2113,7 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
      */
     is_straddling_commit = step_down_ts != WT_TS_NONE && !F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET) &&
       F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_DURABLE) &&
-      txn->time_point.durable_timestamp > step_down_ts;
+      txn->time_point.durable_timestamp > step_down_ts && !__wt_txn_has_stepdown_mirror(txn);
 
     /* Process updates. */
     for (i = 0, op = txn->mod; i < txn->mod_count; i++, op++) {
@@ -2586,10 +2744,13 @@ __wt_txn_rollback(
     is_straddling_rollback = step_down_ts != WT_TS_NONE && !F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET) &&
       F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&
       F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_ROLLBACK) &&
-      txn->time_point.rollback_timestamp > step_down_ts;
+      txn->time_point.rollback_timestamp > step_down_ts && !__wt_txn_has_stepdown_mirror(txn);
 
     /* Rollback and free updates. */
     for (i = 0, op = txn->mod; i < txn->mod_count; i++, op++) {
+        if (op->type == WT_TXN_OP_NONE)
+            continue;
+
         /* Assert it's not an update to the history store file. */
         WT_ASSERT(session, S2C(session)->cache->hs_fileid == 0 || !WT_IS_HS(op->btree->dhandle));
 
@@ -2640,6 +2801,8 @@ __wt_txn_rollback(
 #ifdef HAVE_DIAGNOSTIC
                 ++prepare_count;
 #endif
+                if (F_ISSET(op->btree, WT_BTREE_GARBAGE_COLLECT))
+                    __wt_btree_advance_ingest_max(op->btree, txn->time_point.rollback_timestamp);
             }
             break;
         case WT_TXN_OP_REF_DELETE:
