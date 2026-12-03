@@ -482,7 +482,7 @@ wts_verify_mirrored_truncate(TINFO *tinfo)
     __wt_atomic_store_uint64_release(&tinfo->commit_ts, WT_TS_MAX);
     wts_verify_mirrors(g.wts_conn, NULL, tinfo);
     __wt_atomic_store_uint64_release(
-      &tinfo->commit_ts, __wt_atomic_load_uint64_acquire(&g.timestamp));
+      &tinfo->commit_ts, __wt_atomic_load_uint64_relaxed(&g.timestamp));
 }
 
 /*
