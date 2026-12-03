@@ -128,7 +128,7 @@ def get_make_check_dirs():
     os.chdir(run('git rev-parse --show-toplevel'))
 
     files = subprocess.check_output(['git', 'ls-tree', '-r', '-z', '--name-only', 'HEAD'])
-    test_pattern = re.compile(rb'add_test|define_c_test\|define_test_variants')
+    test_pattern = re.compile(rb'add_test|define_c_test|define_test_variants')
     dirs_with_tests = []
     for filename in files.split(b'\0'):
         path = Path(os.fsdecode(filename))
