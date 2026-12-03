@@ -937,7 +937,9 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
   table_lock_state_t *lock_state)
 {
     WT_DECL_RET;
+    WT_TXN *txn;
     TABLE *table;
+    uint32_t mod_count;
     u_int i, j;
     bool bound_set, evict_page, next, positioned;
 
@@ -1090,6 +1092,11 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
         break;
     case REMOVE:
         ++tinfo->remove;
+        txn = NULL;
+        if (intxn && iso_level == ISOLATION_SNAPSHOT &&
+          F_ISSET(tinfo->cursor, WT_CURSTD_BLIND_REMOVE))
+            txn = CUR2S(tinfo->cursor)->txn;
+        mod_count = txn == NULL ? 0 : txn->mod_count;
         switch (table->type) {
         case ROW:
             ret = row_remove(tinfo, positioned);
@@ -1099,11 +1106,9 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
             break;
         }
         if (ret == 0) {
-            /*
-             * Don't set positioned: it's unchanged from the previous state, but not necessarily
-             * set.
-             */
-            SNAP_TRACK(tinfo, REMOVE);
+            /* A no-op blind remove has no delete to verify at commit time. */
+            if (txn == NULL || txn->mod_count != mod_count)
+                SNAP_TRACK(tinfo, REMOVE);
         } else
             OP_FAILED(true);
         break;
