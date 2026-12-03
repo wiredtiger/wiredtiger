@@ -463,9 +463,17 @@ wts_verify_mirrored_truncate(TINFO *tinfo)
     /*
      * Verification only reads, so it must not hold back the stable timestamp: it can wait in
      * application eviction for the cache to drain, and the cache can only drain once the stable
-     * timestamp advances past this thread's last commit. Exclude the thread from the minimum
-     * committed timestamp while it verifies, then restore it to the current timestamp before it
-     * allocates its next commit timestamp, which will be larger.
+     * timestamp advances past this thread's last commit.
+     *
+     * The stable timestamp is set to one less than the minimum of the global timestamp and every
+     * thread's last commit timestamp. Setting this thread's value to the maximum timestamp means it
+     * can never be that minimum, so the thread stops holding stable back while it verifies. This is
+     * safe because the thread's last commit has already completed and the thread does not commit
+     * while verifying, so stable moving past its last commit affects nothing it does.
+     *
+     * Afterwards, restore the value to the current global timestamp. The thread's next commit
+     * timestamp is allocated from the global timestamp and is therefore larger, so stable again
+     * stays below the thread's next commit.
      */
     __wt_atomic_store_uint64_release(&tinfo->commit_ts, WT_TS_MAX);
     wts_verify_mirrors(g.wts_conn, NULL, tinfo);
