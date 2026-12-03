@@ -194,10 +194,12 @@ verify_workload(const model::kv_workload &workload, TEST_OPTS *opts, const std::
     std::vector<int> ret_model = workload.run(database);
 
     /* When we load the workload from WiredTiger, that would be after running recovery. */
-    database.restart();
+    database.restart_for_verification();
 
     /* Run the workload in WiredTiger. */
     testutil_recreate_dir(home.c_str());
+    if (database.is_disaggregated())
+        testutil_recreate_dir((home + DIR_DELIM_STR + "kv_home").c_str());
     std::vector<int> ret_wt = workload.run_in_wiredtiger(home.c_str(), env_config);
 
     /* Compare the return codes. */
@@ -205,7 +207,14 @@ verify_workload(const model::kv_workload &workload, TEST_OPTS *opts, const std::
 
     /* Open the database that we just created. */
     WT_CONNECTION *conn;
-    testutil_wiredtiger_open(opts, home.c_str(), env_config, nullptr, &conn, false);
+    if (database.is_disaggregated()) {
+        std::string verify_config =
+          model::join(env_config == nullptr ? "" : env_config, model::wt_disagg_config_string());
+        testutil_check(wiredtiger_open(home.c_str(), nullptr, verify_config.c_str(), &conn));
+        model::timestamp_t checkpoint_timestamp;
+        testutil_assert(model::wt_disagg_pick_up_latest_checkpoint(conn, checkpoint_timestamp));
+    } else
+        testutil_wiredtiger_open(opts, home.c_str(), env_config, nullptr, &conn, false);
 
     /* Verify. */
     std::vector<std::string> tables = model::wt_list_tables(conn);
