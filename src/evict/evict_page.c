@@ -771,7 +771,7 @@ err:
         }
 
         if (ebusy_only && ret != EBUSY)
-            WT_RET_PANIC(session, ret, "eviction failed when only EBUSY is allowed");
+            ret = __wt_panic(session, ret, "eviction failed when only EBUSY is allowed");
     }
 
 done:
