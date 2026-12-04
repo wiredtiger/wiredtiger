@@ -709,6 +709,9 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         self.assert_conflict(cursor)
 
         self.complete_step_down(15)
+        self.assertRaisesException(wiredtiger.WiredTigerError, lambda: self.step_back(cursor),
+            '/conflict with a prepared update/')
+        self.resolve(stable_prepare)
         self.assertEqual(self.step_back(cursor), 0)
         self.assertEqual(cursor.get_key(), self.key(3))
         cursor.set_value('new')
@@ -720,8 +723,6 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         read_cursor.close()
         self.session.rollback_transaction()
         cursor.close()
-        self.assertEqual(stable_prepare.rollback_transaction(), 0)
-        stable_prepare.close()
 
     # The walk returns an ingest key while stable is already blocked on a later prepared key. After
     # the step-down, the walk continues or reverses from the returned key without skipping stable.
@@ -740,11 +741,14 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
             self.assert_returns(cursor, rank, 'v')
 
         self.complete_step_down(15)
+        if not reverse:
+            self.assert_conflict(cursor)
+            self.resolve(stable_prepare)
         actual = self.walk_back(cursor) if reverse else self.rest_of_walk(cursor)
         self.session.rollback_transaction()
         cursor.close()
-        self.assertEqual(stable_prepare.rollback_transaction(), 0)
-        stable_prepare.close()
+        if reverse:
+            self.resolve(stable_prepare)
         expected = (3, 2, 1) if reverse else (5, 6)
         self.assertEqual(actual, [(self.key(r), 'v') for r in expected])
 

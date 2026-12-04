@@ -32,9 +32,8 @@ from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
 
 # A walk blocked on a stable prepared update, whose node then steps down, resumes from the key it
-# stopped at. The stable cursor is reopened on the follower's checkpoint like any other, which holds
-# no prepared update, so the walk returns the stopped key with its value from before the update.
-# The writer rolls back either before or after demotion.
+# stopped at once the writer rolls back. If the write is still prepared at demotion, the follower
+# walk remains blocked until rollback.
 @disagg_test_class
 class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     def conn_config(self):
@@ -61,10 +60,6 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
 
     test_name = __qualname__
     uri = f'layered:{test_name}'
-
-    def check_prepared_cleanup(self, session):
-        if not self.resolve_before_demotion:
-            self.assertEqual(session.rollback_transaction(), 0)
 
     def test_walk_blocked_across_step_down(self):
         self.set_global_ts(1, 1)
@@ -93,6 +88,10 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
         self.complete_step_down(15)
 
         restore_before = self.get_stat(wiredtiger.stat.conn.layered_curs_restore_walk)
+        if not self.resolve_before_demotion:
+            self.assertRaisesException(wiredtiger.WiredTigerError, step,
+                '/conflict with a prepared update/')
+            self.assertEqual(prepare_session.rollback_transaction(), 0)
         resumed = []
         while step() == 0:
             resumed.append((cursor.get_key(), cursor.get_value()))
@@ -104,10 +103,9 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
         cursor.reset()
         self.session.rollback_transaction()
         cursor.close()
-        self.check_prepared_cleanup(prepare_session)
         prepare_cursor.close()
         prepare_session.close()
-        self.assertEqual(restore_after, restore_before + 1)
+        self.assertGreater(restore_after, restore_before)
 
     # The walk blocks on a prepared update, then a reversal hits a prepare conflict on the key it
     # last returned, then the step-down completes. The walk then reverses on the follower, which
@@ -153,6 +151,10 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
             first.rollback_transaction()
         self.complete_step_down(32)
 
+        if not self.resolve_before_demotion:
+            self.assertRaisesException(wiredtiger.WiredTigerError, back,
+                '/conflict with a prepared update/')
+            self.assertEqual(first.rollback_transaction(), 0)
         returned = []
         while back() == 0:
             returned.append(cursor.get_key())
@@ -162,7 +164,6 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
         cursor.reset()
         self.session.rollback_transaction()
         cursor.close()
-        self.check_prepared_cleanup(first)
         first_cursor.close()
         first.close()
 

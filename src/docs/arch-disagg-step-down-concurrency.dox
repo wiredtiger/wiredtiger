@@ -155,8 +155,10 @@ The step-down schema epoch is also cleared during the step-down reconfiguration.
 # Goal: uninterrupted write availability during the concluding checkpoint
 
 Writes must remain available after the step-down timestamp is set, while the concluding checkpoint
-is prepared. Unlike readers, writers do not span the step-down reconfiguration: the application
-must stop serving writes before it and may resume them afterwards.
+is prepared. The application must stop serving writes during the step-down reconfiguration. An
+idle prepared row-store transaction may span demotion: before publishing the follower role,
+step-down copies stable-only prepared updates to ingest and records those copies in the owning
+transaction. This lets follower cursors see prepare conflicts until the owner resolves the writes.
 
 @anchor disagg-step-down-problem-straddlers
 ## Problem: the concluding checkpoint cannot wait for every ongoing transaction to finish normally

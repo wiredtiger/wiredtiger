@@ -381,6 +381,9 @@ class test_layered_async_stepdown26_search(LayeredStepdownMixin, wttest.WiredTig
 
         try:
             self.complete_step_down(15)
+            self.assertRaisesException(wiredtiger.WiredTigerError, step,
+                '/conflict with a prepared update/')
+            self.assertEqual(prepared.rollback_transaction(), 0)
             cursor.set_key(self.key(40))
             self.assertEqual(cursor.search_near() if self.near else cursor.search(), 0)
             self.assertEqual((cursor.get_key(), cursor.get_value()), (self.key(40), 'value40'))
@@ -390,6 +393,5 @@ class test_layered_async_stepdown26_search(LayeredStepdownMixin, wttest.WiredTig
         finally:
             self.session.rollback_transaction()
             cursor.close()
-            self.assertEqual(prepared.rollback_transaction(), 0)
             prepare_cursor.close()
             prepared.close()

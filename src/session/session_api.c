@@ -11,6 +11,21 @@
 static int __session_rollback_transaction(WT_SESSION *, const char *);
 
 /*
+ * __session_prepared_rollback_needs_timestamp --
+ *     Check whether an explicit rollback of the current transaction requires a timestamp.
+ */
+static bool
+__session_prepared_rollback_needs_timestamp(WT_SESSION_IMPL *session)
+{
+    WT_TXN *txn;
+
+    txn = session->txn;
+    return (F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&
+      !F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_ROLLBACK) &&
+      __wt_txn_has_stepdown_mirror(txn));
+}
+
+/*
  * __wti_session_notsup --
  *     Unsupported session method.
  */
@@ -327,6 +342,10 @@ __session_close(WT_SESSION *wt_session, const char *config)
     SESSION_API_CALL_PREPARE_ALLOWED(session, close, config, cfg, false);
     WT_UNUSED(cfg);
 
+    if (__session_prepared_rollback_needs_timestamp(session))
+        WT_ERR_MSG(session, EINVAL,
+          "resolve the prepared transaction mirrored at step-down before closing its session");
+
     WT_TRET(__wt_session_close_internal(session));
     session = NULL;
 
@@ -372,7 +391,7 @@ __wt_session_close_internal(WT_SESSION_IMPL *session)
 
     /* Rollback any active transaction. */
     if (F_ISSET(session->txn, WT_TXN_RUNNING))
-        WT_TRET(__session_rollback_transaction((WT_SESSION *)session, NULL));
+        WT_TRET(__wt_session_rollback_on_close(session));
 
     /*
      * Also release any pinned transaction ID from a non-transactional operation.
@@ -2170,29 +2189,39 @@ err:
 }
 
 /*
- * __session_rollback_transaction --
- *     WT_SESSION->rollback_transaction method.
+ * __session_rollback_transaction_int --
+ *     Roll back the current transaction, optionally during connection shutdown.
  */
 static int
-__session_rollback_transaction(WT_SESSION *wt_session, const char *config)
+__session_rollback_transaction_int(WT_SESSION_IMPL *session, const char *config, bool closing)
 {
+    WT_CONFIG_ITEM cval;
     WT_DECL_RET;
-    WT_SESSION_IMPL *session;
     WT_TXN *txn;
     wt_timestamp_t step_down_ts;
 
-    session = (WT_SESSION_IMPL *)wt_session;
     SESSION_API_CALL_PREPARE_ALLOWED(session, rollback_transaction, config, cfg, false);
     WT_STAT_CONN_INCR(session, txn_rollback);
 
     txn = session->txn;
+    WT_ERR(__wt_txn_context_check(session, true));
+
+    /* Reject this before resolution so the owner can retry with a timestamp. */
+    if (!closing && __session_prepared_rollback_needs_timestamp(session)) {
+        WT_ERR(__wt_config_gets(session, cfg, "rollback_timestamp", &cval));
+        if (cval.len == 0) {
+            ret = __wt_set_return(session, EINVAL);
+            __wt_err(session, ret,
+              "rollback_timestamp is required for a prepared transaction mirrored at step-down");
+            goto done;
+        }
+    }
+
     step_down_ts = WT_TS_NONE;
     if (F_ISSET(txn, WT_TXN_PREPARE)) {
         WT_STAT_CONN_INCR(session, txn_prepare_rollback);
         WT_STAT_CONN_DECR(session, txn_prepare_active);
     }
-
-    WT_ERR(__wt_txn_context_check(session, true));
 
     /* Only a prepared rollback can require recording the outcome in ingest. */
     if (F_ISSET(txn, WT_TXN_PREPARE) && __wt_conn_is_disagg(session))
@@ -2213,6 +2242,7 @@ err:
         WT_IGNORE_RET(__wt_panic(session, ret,
           "transactional error logged after transaction was prepared, failing the system"));
 
+done:
 #ifdef HAVE_CALL_LOG
     WT_TRET(__wt_call_log_rollback_transaction(session, config, ret));
 #endif
@@ -2220,6 +2250,26 @@ err:
     WT_CONN_CLOSE_ABORT(session, ret);
 #endif
     API_END_RET(session, ret);
+}
+
+/*
+ * __session_rollback_transaction --
+ *     WT_SESSION->rollback_transaction method.
+ */
+static int
+__session_rollback_transaction(WT_SESSION *wt_session, const char *config)
+{
+    return (__session_rollback_transaction_int((WT_SESSION_IMPL *)wt_session, config, false));
+}
+
+/*
+ * __wt_session_rollback_on_close --
+ *     Roll back without requiring a timestamp once closing cannot leave the transaction open.
+ */
+int
+__wt_session_rollback_on_close(WT_SESSION_IMPL *session)
+{
+    return (__session_rollback_transaction_int(session, NULL, true));
 }
 
 /*
