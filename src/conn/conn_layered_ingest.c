@@ -632,40 +632,137 @@ __layered_drop_prepared_transaction_ops(WT_SESSION_IMPL *session, WT_ITEM *key,
 }
 
 /*
+ * __layered_truncate_stable_gap --
+ *     Truncate the stable keys between two bounds. Either bound can be excluded.
+ */
+static int
+__layered_truncate_stable_gap(WT_SESSION_IMPL *session, WT_CURSOR *start, WT_CURSOR *stop,
+  const WT_ITEM *lo, bool lo_inclusive, const WT_ITEM *hi, bool hi_inclusive)
+{
+    WT_DECL_RET;
+    int cmp;
+
+    start->set_key(start, lo);
+    WT_ERR_NOTFOUND_OK(start->search_near(start, &cmp), true);
+    if (ret == 0 && (cmp < 0 || (cmp == 0 && !lo_inclusive)))
+        WT_ERR_NOTFOUND_OK(start->next(start), true);
+    if (ret == WT_NOTFOUND)
+        goto empty;
+
+    stop->set_key(stop, hi);
+    WT_ERR_NOTFOUND_OK(stop->search_near(stop, &cmp), true);
+    if (ret == 0 && (cmp > 0 || (cmp == 0 && !hi_inclusive)))
+        WT_ERR_NOTFOUND_OK(stop->prev(stop), true);
+    if (ret == WT_NOTFOUND)
+        goto empty;
+
+    /* Crossed cursors mean the gap is empty. */
+    WT_ERR(start->compare(start, stop, &cmp));
+    if (cmp > 0)
+        goto empty;
+
+    F_SET(session, WT_SESSION_INGEST_REPLAY);
+    ret = __wt_session_range_truncate(session, NULL, start, stop);
+    F_CLR(session, WT_SESSION_INGEST_REPLAY);
+    return (ret);
+
+empty:
+    ret = 0;
+err:
+    WT_TRET(start->reset(start));
+    WT_TRET(stop->reset(stop));
+    return (ret);
+}
+
+/*
  * __layered_apply_truncate_to_stable --
- *     Replay a single follower-recorded truncate against stable. This needs to be done after all
- *     older ingest updates have been drained.
+ *     Replay a follower truncate against stable, after all older ingest updates are drained.
+ *
+ * On a follower, a key that is in ingest is read from ingest, and the truncate list only hides keys
+ *     that are not. The follower truncate already wrote tombstones to ingest for the keys it
+ *     removed. So skip every key ingest has at the truncate timestamp, and truncate only the stable
+ *     keys between them. Ingest is used to find those keys because reconciliation can clear the
+ *     timestamps in stable, which hides which values are new.
  */
 static int
 __layered_apply_truncate_to_stable(WT_SESSION_IMPL *session, WT_TRUNCATE *t)
 {
+    WT_CURSOR *ingest_cursor, *trunc_start, *trunc_stop;
+    WT_DECL_CONF(WT_SESSION, begin_transaction, txn_conf);
+    WT_DECL_ITEM(gap_start);
     WT_DECL_RET;
+    WT_ITEM ingest_key;
+    WT_SESSION_IMPL *read_session;
+    int cmp;
+    char txn_cfg[128];
+    const char *open_cfg[] = {WT_CONFIG_BASE(session, WT_SESSION_open_cursor), "raw=true", NULL};
+    bool gap_start_inclusive;
+
+    ingest_cursor = trunc_start = trunc_stop = NULL;
+    read_session = NULL;
 
     WT_ASSERT(session, t->start_key.size > 0 && t->stop_key.size > 0);
     WT_ASSERT(session, t->start_ts > WT_TS_NONE);
     WT_ASSERT(session, t->durable_ts >= t->start_ts);
 
-    const char *open_cfg[] = {WT_CONFIG_BASE(session, WT_SESSION_open_cursor), "raw=true", NULL};
-    WT_CURSOR *trunc_start = NULL, *trunc_stop = NULL;
     WT_ERR(__wt_open_cursor(session, t->layered_table->stable_uri, NULL, open_cfg, &trunc_start));
     WT_ERR(__wt_open_cursor(session, t->layered_table->stable_uri, NULL, open_cfg, &trunc_stop));
-
-    trunc_start->set_key(trunc_start, &t->start_key);
-    trunc_stop->set_key(trunc_stop, &t->stop_key);
 
     session->replay_trunc_ctx.txn_id = t->txn_id;
     session->replay_trunc_ctx.commit_ts = t->start_ts;
     session->replay_trunc_ctx.durable_ts = t->durable_ts;
 
-    F_SET(session, WT_SESSION_INGEST_REPLAY);
-    ret = __wt_session_range_truncate(session, NULL, trunc_start, trunc_stop);
-    F_CLR(session, WT_SESSION_INGEST_REPLAY);
+    /*
+     * Read ingest at the truncate timestamp. Rounding up to oldest is fine, as nothing can read
+     * below oldest.
+     */
+    WT_ERR(__wt_open_internal_session(
+      S2C(session), "ingest-truncate-replay", false, 0, 0, &read_session));
+    WT_ERR(__wt_snprintf(txn_cfg, sizeof(txn_cfg),
+      "isolation=snapshot,read_timestamp=%" PRIx64 ",roundup_timestamps=(read=true)", t->start_ts));
+    API_CONF(read_session, WT_SESSION, begin_transaction, txn_cfg, txn_conf);
+    WT_ERR(__wt_txn_begin(read_session, txn_conf));
+    WT_ERR(
+      __wt_open_cursor(read_session, t->layered_table->ingest_uri, NULL, open_cfg, &ingest_cursor));
+
+    WT_ERR(__wt_scr_alloc(session, 0, &gap_start));
+    WT_ERR(__wt_buf_set(session, gap_start, t->start_key.data, t->start_key.size));
+    gap_start_inclusive = true;
+
+    ingest_cursor->set_key(ingest_cursor, &t->start_key);
+    WT_ERR_NOTFOUND_OK(ingest_cursor->search_near(ingest_cursor, &cmp), true);
+    if (ret == 0 && cmp < 0)
+        WT_ERR_NOTFOUND_OK(ingest_cursor->next(ingest_cursor), true);
+    while (ret == 0) {
+        WT_ERR(ingest_cursor->get_key(ingest_cursor, &ingest_key));
+        WT_ERR(__wt_compare(session, t->layered_table->collator, &ingest_key, &t->stop_key, &cmp));
+        if (cmp > 0)
+            break;
+
+        WT_ERR(__layered_truncate_stable_gap(
+          session, trunc_start, trunc_stop, gap_start, gap_start_inclusive, &ingest_key, false));
+        WT_ERR(__wt_buf_set(session, gap_start, ingest_key.data, ingest_key.size));
+        gap_start_inclusive = false;
+
+        WT_ERR_NOTFOUND_OK(ingest_cursor->next(ingest_cursor), true);
+    }
+    WT_ERR(__layered_truncate_stable_gap(
+      session, trunc_start, trunc_stop, gap_start, gap_start_inclusive, &t->stop_key, true));
 
 err:
+    if (ingest_cursor != NULL)
+        WT_TRET(ingest_cursor->close(ingest_cursor));
+    if (read_session != NULL) {
+        if (F_ISSET(read_session->txn, WT_TXN_RUNNING))
+            WT_TRET(__wt_txn_rollback(read_session, NULL, false, WT_TS_NONE));
+        API_CONF_END(read_session, txn_conf);
+        WT_TRET(__wt_session_close_internal(read_session));
+    }
     if (trunc_start != NULL)
         WT_TRET(trunc_start->close(trunc_start));
     if (trunc_stop != NULL)
         WT_TRET(trunc_stop->close(trunc_stop));
+    __wt_scr_free(session, &gap_start);
     return (ret);
 }
 
