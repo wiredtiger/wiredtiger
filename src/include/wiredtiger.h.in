@@ -8219,105 +8219,105 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
 #define	WT_STAT_CONN_DISAGG_CHECKPOINT_DEFER_ADOPT_WAIT	1657
 /*! disagg: unpublished schema operations canceled by a drop */
 #define	WT_STAT_CONN_DISAGG_SCHEMA_CANCELED		1658
-/*!
- * layered: Layered table cursor blind remove operations on a follower,
- * OTel type: otel_counter
- */
-#define	WT_STAT_CONN_LAYERED_CURS_BLIND_REMOVE_FOLLOWER	1659
-/*!
- * layered: Layered table cursor blind remove operations on a key already
- * removed locally, OTel type: otel_counter
- */
-#define	WT_STAT_CONN_LAYERED_CURS_BLIND_REMOVE_INGEST_DELETED	1660
 /*! layered: Layered table cursor insert operations */
-#define	WT_STAT_CONN_LAYERED_CURS_INSERT		1661
+#define	WT_STAT_CONN_LAYERED_CURS_INSERT		1659
 /*! layered: Layered table cursor modify operations */
-#define	WT_STAT_CONN_LAYERED_CURS_MODIFY		1662
+#define	WT_STAT_CONN_LAYERED_CURS_MODIFY		1660
 /*! layered: Layered table cursor next operations */
-#define	WT_STAT_CONN_LAYERED_CURS_NEXT			1663
+#define	WT_STAT_CONN_LAYERED_CURS_NEXT			1661
 /*! layered: Layered table cursor next operations from the ingest btrees */
-#define	WT_STAT_CONN_LAYERED_CURS_NEXT_INGEST		1664
+#define	WT_STAT_CONN_LAYERED_CURS_NEXT_INGEST		1662
 /*! layered: Layered table cursor next operations from the stable btrees */
-#define	WT_STAT_CONN_LAYERED_CURS_NEXT_STABLE		1665
+#define	WT_STAT_CONN_LAYERED_CURS_NEXT_STABLE		1663
 /*!
  * layered: Layered table cursor opens the stable btree for the first
  * time
  */
-#define	WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE		1666
+#define	WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE		1664
 /*! layered: Layered table cursor prev operations */
-#define	WT_STAT_CONN_LAYERED_CURS_PREV			1667
+#define	WT_STAT_CONN_LAYERED_CURS_PREV			1665
 /*! layered: Layered table cursor prev operations from the ingest btrees */
-#define	WT_STAT_CONN_LAYERED_CURS_PREV_INGEST		1668
+#define	WT_STAT_CONN_LAYERED_CURS_PREV_INGEST		1666
 /*! layered: Layered table cursor prev operations from the stable btrees */
-#define	WT_STAT_CONN_LAYERED_CURS_PREV_STABLE		1669
+#define	WT_STAT_CONN_LAYERED_CURS_PREV_STABLE		1667
 /*! layered: Layered table cursor remove operations */
-#define	WT_STAT_CONN_LAYERED_CURS_REMOVE		1670
+#define	WT_STAT_CONN_LAYERED_CURS_REMOVE		1668
 /*!
  * layered: Layered table cursor reopens the stable btree (role change or
  * checkpoint advance)
  */
-#define	WT_STAT_CONN_LAYERED_CURS_REOPEN_STABLE		1671
+#define	WT_STAT_CONN_LAYERED_CURS_REOPEN_STABLE		1669
 /*! layered: Layered table cursor search near operations */
-#define	WT_STAT_CONN_LAYERED_CURS_SEARCH_NEAR		1672
+#define	WT_STAT_CONN_LAYERED_CURS_SEARCH_NEAR		1670
 /*!
  * layered: Layered table cursor search near operations from the ingest
  * btrees
  */
-#define	WT_STAT_CONN_LAYERED_CURS_SEARCH_NEAR_INGEST	1673
+#define	WT_STAT_CONN_LAYERED_CURS_SEARCH_NEAR_INGEST	1671
 /*!
  * layered: Layered table cursor search near operations from the stable
  * btrees
  */
-#define	WT_STAT_CONN_LAYERED_CURS_SEARCH_NEAR_STABLE	1674
+#define	WT_STAT_CONN_LAYERED_CURS_SEARCH_NEAR_STABLE	1672
 /*! layered: Layered table cursor search operations */
-#define	WT_STAT_CONN_LAYERED_CURS_SEARCH		1675
+#define	WT_STAT_CONN_LAYERED_CURS_SEARCH		1673
 /*! layered: Layered table cursor search operations from the ingest btrees */
-#define	WT_STAT_CONN_LAYERED_CURS_SEARCH_INGEST		1676
+#define	WT_STAT_CONN_LAYERED_CURS_SEARCH_INGEST		1674
 /*! layered: Layered table cursor search operations from the stable btrees */
-#define	WT_STAT_CONN_LAYERED_CURS_SEARCH_STABLE		1677
+#define	WT_STAT_CONN_LAYERED_CURS_SEARCH_STABLE		1675
 /*! layered: Layered table cursor stable open raced a checkpoint pickup */
-#define	WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE_CKPT_PICKUP_RACE	1678
+#define	WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE_CKPT_PICKUP_RACE	1676
 /*!
  * layered: Layered table cursor stable open refused to preserve a
  * transaction snapshot
  */
-#define	WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE_REFUSED	1679
+#define	WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE_REFUSED	1677
 /*!
  * layered: Layered table cursor stable open retried after racing a step-
  * down
  */
-#define	WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE_STEPDOWN_RACE	1680
+#define	WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE_STEPDOWN_RACE	1678
 /*! layered: Layered table cursor update operations */
-#define	WT_STAT_CONN_LAYERED_CURS_UPDATE		1681
+#define	WT_STAT_CONN_LAYERED_CURS_UPDATE		1679
 /*!
  * layered: Layered table cursor walk restoration attempts after prepare
  * conflicts
  */
-#define	WT_STAT_CONN_LAYERED_CURS_RESTORE_WALK		1682
+#define	WT_STAT_CONN_LAYERED_CURS_RESTORE_WALK		1680
 /*! layered: Layered table live stable open refused on a follower */
-#define	WT_STAT_CONN_LAYERED_STABLE_LIVE_OPEN_REFUSED	1683
+#define	WT_STAT_CONN_LAYERED_STABLE_LIVE_OPEN_REFUSED	1681
 /*!
  * layered: Layered table stable values beginning with the tombstone byte
  * sequence and ending with a non-tombstone byte
  */
-#define	WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_PREFIX	1684
+#define	WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_PREFIX	1682
 /*!
  * layered: Layered table stable values beginning with the tombstone byte
  * sequence and ending with a tombstone byte
  */
-#define	WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_SUFFIX	1685
+#define	WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_SUFFIX	1683
 /*!
  * layered: Layered table stable values equal to the tombstone byte
  * sequence
  */
-#define	WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE	1686
+#define	WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE	1684
 /*! layered: Layered table stable values equal to three tombstone bytes */
-#define	WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_X3	1687
+#define	WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_X3	1685
 /*!
  * layered: checkpoints performed on this table by the layered table
  * manager
  */
-#define	WT_STAT_CONN_LAYERED_TABLE_MANAGER_CHECKPOINTS	1688
+#define	WT_STAT_CONN_LAYERED_TABLE_MANAGER_CHECKPOINTS	1686
+/*!
+ * layered: cursor blind remove operations on a follower, OTel type:
+ * otel_counter
+ */
+#define	WT_STAT_CONN_LAYERED_CURS_BLIND_REMOVE_FOLLOWER	1687
+/*!
+ * layered: cursor blind remove operations on a key already removed
+ * locally, OTel type: otel_counter
+ */
+#define	WT_STAT_CONN_LAYERED_CURS_BLIND_REMOVE_INGEST_DELETED	1688
 /*! layered: disagg pick up checkpoints failed */
 #define	WT_STAT_CONN_LAYERED_TABLE_MANAGER_CHECKPOINTS_DISAGG_PICK_UP_FAILED	1689
 /*! layered: disagg pick up checkpoints succeeded */
@@ -10576,105 +10576,105 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
  * size
  */
 #define	WT_STAT_DSRC_CURSOR_WRITE_EXCEEDS_DISAGG_PAGE_LIMIT	2332
-/*!
- * layered: Layered table cursor blind remove operations on a follower,
- * OTel type: otel_counter
- */
-#define	WT_STAT_DSRC_LAYERED_CURS_BLIND_REMOVE_FOLLOWER	2333
-/*!
- * layered: Layered table cursor blind remove operations on a key already
- * removed locally, OTel type: otel_counter
- */
-#define	WT_STAT_DSRC_LAYERED_CURS_BLIND_REMOVE_INGEST_DELETED	2334
 /*! layered: Layered table cursor insert operations */
-#define	WT_STAT_DSRC_LAYERED_CURS_INSERT		2335
+#define	WT_STAT_DSRC_LAYERED_CURS_INSERT		2333
 /*! layered: Layered table cursor modify operations */
-#define	WT_STAT_DSRC_LAYERED_CURS_MODIFY		2336
+#define	WT_STAT_DSRC_LAYERED_CURS_MODIFY		2334
 /*! layered: Layered table cursor next operations */
-#define	WT_STAT_DSRC_LAYERED_CURS_NEXT			2337
+#define	WT_STAT_DSRC_LAYERED_CURS_NEXT			2335
 /*! layered: Layered table cursor next operations from the ingest btrees */
-#define	WT_STAT_DSRC_LAYERED_CURS_NEXT_INGEST		2338
+#define	WT_STAT_DSRC_LAYERED_CURS_NEXT_INGEST		2336
 /*! layered: Layered table cursor next operations from the stable btrees */
-#define	WT_STAT_DSRC_LAYERED_CURS_NEXT_STABLE		2339
+#define	WT_STAT_DSRC_LAYERED_CURS_NEXT_STABLE		2337
 /*!
  * layered: Layered table cursor opens the stable btree for the first
  * time
  */
-#define	WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE		2340
+#define	WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE		2338
 /*! layered: Layered table cursor prev operations */
-#define	WT_STAT_DSRC_LAYERED_CURS_PREV			2341
+#define	WT_STAT_DSRC_LAYERED_CURS_PREV			2339
 /*! layered: Layered table cursor prev operations from the ingest btrees */
-#define	WT_STAT_DSRC_LAYERED_CURS_PREV_INGEST		2342
+#define	WT_STAT_DSRC_LAYERED_CURS_PREV_INGEST		2340
 /*! layered: Layered table cursor prev operations from the stable btrees */
-#define	WT_STAT_DSRC_LAYERED_CURS_PREV_STABLE		2343
+#define	WT_STAT_DSRC_LAYERED_CURS_PREV_STABLE		2341
 /*! layered: Layered table cursor remove operations */
-#define	WT_STAT_DSRC_LAYERED_CURS_REMOVE		2344
+#define	WT_STAT_DSRC_LAYERED_CURS_REMOVE		2342
 /*!
  * layered: Layered table cursor reopens the stable btree (role change or
  * checkpoint advance)
  */
-#define	WT_STAT_DSRC_LAYERED_CURS_REOPEN_STABLE		2345
+#define	WT_STAT_DSRC_LAYERED_CURS_REOPEN_STABLE		2343
 /*! layered: Layered table cursor search near operations */
-#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH_NEAR		2346
+#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH_NEAR		2344
 /*!
  * layered: Layered table cursor search near operations from the ingest
  * btrees
  */
-#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH_NEAR_INGEST	2347
+#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH_NEAR_INGEST	2345
 /*!
  * layered: Layered table cursor search near operations from the stable
  * btrees
  */
-#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH_NEAR_STABLE	2348
+#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH_NEAR_STABLE	2346
 /*! layered: Layered table cursor search operations */
-#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH		2349
+#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH		2347
 /*! layered: Layered table cursor search operations from the ingest btrees */
-#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH_INGEST		2350
+#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH_INGEST		2348
 /*! layered: Layered table cursor search operations from the stable btrees */
-#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH_STABLE		2351
+#define	WT_STAT_DSRC_LAYERED_CURS_SEARCH_STABLE		2349
 /*! layered: Layered table cursor stable open raced a checkpoint pickup */
-#define	WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE_CKPT_PICKUP_RACE	2352
+#define	WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE_CKPT_PICKUP_RACE	2350
 /*!
  * layered: Layered table cursor stable open refused to preserve a
  * transaction snapshot
  */
-#define	WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE_REFUSED	2353
+#define	WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE_REFUSED	2351
 /*!
  * layered: Layered table cursor stable open retried after racing a step-
  * down
  */
-#define	WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE_STEPDOWN_RACE	2354
+#define	WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE_STEPDOWN_RACE	2352
 /*! layered: Layered table cursor update operations */
-#define	WT_STAT_DSRC_LAYERED_CURS_UPDATE		2355
+#define	WT_STAT_DSRC_LAYERED_CURS_UPDATE		2353
 /*!
  * layered: Layered table cursor walk restoration attempts after prepare
  * conflicts
  */
-#define	WT_STAT_DSRC_LAYERED_CURS_RESTORE_WALK		2356
+#define	WT_STAT_DSRC_LAYERED_CURS_RESTORE_WALK		2354
 /*! layered: Layered table live stable open refused on a follower */
-#define	WT_STAT_DSRC_LAYERED_STABLE_LIVE_OPEN_REFUSED	2357
+#define	WT_STAT_DSRC_LAYERED_STABLE_LIVE_OPEN_REFUSED	2355
 /*!
  * layered: Layered table stable values beginning with the tombstone byte
  * sequence and ending with a non-tombstone byte
  */
-#define	WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_PREFIX	2358
+#define	WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_PREFIX	2356
 /*!
  * layered: Layered table stable values beginning with the tombstone byte
  * sequence and ending with a tombstone byte
  */
-#define	WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_SUFFIX	2359
+#define	WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_SUFFIX	2357
 /*!
  * layered: Layered table stable values equal to the tombstone byte
  * sequence
  */
-#define	WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE	2360
+#define	WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE	2358
 /*! layered: Layered table stable values equal to three tombstone bytes */
-#define	WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_X3	2361
+#define	WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_X3	2359
 /*!
  * layered: checkpoints performed on this table by the layered table
  * manager
  */
-#define	WT_STAT_DSRC_LAYERED_TABLE_MANAGER_CHECKPOINTS	2362
+#define	WT_STAT_DSRC_LAYERED_TABLE_MANAGER_CHECKPOINTS	2360
+/*!
+ * layered: cursor blind remove operations on a follower, OTel type:
+ * otel_counter
+ */
+#define	WT_STAT_DSRC_LAYERED_CURS_BLIND_REMOVE_FOLLOWER	2361
+/*!
+ * layered: cursor blind remove operations on a key already removed
+ * locally, OTel type: otel_counter
+ */
+#define	WT_STAT_DSRC_LAYERED_CURS_BLIND_REMOVE_INGEST_DELETED	2362
 /*! layered: disagg pick up checkpoints failed */
 #define	WT_STAT_DSRC_LAYERED_TABLE_MANAGER_CHECKPOINTS_DISAGG_PICK_UP_FAILED	2363
 /*! layered: disagg pick up checkpoints succeeded */
