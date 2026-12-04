@@ -127,8 +127,8 @@ setup_bm(std::shared_ptr<mock_session> &session, WT_BM *bm, const std::string &f
 
     /*
      * Manually set all the methods in WT_BM. The block manager's open function also initializes the
-     * block manager methods, however it opens the underlying file as well, which reaches beyond
-     * the block manager module. This violates the testing layer concept as we would be technically
+     * block manager methods, however it opens the underlying file as well, which reaches beyond the
+     * block manager module. This violates the testing layer concept as we would be technically
      * testing a whole other module. Therefore we have chosen to manually set up the block manager
      * instead.
      */
