@@ -955,7 +955,6 @@ struct __wt_connection_stats {
     int64_t cursor_equals_error;
     int64_t cursor_get_key_error;
     int64_t cursor_get_value_error;
-    int64_t cursor_insert;
     int64_t cursor_insert_error;
     int64_t cursor_insert_bytes;
     int64_t cursor_largest_key_error;
@@ -1003,6 +1002,7 @@ struct __wt_connection_stats {
     int64_t cursor_update_bytes_changed;
     int64_t cursor_write_exceeds_disagg_page_limit;
     int64_t cursor_reopen;
+    int64_t cursor_insert;
     int64_t cursor_next_raw_kv_batch_allocations;
     int64_t cursor_next_raw_kv_batch_requested;
     int64_t cursor_next_raw_kv_batch_result;

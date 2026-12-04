@@ -3395,7 +3395,6 @@ static const char *const __stats_connection_desc[] = {
   "cursor: cursor equals calls that return an error",
   "cursor: cursor get key calls that return an error",
   "cursor: cursor get value calls that return an error",
-  "cursor: cursor insert calls",
   "cursor: cursor insert calls that return an error",
   "cursor: cursor insert key and value bytes",
   "cursor: cursor largest key calls that return an error",
@@ -3443,6 +3442,7 @@ static const char *const __stats_connection_desc[] = {
   "cursor: cursor update value size change",
   "cursor: cursor writes rejected for exceeding the maximum disaggregated page size",
   "cursor: cursors reused from cache",
+  "cursor: insert calls",
   "cursor: number of memory allocations performed in service of cursor next raw key value batch",
   "cursor: number of results requested by callers of cursor next raw key value batch",
   "cursor: number of results returned by cursor next raw key value batch",
@@ -7125,7 +7125,6 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->cursor_equals_error += WT_STAT_CONN_READ(from, cursor_equals_error);
     to->cursor_get_key_error += WT_STAT_CONN_READ(from, cursor_get_key_error);
     to->cursor_get_value_error += WT_STAT_CONN_READ(from, cursor_get_value_error);
-    to->cursor_insert += WT_STAT_CONN_READ(from, cursor_insert);
     to->cursor_insert_error += WT_STAT_CONN_READ(from, cursor_insert_error);
     to->cursor_insert_bytes += WT_STAT_CONN_READ(from, cursor_insert_bytes);
     to->cursor_largest_key_error += WT_STAT_CONN_READ(from, cursor_largest_key_error);
@@ -7174,6 +7173,7 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->cursor_write_exceeds_disagg_page_limit +=
       WT_STAT_CONN_READ(from, cursor_write_exceeds_disagg_page_limit);
     to->cursor_reopen += WT_STAT_CONN_READ(from, cursor_reopen);
+    to->cursor_insert += WT_STAT_CONN_READ(from, cursor_insert);
     to->cursor_next_raw_kv_batch_allocations +=
       WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch_allocations);
     to->cursor_next_raw_kv_batch_requested +=
