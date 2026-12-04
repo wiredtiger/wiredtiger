@@ -1084,8 +1084,6 @@ struct __wt_connection_stats {
     int64_t disagg_ingest_create_on_open_time;
     int64_t disagg_checkpoint_defer_adopt_wait;
     int64_t disagg_schema_canceled;
-    int64_t layered_curs_blind_remove_follower;
-    int64_t layered_curs_blind_remove_ingest_deleted;
     int64_t layered_curs_insert;
     int64_t layered_curs_modify;
     int64_t layered_curs_next;
@@ -1114,6 +1112,8 @@ struct __wt_connection_stats {
     int64_t layered_curs_stable_value_tombstone;
     int64_t layered_curs_stable_value_tombstone_x3;
     int64_t layered_table_manager_checkpoints;
+    int64_t layered_curs_blind_remove_follower;
+    int64_t layered_curs_blind_remove_ingest_deleted;
     int64_t layered_table_manager_checkpoints_disagg_pick_up_failed;
     int64_t layered_table_manager_checkpoints_disagg_pick_up_succeed;
     int64_t layered_truncate_ingest_tombstones_written;
@@ -1899,8 +1899,6 @@ struct __wt_dsrc_stats {
     int64_t cursor_update_bytes;
     int64_t cursor_update_bytes_changed;
     int64_t cursor_write_exceeds_disagg_page_limit;
-    int64_t layered_curs_blind_remove_follower;
-    int64_t layered_curs_blind_remove_ingest_deleted;
     int64_t layered_curs_insert;
     int64_t layered_curs_modify;
     int64_t layered_curs_next;
@@ -1929,6 +1927,8 @@ struct __wt_dsrc_stats {
     int64_t layered_curs_stable_value_tombstone;
     int64_t layered_curs_stable_value_tombstone_x3;
     int64_t layered_table_manager_checkpoints;
+    int64_t layered_curs_blind_remove_follower;
+    int64_t layered_curs_blind_remove_ingest_deleted;
     int64_t layered_table_manager_checkpoints_disagg_pick_up_failed;
     int64_t layered_table_manager_checkpoints_disagg_pick_up_succeed;
     int64_t layered_truncate_ingest_tombstones_written;
