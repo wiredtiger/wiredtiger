@@ -64,6 +64,7 @@ kv_workload_generator_spec::kv_workload_generator_spec()
 {
     /* Disagg may be enabled by adding -G disaggregated=1 as a command line argument. */
     disaggregated = 0;
+    follower = 0;
 
     min_tables = 3;
     max_tables = 10;
@@ -405,6 +406,25 @@ kv_workload_generator::create_table()
 }
 
 /*
+ * kv_workload_generator::seed_follower --
+ *     Populate the tables as leader, then reopen from the closing checkpoint as a follower.
+ */
+void
+kv_workload_generator::seed_follower(timestamp_t stable)
+{
+    for (const auto &table : _tables_list) {
+        txn_id_t txn_id = ++_last_txn_id;
+        data_value key = generate_key(table);
+        table->update_key(key);
+        _workload << operation::begin_transaction(txn_id)
+                  << operation::insert(table->id(), txn_id, key, generate_value(table))
+                  << operation::commit_transaction(txn_id, stable);
+    }
+    _workload << operation::set_stable_timestamp(stable)
+              << operation::restart_switch_role(kv_database_role::follower);
+}
+
+/*
  * kv_workload_transaction_ptr --
  *     Generate a random transaction.
  */
@@ -515,6 +535,7 @@ kv_workload_generator::run()
      * the keys and emit them together.
      */
     std::string database_config;
+    bool follower = false;
     if (_random.next_float() < _spec.disaggregated) {
         _database_config.disaggregated = true;
         database_config = join(database_config, "disaggregated=true");
@@ -534,6 +555,17 @@ kv_workload_generator::run()
 
         /* FIXME-WT-15040 Prepared transactions are not yet supported. */
         _spec.prepared_transaction = 0;
+
+        follower = _spec.follower > 0 && _random.next_float() < _spec.follower;
+        if (follower) {
+            /* Recovery would discard follower writes until a leader publishes a checkpoint. */
+            _spec.checkpoint_crash = 0;
+            _spec.crash = 0;
+            _spec.restart = 0;
+
+            /* FIXME-WT-19240 A follower truncate can lose a later insert across step-up. */
+            _spec.truncate = 0;
+        }
     }
     if (_random.next_float() < _spec.conn_logging) {
         _database_config.logging = true;
@@ -546,6 +578,11 @@ kv_workload_generator::run()
     uint64_t num_tables = _random.next_uint64(_spec.min_tables, _spec.max_tables);
     for (uint64_t i = 0; i < num_tables; i++)
         create_table();
+
+    /* Keep the role change outside the sequences that get interleaved. */
+    const timestamp_t seed_stable = follower ? 1 : k_timestamp_none;
+    if (follower)
+        seed_follower(seed_stable);
 
     /*
      * Start by generating a serialized workload. The workload contains operation sequences in
@@ -578,7 +615,7 @@ kv_workload_generator::run()
      */
     uint64_t num_sequences = _random.next_uint64(_spec.min_sequences, _spec.max_sequences);
     bool has_checkpoint = false;
-    bool has_stable_timestamp = false;
+    bool has_stable_timestamp = follower;
     for (uint64_t i = 0; i < num_sequences; i++)
         probability_switch(_random.next_float())
         {
@@ -684,7 +721,7 @@ kv_workload_generator::run()
         }
 
     /* Ensure that the stable timestamp is set for disaggregated storage. */
-    if (_database_config.disaggregated && !has_stable_timestamp) {
+    if (_database_config.disaggregated && (!has_stable_timestamp || follower)) {
         kv_workload_sequence_ptr p = std::make_shared<kv_workload_sequence>(
           _sequences.size(), kv_workload_sequence_type::set_stable_timestamp);
         *p << operation::set_stable_timestamp(k_timestamp_none); /* Placeholder. */
@@ -758,9 +795,9 @@ kv_workload_generator::run()
     timestamp_t last = first + step;
 
     timestamp_t ckpt_oldest = k_timestamp_none;
-    timestamp_t ckpt_stable = k_timestamp_none;
+    timestamp_t ckpt_stable = seed_stable;
     timestamp_t oldest = k_timestamp_none;
-    timestamp_t stable = k_timestamp_none;
+    timestamp_t stable = seed_stable;
 
     for (sequence_traversal t(_sequences, barrier_fn); t.has_more(); t.complete_all()) {
         for (sequence_state *s : t.runnable()) {
@@ -780,7 +817,7 @@ kv_workload_generator::run()
             }
 
             /* Simulate how checkpoints, crashes, and restarts manipulate the timestamps. */
-            if (s->sequence->type() == kv_workload_sequence_type::checkpoint ||
+            if ((!follower && s->sequence->type() == kv_workload_sequence_type::checkpoint) ||
               s->sequence->type() == kv_workload_sequence_type::restart ||
               s->sequence->type() == kv_workload_sequence_type::rollback_to_stable ||
               recoverable_checkpoint_crash) {

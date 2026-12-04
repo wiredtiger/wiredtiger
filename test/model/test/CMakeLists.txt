@@ -42,6 +42,10 @@ create_test_executable(test_model_workload
     LIBS wiredtiger_model wiredtiger_model_test_common
     CXX NO_TEST_UTIL
 )
+if(TARGET wiredtiger_palite)
+    add_dependencies(test_model_workload wiredtiger_palite)
+    target_compile_definitions(test_model_workload PRIVATE HAVE_PALITE)
+endif()
 
 # The test script.
 add_custom_command(

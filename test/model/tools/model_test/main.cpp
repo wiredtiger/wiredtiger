@@ -109,7 +109,7 @@ run_and_verify(std::shared_ptr<model::kv_workload> workload, const std::string &
         ret_model = workload->run(database);
 
         /* When we load the workload from WiredTiger, that would be after running recovery. */
-        database.restart();
+        database.restart_for_verification();
     } catch (model::known_issue_exception &e) {
         std::cerr << "Warning: Reproduced known WiredTiger issue " << e.issue()
                   << " (skip the rest of the test)" << std::endl;
@@ -279,6 +279,7 @@ update_spec(model::kv_workload_generator_spec &spec, std::string &conn_config,
         UPDATE_SPEC_START;
 
         UPDATE_SPEC(disaggregated, float);
+        UPDATE_SPEC(follower, float);
 
         UPDATE_SPEC(min_tables, uint64);
         UPDATE_SPEC(max_tables, uint64);
@@ -643,7 +644,7 @@ reduce_counterexample(std::shared_ptr<model::kv_workload> workload, const std::s
 
             /* Operations that clear the transaction state. */
             if (std::holds_alternative<model::operation::crash>(op.operation) ||
-              std::holds_alternative<model::operation::restart>(op.operation))
+              model::operation::is_restart(op.operation))
                 txn_to_sequence.clear();
         }
     }
