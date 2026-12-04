@@ -95,10 +95,20 @@ class test_layered_async_stepdown15(LayeredStepdownMixin, wttest.WiredTigerTestC
         session_b = conn_b.open_session('')
         session_b.create(self.term_uri, self.table_config)
         cursor_b = session_b.open_cursor(self.term_uri, None, None)
-        for ts in (2, 3):
+        session_b.begin_transaction()
+        cursor_b['k'] = 'v2'
+        session_b.commit_transaction('commit_timestamp=' + self.timestamp_str(2))
+
+        # Advance this node's transaction ids well past the other node's.
+        for i in range(2000):
             session_b.begin_transaction()
-            cursor_b['k'] = f'v{ts}'
-            session_b.commit_transaction('commit_timestamp=' + self.timestamp_str(ts))
+            cursor_b['burn'] = str(i)
+            session_b.commit_transaction('commit_timestamp=' + self.timestamp_str(2))
+        session_b.begin_transaction()
+        cursor_b['k'] = 'v3'
+        cursor_b.set_key('burn')
+        self.assertEqual(cursor_b.remove(), 0)
+        session_b.commit_transaction('commit_timestamp=' + self.timestamp_str(3))
         cursor_b.close()
         conn_b.set_timestamp('oldest_timestamp=' + self.timestamp_str(1) +
             ',stable_timestamp=' + self.timestamp_str(3))
@@ -194,6 +204,13 @@ class test_layered_async_stepdown15(LayeredStepdownMixin, wttest.WiredTigerTestC
         refused = self.conn_stat(stat.conn.layered_curs_open_stable_refused)
         rcur = rsession.open_cursor(self.uri, None, None)
         self.check_view(rcur, snapshot, [k for k in model if k not in snapshot])
+
+        # A table only the earlier leader wrote is served from that leader's checkpoint, all of
+        # which predates the snapshot.
+        if self.followed_before:
+            tcur = rsession.open_cursor(self.term_uri, None, None)
+            self.check_view(tcur, {'k': 'v3'}, [])
+            tcur.close()
         self.assertEqual(self.conn_stat(stat.conn.layered_curs_open_stable_refused), refused)
 
         # The next transaction on the same cursor reads everything committed.
