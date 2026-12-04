@@ -358,44 +358,44 @@ static const char *const __stats_dsrc_desc[] = {
   "cursor: update key and value bytes",
   "cursor: update value size change",
   "cursor: writes rejected for exceeding the maximum disaggregated page size",
+  "layered: Layered table cursor insert operations",
+  "layered: Layered table cursor modify operations",
+  "layered: Layered table cursor next operations",
+  "layered: Layered table cursor next operations from the ingest btrees",
+  "layered: Layered table cursor next operations from the stable btrees",
+  "layered: Layered table cursor opens the stable btree for the first time",
+  "layered: Layered table cursor prev operations",
+  "layered: Layered table cursor prev operations from the ingest btrees",
+  "layered: Layered table cursor prev operations from the stable btrees",
+  "layered: Layered table cursor remove operations",
+  "layered: Layered table cursor reopens the stable btree (role change or checkpoint advance)",
+  "layered: Layered table cursor search near operations",
+  "layered: Layered table cursor search near operations from the ingest btrees",
+  "layered: Layered table cursor search near operations from the stable btrees",
+  "layered: Layered table cursor search operations",
+  "layered: Layered table cursor search operations from the ingest btrees",
+  "layered: Layered table cursor search operations from the stable btrees",
+  "layered: Layered table cursor stable open raced a checkpoint pickup",
+  "layered: Layered table cursor stable open refused to preserve a transaction snapshot",
+  "layered: Layered table cursor stable open retried after racing a step-down",
+  "layered: Layered table cursor update operations",
+  "layered: Layered table cursor walk restoration attempts after prepare conflicts",
+  "layered: Layered table live stable open refused on a follower",
+  "layered: Layered table stable values beginning with the tombstone byte sequence and ending with "
+  "a non-tombstone byte",
+  "layered: Layered table stable values beginning with the tombstone byte sequence and ending with "
+  "a tombstone byte",
+  "layered: Layered table stable values equal to the tombstone byte sequence",
+  "layered: Layered table stable values equal to three tombstone bytes",
   "layered: checkpoints performed on this table by the layered table manager",
   "layered: cursor blind remove operations on a follower",
   "layered: cursor blind remove operations on a key already removed locally",
-  "layered: cursor insert operations",
-  "layered: cursor modify operations",
-  "layered: cursor next operations",
-  "layered: cursor next operations from the ingest btrees",
-  "layered: cursor next operations from the stable btrees",
-  "layered: cursor opens the stable btree for the first time",
-  "layered: cursor prev operations",
-  "layered: cursor prev operations from the ingest btrees",
-  "layered: cursor prev operations from the stable btrees",
-  "layered: cursor remove operations",
-  "layered: cursor reopens the stable btree (role change or checkpoint advance)",
-  "layered: cursor search near operations",
-  "layered: cursor search near operations from the ingest btrees",
-  "layered: cursor search near operations from the stable btrees",
-  "layered: cursor search operations",
-  "layered: cursor search operations from the ingest btrees",
-  "layered: cursor search operations from the stable btrees",
-  "layered: cursor stable open raced a checkpoint pickup",
-  "layered: cursor stable open refused to preserve a transaction snapshot",
-  "layered: cursor stable open retried after racing a step-down",
-  "layered: cursor update operations",
-  "layered: cursor walk restoration attempts after prepare conflicts",
   "layered: disagg pick up checkpoints failed",
   "layered: disagg pick up checkpoints succeeded",
   "layered: follower truncate ingest tombstones written",
   "layered: how many log applications the layered table manager applied on this tree",
   "layered: how many log applications the layered table manager skipped on this tree",
   "layered: how many previously-applied LSNs the layered table manager skipped on this tree",
-  "layered: live stable open refused on a follower",
-  "layered: stable values beginning with the tombstone byte sequence and ending with a "
-  "non-tombstone byte",
-  "layered: stable values beginning with the tombstone byte sequence and ending with a tombstone "
-  "byte",
-  "layered: stable values equal to the tombstone byte sequence",
-  "layered: stable values equal to three tombstone bytes",
   "layered: the number of times the truncate list was searched",
   "layered: the number of times truncate list garbage collection ran with a valid prune timestamp",
   "layered: the number of truncate list entries removed by garbage collection",
@@ -875,7 +875,6 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CURSOR_UPDATE_BYTES,
   WT_STAT_DSRC_CURSOR_UPDATE_BYTES_CHANGED,
   WT_STAT_DSRC_CURSOR_WRITE_EXCEEDS_DISAGG_PAGE_LIMIT,
-  WT_STAT_DSRC_LAYERED_TABLE_MANAGER_CHECKPOINTS,
   WT_STAT_DSRC_LAYERED_CURS_INSERT,
   WT_STAT_DSRC_LAYERED_CURS_MODIFY,
   WT_STAT_DSRC_LAYERED_CURS_NEXT,
@@ -898,17 +897,18 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_LAYERED_CURS_OPEN_STABLE_STEPDOWN_RACE,
   WT_STAT_DSRC_LAYERED_CURS_UPDATE,
   WT_STAT_DSRC_LAYERED_CURS_RESTORE_WALK,
+  WT_STAT_DSRC_LAYERED_STABLE_LIVE_OPEN_REFUSED,
+  WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_PREFIX,
+  WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_SUFFIX,
+  WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE,
+  WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_X3,
+  WT_STAT_DSRC_LAYERED_TABLE_MANAGER_CHECKPOINTS,
   WT_STAT_DSRC_LAYERED_TABLE_MANAGER_CHECKPOINTS_DISAGG_PICK_UP_FAILED,
   WT_STAT_DSRC_LAYERED_TABLE_MANAGER_CHECKPOINTS_DISAGG_PICK_UP_SUCCEED,
   WT_STAT_DSRC_LAYERED_TRUNCATE_INGEST_TOMBSTONES_WRITTEN,
   WT_STAT_DSRC_LAYERED_TABLE_MANAGER_LOGOPS_APPLIED,
   WT_STAT_DSRC_LAYERED_TABLE_MANAGER_LOGOPS_SKIPPED,
   WT_STAT_DSRC_LAYERED_TABLE_MANAGER_SKIP_LSN,
-  WT_STAT_DSRC_LAYERED_STABLE_LIVE_OPEN_REFUSED,
-  WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_PREFIX,
-  WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_SUFFIX,
-  WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE,
-  WT_STAT_DSRC_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_X3,
   WT_STAT_DSRC_LAYERED_TRUNCATE_LIST_SEARCH_CALLS,
   WT_STAT_DSRC_LAYERED_TRUNCATE_LIST_GC_RUNS,
   WT_STAT_DSRC_LAYERED_TRUNCATE_LIST_GC_ENTRIES_REMOVED,
@@ -1430,7 +1430,6 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cursor_update_bytes = 0;
     stats->cursor_update_bytes_changed = 0;
     stats->cursor_write_exceeds_disagg_page_limit = 0;
-    stats->layered_table_manager_checkpoints = 0;
     stats->layered_curs_insert = 0;
     stats->layered_curs_modify = 0;
     stats->layered_curs_next = 0;
@@ -1453,17 +1452,18 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->layered_curs_open_stable_stepdown_race = 0;
     stats->layered_curs_update = 0;
     stats->layered_curs_restore_walk = 0;
+    stats->layered_stable_live_open_refused = 0;
+    stats->layered_curs_stable_value_tombstone_prefix = 0;
+    stats->layered_curs_stable_value_tombstone_suffix = 0;
+    stats->layered_curs_stable_value_tombstone = 0;
+    stats->layered_curs_stable_value_tombstone_x3 = 0;
+    stats->layered_table_manager_checkpoints = 0;
     stats->layered_table_manager_checkpoints_disagg_pick_up_failed = 0;
     stats->layered_table_manager_checkpoints_disagg_pick_up_succeed = 0;
     stats->layered_truncate_ingest_tombstones_written = 0;
     stats->layered_table_manager_logops_applied = 0;
     stats->layered_table_manager_logops_skipped = 0;
     stats->layered_table_manager_skip_lsn = 0;
-    stats->layered_stable_live_open_refused = 0;
-    stats->layered_curs_stable_value_tombstone_prefix = 0;
-    stats->layered_curs_stable_value_tombstone_suffix = 0;
-    stats->layered_curs_stable_value_tombstone = 0;
-    stats->layered_curs_stable_value_tombstone_x3 = 0;
     stats->layered_truncate_list_search_calls = 0;
     stats->layered_truncate_list_gc_runs = 0;
     stats->layered_truncate_list_gc_entries_removed = 0;
@@ -1993,9 +1993,6 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->cursor_update_bytes += from->cursor_update_bytes;
     to->cursor_update_bytes_changed += from->cursor_update_bytes_changed;
     to->cursor_write_exceeds_disagg_page_limit += from->cursor_write_exceeds_disagg_page_limit;
-    to->layered_table_manager_checkpoints += from->layered_table_manager_checkpoints;
-    to->layered_curs_blind_remove_follower += from->layered_curs_blind_remove_follower;
-    to->layered_curs_blind_remove_ingest_deleted += from->layered_curs_blind_remove_ingest_deleted;
     to->layered_curs_insert += from->layered_curs_insert;
     to->layered_curs_modify += from->layered_curs_modify;
     to->layered_curs_next += from->layered_curs_next;
@@ -2019,6 +2016,16 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->layered_curs_open_stable_stepdown_race += from->layered_curs_open_stable_stepdown_race;
     to->layered_curs_update += from->layered_curs_update;
     to->layered_curs_restore_walk += from->layered_curs_restore_walk;
+    to->layered_stable_live_open_refused += from->layered_stable_live_open_refused;
+    to->layered_curs_stable_value_tombstone_prefix +=
+      from->layered_curs_stable_value_tombstone_prefix;
+    to->layered_curs_stable_value_tombstone_suffix +=
+      from->layered_curs_stable_value_tombstone_suffix;
+    to->layered_curs_stable_value_tombstone += from->layered_curs_stable_value_tombstone;
+    to->layered_curs_stable_value_tombstone_x3 += from->layered_curs_stable_value_tombstone_x3;
+    to->layered_table_manager_checkpoints += from->layered_table_manager_checkpoints;
+    to->layered_curs_blind_remove_follower += from->layered_curs_blind_remove_follower;
+    to->layered_curs_blind_remove_ingest_deleted += from->layered_curs_blind_remove_ingest_deleted;
     to->layered_table_manager_checkpoints_disagg_pick_up_failed +=
       from->layered_table_manager_checkpoints_disagg_pick_up_failed;
     to->layered_table_manager_checkpoints_disagg_pick_up_succeed +=
@@ -2028,13 +2035,6 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->layered_table_manager_logops_applied += from->layered_table_manager_logops_applied;
     to->layered_table_manager_logops_skipped += from->layered_table_manager_logops_skipped;
     to->layered_table_manager_skip_lsn += from->layered_table_manager_skip_lsn;
-    to->layered_stable_live_open_refused += from->layered_stable_live_open_refused;
-    to->layered_curs_stable_value_tombstone_prefix +=
-      from->layered_curs_stable_value_tombstone_prefix;
-    to->layered_curs_stable_value_tombstone_suffix +=
-      from->layered_curs_stable_value_tombstone_suffix;
-    to->layered_curs_stable_value_tombstone += from->layered_curs_stable_value_tombstone;
-    to->layered_curs_stable_value_tombstone_x3 += from->layered_curs_stable_value_tombstone_x3;
     to->layered_truncate_list_search_calls += from->layered_truncate_list_search_calls;
     to->layered_truncate_list_gc_runs += from->layered_truncate_list_gc_runs;
     to->layered_truncate_list_gc_entries_removed += from->layered_truncate_list_gc_entries_removed;
@@ -2598,12 +2598,6 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->cursor_update_bytes_changed += WT_STAT_DSRC_READ(from, cursor_update_bytes_changed);
     to->cursor_write_exceeds_disagg_page_limit +=
       WT_STAT_DSRC_READ(from, cursor_write_exceeds_disagg_page_limit);
-    to->layered_table_manager_checkpoints +=
-      WT_STAT_DSRC_READ(from, layered_table_manager_checkpoints);
-    to->layered_curs_blind_remove_follower +=
-      WT_STAT_DSRC_READ(from, layered_curs_blind_remove_follower);
-    to->layered_curs_blind_remove_ingest_deleted +=
-      WT_STAT_DSRC_READ(from, layered_curs_blind_remove_ingest_deleted);
     to->layered_curs_insert += WT_STAT_DSRC_READ(from, layered_curs_insert);
     to->layered_curs_modify += WT_STAT_DSRC_READ(from, layered_curs_modify);
     to->layered_curs_next += WT_STAT_DSRC_READ(from, layered_curs_next);
@@ -2629,6 +2623,22 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
       WT_STAT_DSRC_READ(from, layered_curs_open_stable_stepdown_race);
     to->layered_curs_update += WT_STAT_DSRC_READ(from, layered_curs_update);
     to->layered_curs_restore_walk += WT_STAT_DSRC_READ(from, layered_curs_restore_walk);
+    to->layered_stable_live_open_refused +=
+      WT_STAT_DSRC_READ(from, layered_stable_live_open_refused);
+    to->layered_curs_stable_value_tombstone_prefix +=
+      WT_STAT_DSRC_READ(from, layered_curs_stable_value_tombstone_prefix);
+    to->layered_curs_stable_value_tombstone_suffix +=
+      WT_STAT_DSRC_READ(from, layered_curs_stable_value_tombstone_suffix);
+    to->layered_curs_stable_value_tombstone +=
+      WT_STAT_DSRC_READ(from, layered_curs_stable_value_tombstone);
+    to->layered_curs_stable_value_tombstone_x3 +=
+      WT_STAT_DSRC_READ(from, layered_curs_stable_value_tombstone_x3);
+    to->layered_table_manager_checkpoints +=
+      WT_STAT_DSRC_READ(from, layered_table_manager_checkpoints);
+    to->layered_curs_blind_remove_follower +=
+      WT_STAT_DSRC_READ(from, layered_curs_blind_remove_follower);
+    to->layered_curs_blind_remove_ingest_deleted +=
+      WT_STAT_DSRC_READ(from, layered_curs_blind_remove_ingest_deleted);
     to->layered_table_manager_checkpoints_disagg_pick_up_failed +=
       WT_STAT_DSRC_READ(from, layered_table_manager_checkpoints_disagg_pick_up_failed);
     to->layered_table_manager_checkpoints_disagg_pick_up_succeed +=
@@ -2640,16 +2650,6 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->layered_table_manager_logops_skipped +=
       WT_STAT_DSRC_READ(from, layered_table_manager_logops_skipped);
     to->layered_table_manager_skip_lsn += WT_STAT_DSRC_READ(from, layered_table_manager_skip_lsn);
-    to->layered_stable_live_open_refused +=
-      WT_STAT_DSRC_READ(from, layered_stable_live_open_refused);
-    to->layered_curs_stable_value_tombstone_prefix +=
-      WT_STAT_DSRC_READ(from, layered_curs_stable_value_tombstone_prefix);
-    to->layered_curs_stable_value_tombstone_suffix +=
-      WT_STAT_DSRC_READ(from, layered_curs_stable_value_tombstone_suffix);
-    to->layered_curs_stable_value_tombstone +=
-      WT_STAT_DSRC_READ(from, layered_curs_stable_value_tombstone);
-    to->layered_curs_stable_value_tombstone_x3 +=
-      WT_STAT_DSRC_READ(from, layered_curs_stable_value_tombstone_x3);
     to->layered_truncate_list_search_calls +=
       WT_STAT_DSRC_READ(from, layered_truncate_list_search_calls);
     to->layered_truncate_list_gc_runs += WT_STAT_DSRC_READ(from, layered_truncate_list_gc_runs);
@@ -3527,45 +3527,45 @@ static const char *const __stats_connection_desc[] = {
   "disagg: time the most recently adopted checkpoint spent deferred, zero if adopted on delivery "
   "(msecs)",
   "disagg: unpublished schema operations canceled by a drop",
+  "layered: Layered table cursor insert operations",
+  "layered: Layered table cursor modify operations",
+  "layered: Layered table cursor next operations",
+  "layered: Layered table cursor next operations from the ingest btrees",
+  "layered: Layered table cursor next operations from the stable btrees",
+  "layered: Layered table cursor opens the stable btree for the first time",
+  "layered: Layered table cursor prev operations",
+  "layered: Layered table cursor prev operations from the ingest btrees",
+  "layered: Layered table cursor prev operations from the stable btrees",
+  "layered: Layered table cursor remove operations",
+  "layered: Layered table cursor reopens the stable btree (role change or checkpoint advance)",
+  "layered: Layered table cursor search near operations",
+  "layered: Layered table cursor search near operations from the ingest btrees",
+  "layered: Layered table cursor search near operations from the stable btrees",
+  "layered: Layered table cursor search operations",
+  "layered: Layered table cursor search operations from the ingest btrees",
+  "layered: Layered table cursor search operations from the stable btrees",
+  "layered: Layered table cursor stable open raced a checkpoint pickup",
+  "layered: Layered table cursor stable open refused to preserve a transaction snapshot",
+  "layered: Layered table cursor stable open retried after racing a step-down",
+  "layered: Layered table cursor update operations",
+  "layered: Layered table cursor walk restoration attempts after prepare conflicts",
+  "layered: Layered table live stable open refused on a follower",
+  "layered: Layered table stable values beginning with the tombstone byte sequence and ending with "
+  "a non-tombstone byte",
+  "layered: Layered table stable values beginning with the tombstone byte sequence and ending with "
+  "a tombstone byte",
+  "layered: Layered table stable values equal to the tombstone byte sequence",
+  "layered: Layered table stable values equal to three tombstone bytes",
   "layered: checkpoints performed on this table by the layered table manager",
   "layered: cursor blind remove operations on a follower",
   "layered: cursor blind remove operations on a key already removed locally",
-  "layered: cursor insert operations",
-  "layered: cursor modify operations",
-  "layered: cursor next operations",
-  "layered: cursor next operations from the ingest btrees",
-  "layered: cursor next operations from the stable btrees",
-  "layered: cursor opens the stable btree for the first time",
-  "layered: cursor prev operations",
-  "layered: cursor prev operations from the ingest btrees",
-  "layered: cursor prev operations from the stable btrees",
-  "layered: cursor remove operations",
-  "layered: cursor reopens the stable btree (role change or checkpoint advance)",
-  "layered: cursor search near operations",
-  "layered: cursor search near operations from the ingest btrees",
-  "layered: cursor search near operations from the stable btrees",
-  "layered: cursor search operations",
-  "layered: cursor search operations from the ingest btrees",
-  "layered: cursor search operations from the stable btrees",
-  "layered: cursor stable open raced a checkpoint pickup",
-  "layered: cursor stable open refused to preserve a transaction snapshot",
-  "layered: cursor stable open retried after racing a step-down",
-  "layered: cursor update operations",
-  "layered: cursor walk restoration attempts after prepare conflicts",
   "layered: disagg pick up checkpoints failed",
   "layered: disagg pick up checkpoints succeeded",
   "layered: follower truncate ingest tombstones written",
   "layered: how many log applications the layered table manager applied on this tree",
   "layered: how many log applications the layered table manager skipped on this tree",
   "layered: how many previously-applied LSNs the layered table manager skipped on this tree",
-  "layered: live stable open refused on a follower",
   "layered: number of checkpoints picked up by a follower",
-  "layered: stable values beginning with the tombstone byte sequence and ending with a "
-  "non-tombstone byte",
-  "layered: stable values beginning with the tombstone byte sequence and ending with a tombstone "
-  "byte",
-  "layered: stable values equal to the tombstone byte sequence",
-  "layered: stable values equal to three tombstone bytes",
   "layered: the number of tables the layered table manager has open",
   "layered: the number of times the truncate list was searched",
   "layered: the number of times truncate list garbage collection ran with a valid prune timestamp",
@@ -4711,7 +4711,6 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_DISAGG_INGEST_CREATE_ON_OPEN_TIME,
   WT_STAT_CONN_DISAGG_CHECKPOINT_DEFER_ADOPT_WAIT,
   WT_STAT_CONN_DISAGG_SCHEMA_CANCELED,
-  WT_STAT_CONN_LAYERED_TABLE_MANAGER_CHECKPOINTS,
   WT_STAT_CONN_LAYERED_CURS_INSERT,
   WT_STAT_CONN_LAYERED_CURS_MODIFY,
   WT_STAT_CONN_LAYERED_CURS_NEXT,
@@ -4734,18 +4733,19 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_LAYERED_CURS_OPEN_STABLE_STEPDOWN_RACE,
   WT_STAT_CONN_LAYERED_CURS_UPDATE,
   WT_STAT_CONN_LAYERED_CURS_RESTORE_WALK,
+  WT_STAT_CONN_LAYERED_STABLE_LIVE_OPEN_REFUSED,
+  WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_PREFIX,
+  WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_SUFFIX,
+  WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE,
+  WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_X3,
+  WT_STAT_CONN_LAYERED_TABLE_MANAGER_CHECKPOINTS,
   WT_STAT_CONN_LAYERED_TABLE_MANAGER_CHECKPOINTS_DISAGG_PICK_UP_FAILED,
   WT_STAT_CONN_LAYERED_TABLE_MANAGER_CHECKPOINTS_DISAGG_PICK_UP_SUCCEED,
   WT_STAT_CONN_LAYERED_TRUNCATE_INGEST_TOMBSTONES_WRITTEN,
   WT_STAT_CONN_LAYERED_TABLE_MANAGER_LOGOPS_APPLIED,
   WT_STAT_CONN_LAYERED_TABLE_MANAGER_LOGOPS_SKIPPED,
   WT_STAT_CONN_LAYERED_TABLE_MANAGER_SKIP_LSN,
-  WT_STAT_CONN_LAYERED_STABLE_LIVE_OPEN_REFUSED,
   WT_STAT_CONN_LAYERED_TABLE_MANAGER_CHECKPOINTS_DISAGG_PICK_UP_FOLLOWER,
-  WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_PREFIX,
-  WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_SUFFIX,
-  WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE,
-  WT_STAT_CONN_LAYERED_CURS_STABLE_VALUE_TOMBSTONE_X3,
   WT_STAT_CONN_LAYERED_TABLE_MANAGER_TABLES,
   WT_STAT_CONN_LAYERED_TRUNCATE_LIST_SEARCH_CALLS,
   WT_STAT_CONN_LAYERED_TRUNCATE_LIST_GC_RUNS,
@@ -5920,7 +5920,6 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->disagg_ingest_create_on_open_time = 0;
     /* not clearing disagg_checkpoint_defer_adopt_wait */
     stats->disagg_schema_canceled = 0;
-    stats->layered_table_manager_checkpoints = 0;
     stats->layered_curs_insert = 0;
     stats->layered_curs_modify = 0;
     stats->layered_curs_next = 0;
@@ -5943,18 +5942,19 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->layered_curs_open_stable_stepdown_race = 0;
     stats->layered_curs_update = 0;
     stats->layered_curs_restore_walk = 0;
+    stats->layered_stable_live_open_refused = 0;
+    stats->layered_curs_stable_value_tombstone_prefix = 0;
+    stats->layered_curs_stable_value_tombstone_suffix = 0;
+    stats->layered_curs_stable_value_tombstone = 0;
+    stats->layered_curs_stable_value_tombstone_x3 = 0;
+    stats->layered_table_manager_checkpoints = 0;
     stats->layered_table_manager_checkpoints_disagg_pick_up_failed = 0;
     stats->layered_table_manager_checkpoints_disagg_pick_up_succeed = 0;
     stats->layered_truncate_ingest_tombstones_written = 0;
     stats->layered_table_manager_logops_applied = 0;
     stats->layered_table_manager_logops_skipped = 0;
     stats->layered_table_manager_skip_lsn = 0;
-    stats->layered_stable_live_open_refused = 0;
     stats->layered_table_manager_checkpoints_disagg_pick_up_follower = 0;
-    stats->layered_curs_stable_value_tombstone_prefix = 0;
-    stats->layered_curs_stable_value_tombstone_suffix = 0;
-    stats->layered_curs_stable_value_tombstone = 0;
-    stats->layered_curs_stable_value_tombstone_x3 = 0;
     stats->layered_table_manager_tables = 0;
     stats->layered_truncate_list_search_calls = 0;
     stats->layered_truncate_list_gc_runs = 0;
@@ -7296,12 +7296,6 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->disagg_checkpoint_defer_adopt_wait +=
       WT_STAT_CONN_READ(from, disagg_checkpoint_defer_adopt_wait);
     to->disagg_schema_canceled += WT_STAT_CONN_READ(from, disagg_schema_canceled);
-    to->layered_table_manager_checkpoints +=
-      WT_STAT_CONN_READ(from, layered_table_manager_checkpoints);
-    to->layered_curs_blind_remove_follower +=
-      WT_STAT_CONN_READ(from, layered_curs_blind_remove_follower);
-    to->layered_curs_blind_remove_ingest_deleted +=
-      WT_STAT_CONN_READ(from, layered_curs_blind_remove_ingest_deleted);
     to->layered_curs_insert += WT_STAT_CONN_READ(from, layered_curs_insert);
     to->layered_curs_modify += WT_STAT_CONN_READ(from, layered_curs_modify);
     to->layered_curs_next += WT_STAT_CONN_READ(from, layered_curs_next);
@@ -7327,6 +7321,22 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
       WT_STAT_CONN_READ(from, layered_curs_open_stable_stepdown_race);
     to->layered_curs_update += WT_STAT_CONN_READ(from, layered_curs_update);
     to->layered_curs_restore_walk += WT_STAT_CONN_READ(from, layered_curs_restore_walk);
+    to->layered_stable_live_open_refused +=
+      WT_STAT_CONN_READ(from, layered_stable_live_open_refused);
+    to->layered_curs_stable_value_tombstone_prefix +=
+      WT_STAT_CONN_READ(from, layered_curs_stable_value_tombstone_prefix);
+    to->layered_curs_stable_value_tombstone_suffix +=
+      WT_STAT_CONN_READ(from, layered_curs_stable_value_tombstone_suffix);
+    to->layered_curs_stable_value_tombstone +=
+      WT_STAT_CONN_READ(from, layered_curs_stable_value_tombstone);
+    to->layered_curs_stable_value_tombstone_x3 +=
+      WT_STAT_CONN_READ(from, layered_curs_stable_value_tombstone_x3);
+    to->layered_table_manager_checkpoints +=
+      WT_STAT_CONN_READ(from, layered_table_manager_checkpoints);
+    to->layered_curs_blind_remove_follower +=
+      WT_STAT_CONN_READ(from, layered_curs_blind_remove_follower);
+    to->layered_curs_blind_remove_ingest_deleted +=
+      WT_STAT_CONN_READ(from, layered_curs_blind_remove_ingest_deleted);
     to->layered_table_manager_checkpoints_disagg_pick_up_failed +=
       WT_STAT_CONN_READ(from, layered_table_manager_checkpoints_disagg_pick_up_failed);
     to->layered_table_manager_checkpoints_disagg_pick_up_succeed +=
@@ -7338,18 +7348,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->layered_table_manager_logops_skipped +=
       WT_STAT_CONN_READ(from, layered_table_manager_logops_skipped);
     to->layered_table_manager_skip_lsn += WT_STAT_CONN_READ(from, layered_table_manager_skip_lsn);
-    to->layered_stable_live_open_refused +=
-      WT_STAT_CONN_READ(from, layered_stable_live_open_refused);
     to->layered_table_manager_checkpoints_disagg_pick_up_follower +=
       WT_STAT_CONN_READ(from, layered_table_manager_checkpoints_disagg_pick_up_follower);
-    to->layered_curs_stable_value_tombstone_prefix +=
-      WT_STAT_CONN_READ(from, layered_curs_stable_value_tombstone_prefix);
-    to->layered_curs_stable_value_tombstone_suffix +=
-      WT_STAT_CONN_READ(from, layered_curs_stable_value_tombstone_suffix);
-    to->layered_curs_stable_value_tombstone +=
-      WT_STAT_CONN_READ(from, layered_curs_stable_value_tombstone);
-    to->layered_curs_stable_value_tombstone_x3 +=
-      WT_STAT_CONN_READ(from, layered_curs_stable_value_tombstone_x3);
     to->layered_table_manager_tables += WT_STAT_CONN_READ(from, layered_table_manager_tables);
     to->layered_truncate_list_search_calls +=
       WT_STAT_CONN_READ(from, layered_truncate_list_search_calls);
