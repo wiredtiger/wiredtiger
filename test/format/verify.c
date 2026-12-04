@@ -456,11 +456,33 @@ wts_verify_mirrored_truncate(TINFO *tinfo)
     range_begin = tinfo->keyno != 0 ? tinfo->keyno : 1;
     range_end = tinfo->last != 0 ? tinfo->last : NTV(g.base_mirror, RUNS_ROWS);
 
-    if ((range_end - range_begin) < 10000)
-        wts_verify_mirrors(g.wts_conn, NULL, tinfo);
-    else if (mmrand(&tinfo->data_rnd, 0, 10) == 1)
-        /* 10% of the time verify large ranges. */
-        wts_verify_mirrors(g.wts_conn, NULL, tinfo);
+    /* Verify small ranges always, and 10% of the time verify large ranges. */
+    if ((range_end - range_begin) >= 10000 && mmrand(&tinfo->data_rnd, 0, 10) != 1)
+        return;
+
+    /*
+     * Verification only reads, so it must not hold back the stable timestamp: it can wait in
+     * application eviction for the cache to drain, and the cache can only drain once the stable
+     * timestamp advances past this thread's last commit.
+     *
+     * The stable timestamp is set to one less than the minimum of the global timestamp and every
+     * thread's last commit timestamp. Setting this thread's value to the maximum timestamp means it
+     * can never be that minimum, so the thread stops holding stable back while it verifies. This is
+     * safe because the thread's last commit has already completed and the thread does not commit
+     * while verifying, so stable moving past its last commit affects nothing it does.
+     *
+     * Afterwards, restore the value to the current global timestamp. The thread's next commit
+     * timestamp is allocated from the global timestamp and is therefore larger, so stable again
+     * stays below the thread's next commit.
+     *
+     * Both stores are releases that pair with the acquire read of commit timestamps when stable is
+     * computed, so the check of the thread's last commit against stable happens before any stable
+     * timestamp computed from the stored value.
+     */
+    __wt_atomic_store_uint64_release(&tinfo->commit_ts, WT_TS_MAX);
+    wts_verify_mirrors(g.wts_conn, NULL, tinfo);
+    __wt_atomic_store_uint64_release(
+      &tinfo->commit_ts, __wt_atomic_load_uint64_relaxed(&g.timestamp));
 }
 
 /*
