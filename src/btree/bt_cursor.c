@@ -1203,6 +1203,95 @@ err:
 }
 
 /*
+ * __btcur_seek_retain --
+ *     Keep the cursor on the blocked record a seek landed on, so a retry re-reads it. Only
+ *     iteration normally records how to re-read a record.
+ */
+static int
+__btcur_seek_retain(WT_CURSOR_BTREE *cbt, bool next)
+{
+    __wti_btcur_iterate_setup(cbt);
+    cbt->iter_retry = cbt->ins != NULL ? WT_CBT_RETRY_INSERT : WT_CBT_RETRY_PAGE;
+    F_SET(cbt, next ? WT_CBT_ITERATE_RETRY_NEXT : WT_CBT_ITERATE_RETRY_PREV);
+
+    /* Expose the blocked key, as iteration does on a conflict. */
+    WT_RET(__wt_key_return(cbt));
+    F_CLR(&cbt->iface, WT_CURSTD_KEY_SET);
+    return (0);
+}
+
+/*
+ * __wt_btcur_seek --
+ *     Position a row-store cursor on the first visible record within the cursor's bounds at or past
+ *     a key in a direction, never reading records on the other side. On a prepare conflict the
+ *     cursor stays on the blocked record. The key must not point into the cursor's own memory.
+ */
+int
+__wt_btcur_seek(WT_CURSOR_BTREE *cbt, const WT_ITEM *key, bool next, bool inclusive)
+{
+    WT_CURSOR *cursor;
+    WT_DECL_RET;
+    WT_SESSION_IMPL *session;
+    bool key_out_of_bounds, upper, valid;
+
+    cursor = &cbt->iface;
+    session = CUR2S(cbt);
+    key_out_of_bounds = upper = valid = false;
+
+    WT_ASSERT(session, CUR2BT(cbt)->type == BTREE_ROW);
+
+    F_CLR(cursor, WT_CURSTD_KEY_SET | WT_CURSTD_VALUE_SET);
+
+    WT_RET(__wt_txn_search_check(session));
+    WT_ERR(__wt_cursor_func_init(cbt, true));
+
+    WT_ITEM_SET(cursor->key, *key);
+
+    /*
+     * Stepping only checks the bound ahead of it, so start a key before the bounds from the near
+     * bound. A key past the bounds has nothing to return.
+     */
+    WT_ERR(__btcur_bounds_contains_key(
+      session, cursor, &cursor->key, WT_RECNO_OOB, &key_out_of_bounds, &upper));
+    if (key_out_of_bounds) {
+        if (upper == next)
+            WT_ERR(WT_NOTFOUND);
+        WT_ITEM_SET(cursor->key, next ? cursor->lower_bound : cursor->upper_bound);
+        inclusive =
+          F_ISSET(cursor, next ? WT_CURSTD_BOUND_LOWER_INCLUSIVE : WT_CURSTD_BOUND_UPPER_INCLUSIVE);
+    }
+
+    WT_ERR(__cursor_row_search(cbt, false, NULL, NULL));
+    F_CLR(cursor, WT_CURSTD_KEY_SET);
+
+    /* Read the landed record only if it is on the requested side of the key. */
+    if (cbt->compare == 0 ? inclusive : (next ? cbt->compare > 0 : cbt->compare < 0)) {
+        ret = __wti_cursor_valid(cbt, &valid, true);
+        if (ret == WT_PREPARE_CONFLICT) {
+            WT_ERR(__btcur_seek_retain(cbt, next));
+            return (WT_PREPARE_CONFLICT);
+        }
+        WT_ERR(ret);
+    }
+
+    if (valid) {
+        WT_ERR(__wt_key_return(cbt));
+        __wt_value_return(cbt, cbt->upd_value);
+#ifdef HAVE_DIAGNOSTIC
+        WT_ERR(__wt_cursor_key_order_init(cbt));
+#endif
+        return (0);
+    }
+
+    /* Otherwise step past it; stepping keeps its position on a conflict. */
+    return (next ? __wt_btcur_next(cbt, false) : __wt_btcur_prev(cbt, false));
+
+err:
+    WT_TRET(__cursor_reset(cbt));
+    return (ret);
+}
+
+/*
  * __wt_btcur_insert --
  *     Insert a record into the tree.
  */

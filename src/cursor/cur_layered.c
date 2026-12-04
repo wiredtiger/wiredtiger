@@ -400,7 +400,6 @@ static WT_INLINE void
 __clayered_clear_walk(WTI_CURSOR_LAYERED *clayered)
 {
     __clayered_clear_iteration_context(clayered);
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_ALT_BLOCKED_NEXT | WTI_CLAYERED_ITERATE_ALT_BLOCKED_PREV);
     /* FIXME-WT-19099: Use a buffer-reset helper that preserves allocated storage. */
     clayered->prepare_blocked_key.size = 0;
 }
@@ -1924,7 +1923,8 @@ __wt_layered_truncate(WT_TRUNCATE_INFO *trunc_info)
 
 /*
  * __clayered_position_constituent_at --
- *     Position a constituent cursor at, or strictly past, a key in the walk direction.
+ *     Position a constituent cursor at, or strictly past, a key in the walk direction. A blocked
+ *     record keeps its position and joins the merge.
  */
 static int
 __clayered_position_constituent_at(
@@ -1932,6 +1932,7 @@ __clayered_position_constituent_at(
 {
     WTI_CURSOR_LAYERED *clayered = op->clayered;
     WT_SESSION_IMPL *session = CUR2S(clayered);
+    WT_DECL_RET;
     int cmp;
 
     if (constituent == op->ingest)
@@ -1939,25 +1940,25 @@ __clayered_position_constituent_at(
     else
         op->stable_refreshed = true;
 
-    constituent->set_key(constituent, key);
-    WT_RET(constituent->search_near(constituent, &cmp));
+    ret = __wti_curfile_seek(constituent, key, forward, inclusive);
 
-    while (forward ? (inclusive ? cmp < 0 : cmp <= 0) : (inclusive ? cmp > 0 : cmp >= 0)) {
-        WT_RET(forward ? constituent->next(constituent) : constituent->prev(constituent));
-
-        /*
-         * With higher isolation levels, the cursor is now positioned as expected; break out to
-         * check for committed truncate ranges before returning.
-         *
-         * With read-uncommitted isolation, a new record could have appeared in between the search
-         * and stepping forward / back. In that case, keep going until we see a key in the expected
-         * range.
-         */
-        if (session->txn->isolation != WT_ISO_READ_UNCOMMITTED)
-            break;
-
+    /*
+     * With read-uncommitted isolation a concurrent insert can appear on the wrong side of the key:
+     * step past it, or report it if it is blocked.
+     */
+    while ((ret == 0 || ret == WT_PREPARE_CONFLICT) &&
+      session->txn->isolation == WT_ISO_READ_UNCOMMITTED &&
+      __clayered_constituent_positioned(constituent)) {
         WT_RET(__wt_compare(session, op->collator, &constituent->key, key, &cmp));
+        if (forward ? (inclusive ? cmp >= 0 : cmp > 0) : (inclusive ? cmp <= 0 : cmp < 0))
+            break;
+        WT_RET(ret);
+        ret = forward ? constituent->next(constituent) : constituent->prev(constituent);
     }
+
+    if (ret == WT_PREPARE_CONFLICT && __clayered_constituent_positioned(constituent))
+        return (0);
+    WT_RET(ret);
 
     /*
      * If the constituent is stable, advance past the keys that fall inside a committed truncate
@@ -2164,16 +2165,6 @@ __clayered_advance_positioned(WTI_CLAYERED_OP *op, uint32_t iter_flag, bool forw
 
     __clayered_select_current(op, &c_current, &c_alternate);
 
-    /* Re-read the last returned key on reversal to observe writes through other cursors. */
-    if (F_ISSET(clayered,
-          forward ? WTI_CLAYERED_ITERATE_ALT_BLOCKED_PREV :
-                    WTI_CLAYERED_ITERATE_ALT_BLOCKED_NEXT)) {
-        WT_RET(__wt_buf_set(CUR2S(clayered), &clayered->prepare_blocked_key, c_current->key.data,
-          c_current->key.size));
-        clayered->prepare_blocked_next = forward;
-        return (__clayered_restore_walk(op, forward));
-    }
-
     /*
      * Reposition the alternate when its cached position cannot be trusted.
      *
@@ -2209,18 +2200,7 @@ __clayered_iterate_finish(WTI_CLAYERED_OP *op, uint32_t iter_flag, bool fresh_st
          * Initial bounded positioning can conflict without retaining a key to retry from.
          */
         WT_TRET(__clayered_reset_cursors(clayered, false));
-    else if (ret == WT_PREPARE_CONFLICT) {
-        /* Retain the direction when alternate positioning leaves no key to retry from. */
-        if (clayered->current_cursor != NULL &&
-          F_ISSET(clayered->current_cursor, WT_CURSTD_KEY_INT)) {
-            if (!F_ISSET(clayered,
-                  WTI_CLAYERED_ITERATE_ALT_BLOCKED_NEXT | WTI_CLAYERED_ITERATE_ALT_BLOCKED_PREV))
-                F_SET(clayered,
-                  iter_flag == WTI_CLAYERED_ITERATE_NEXT ? WTI_CLAYERED_ITERATE_ALT_BLOCKED_NEXT :
-                                                           WTI_CLAYERED_ITERATE_ALT_BLOCKED_PREV);
-        }
-        __clayered_clear_iteration_context(clayered);
-    } else {
+    else {
         /*
          * The constituent-stepping helpers map WT_NOTFOUND to 0, so an error reaching here is never
          * WT_NOTFOUND.
