@@ -276,19 +276,21 @@ class test_layered_prepare07(wttest.WiredTigerTestCase):
 
         prepare_session = self.prepare_on_conn(self.conn, prepare_keys, 20, delete)
         try:
+            # Verify that the primary checkpoint writes pages with the unresolved prepare.
             prepared_pages = self.get_stat(wiredtiger.stat.conn.rec_pages_with_prepare)
             self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(20))
             self.session.checkpoint()
             self.assertGreater(
                 self.get_stat(wiredtiger.stat.conn.rec_pages_with_prepare), prepared_pages)
 
+            # Have a fresh follower adopt the checkpoint while the primary prepare is unresolved.
             with closing(self.wiredtiger_open('follower',
                 self.extensionsConfig() + self.conn_base_config +
                 'disaggregated=(role="follower")')) as conn_follow:
                 self.disagg_advance_checkpoint_and_wait(conn_follow)
                 conn_follow.set_timestamp('stable_timestamp=' + self.timestamp_str(20))
                 with closing(conn_follow.open_session()) as session_follow:
-                    # A fresh follower must discover the prepare from the adopted checkpoint.
+                    # Discover and claim the prepare so it can be rolled back on the follower.
                     with closing(session_follow.open_cursor('prepared_discover:')) as discover:
                         self.assertEqual(discover.next(), 0)
                         self.assertEqual(discover.get_key(), 1)
@@ -299,9 +301,11 @@ class test_layered_prepare07(wttest.WiredTigerTestCase):
                             claim_session.rollback_transaction(
                                 'rollback_timestamp=' + self.timestamp_str(30))
 
+                    # Evict the affected pages so the test reads them from the adopted checkpoint.
                     for key in prepare_keys:
                         self.evict_page(session_follow, key)
 
+                    # Confirm the truncates add list entries, and track whether GC removes any.
                     inserted = self.get_stat(
                         wiredtiger.stat.conn.layered_truncate_list_entries_inserted,
                         session=session_follow)
@@ -319,7 +323,8 @@ class test_layered_prepare07(wttest.WiredTigerTestCase):
                         wiredtiger.stat.conn.layered_truncate_list_entries_inserted,
                         session=session_follow), inserted)
 
-                    # Each scan crosses both ranges without resetting or repositioning its cursor.
+                    # Scan both ways without repositioning, checking that only the original
+                    # committed values outside the truncated ranges are visible.
                     for forward in (True, False):
                         ordered = expected if forward else list(reversed(expected))
                         with closing(session_follow.open_cursor(self.uri)) as cursor:
@@ -330,10 +335,12 @@ class test_layered_prepare07(wttest.WiredTigerTestCase):
                                     self.assertEqual(step(), 0)
                                     self.assertEqual((cursor.get_key(), cursor.get_value()), pair)
                                 self.assertEqual(step(), wiredtiger.WT_NOTFOUND)
+                    # Ensure the scans exercised truncate entries that had not been removed.
                     self.assertEqual(self.get_stat(
                         wiredtiger.stat.conn.layered_truncate_list_gc_entries_removed,
                         session=session_follow), removed)
         finally:
+            # Roll back and checkpoint the primary prepare even if a follower assertion fails.
             self.resolve_prepared(prepare_session, rollback_ts=60)
             self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(60))
             self.session.checkpoint()
