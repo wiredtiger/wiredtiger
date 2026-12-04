@@ -96,6 +96,48 @@ class test_baseconfig(wttest.WiredTigerTestCase):
         self.assertFalse(self.base_config_path.exists())
         self.assertTrue(self.bad_base_config_path.exists())
 
+    def test_unbalanced_bracket_is_renamed(self):
+        """A raw syntax error causes a rename."""
+        with open(self.base_config_path, "a", encoding="utf-8") as base_config:
+            base_config.write("\nfoo=(bar\n")
+
+        self.assertRaisesWithMessage(
+            WiredTigerError,
+            lambda: self.wiredtiger_open(str(self.db_path), ""),
+            "/Unbalanced brackets/",
+        )
+        self.assertFalse(self.base_config_path.exists())
+        self.assertTrue(self.bad_base_config_path.exists())
+
+    def test_truncate_middle_of_entry_is_renamed(self):
+        """Truncating partway through a config entry causes a rename."""
+        data = self.base_config_path.read_text(encoding="utf-8")
+        with open(self.base_config_path, "r+", encoding="utf-8") as base_config:
+            base_config.truncate(data.index("version=") + len("version=(major="))
+
+        self.assertRaisesWithMessage(
+            WiredTigerError,
+            lambda: self.wiredtiger_open(str(self.db_path), ""),
+            "/Unbalanced brackets/",
+        )
+        self.assertFalse(self.base_config_path.exists())
+        self.assertTrue(self.bad_base_config_path.exists())
+
+    def test_garbage_middle_of_entry_is_renamed(self):
+        """Garbage overwriting part of a config entry causes a rename."""
+        data = self.base_config_path.read_text(encoding="utf-8")
+        with open(self.base_config_path, "r+", encoding="utf-8") as base_config:
+            base_config.seek(data.index("version=") + len("version=(major="))
+            base_config.write("Bad!" * 2)
+
+        self.assertRaisesWithMessage(
+            WiredTigerError,
+            lambda: self.wiredtiger_open(str(self.db_path), ""),
+            "/Value already complete/",
+        )
+        self.assertFalse(self.base_config_path.exists())
+        self.assertTrue(self.bad_base_config_path.exists())
+
     def test_reopen_after_rename_succeeds(self):
         """A reopen after the rename succeeds from default settings."""
         # Seek to the end of the file and append garbage.
@@ -160,31 +202,9 @@ class test_baseconfig(wttest.WiredTigerTestCase):
         self.assertTrue(self.base_config_path.exists())
         self.assertFalse(self.bad_base_config_path.exists())
 
-    def test_unbalanced_bracket_is_renamed(self):
-        """A raw syntax error causes a rename."""
-        with open(self.base_config_path, "a", encoding="utf-8") as base_config:
-            base_config.write("\nfoo=(bar\n")
-
-        self.assertRaisesWithMessage(
-            WiredTigerError,
-            lambda: self.wiredtiger_open(str(self.db_path), ""),
-            "/Unbalanced brackets/",
-        )
-        self.assertFalse(self.base_config_path.exists())
-        self.assertTrue(self.bad_base_config_path.exists())
-
     def test_removal_is_tolerated(self):
         """A missing base config is treated the same as one that was never configured."""
         self.base_config_path.unlink()
-        self.open_and_close_database()
-        self.assertFalse(self.bad_base_config_path.exists())
-
-    def test_truncate_middle_is_tolerated(self):
-        """Truncating partway through the file does not fail the open."""
-        size = self.base_config_path.stat().st_size
-        with open(self.base_config_path, "r+", encoding="utf-8") as base_config:
-            base_config.truncate(size // 2)
-
         self.open_and_close_database()
         self.assertFalse(self.bad_base_config_path.exists())
 
@@ -214,16 +234,6 @@ class test_baseconfig(wttest.WiredTigerTestCase):
         with open(self.base_config_path, "r+", encoding="utf-8") as base_config:
             base_config.seek(0, os.SEEK_END)
             base_config.write("\0" * 4096)
-
-        self.open_and_close_database()
-        self.assertFalse(self.bad_base_config_path.exists())
-
-    def test_garbage_middle_is_tolerated(self):
-        """Garbage in the middle of the file does not fail the open."""
-        size = self.base_config_path.stat().st_size
-        with open(self.base_config_path, "r+", encoding="utf-8") as base_config:
-            base_config.seek(size // 2)
-            base_config.write("Bad!" * 1024)
 
         self.open_and_close_database()
         self.assertFalse(self.bad_base_config_path.exists())
