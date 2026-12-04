@@ -2528,6 +2528,9 @@ __wt_split_reverse(WT_SESSION_IMPL *session, WT_REF *ref)
     if (__wt_btree_is_outdated_disagg(session))
         return (__wt_set_return(session, EBUSY));
 
+    if (__wt_failpoint(session, WT_TIMING_STRESS_FAILPOINT_REVERSE_SPLIT_ALLOC, 100))
+        return (ENOMEM);
+
     /*
      * Set the session split generation to ensure underlying code isn't surprised by internal page
      * eviction, then proceed with the reverse split.
