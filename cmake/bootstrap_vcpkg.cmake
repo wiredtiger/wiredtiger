@@ -1,0 +1,38 @@
+# Use an existing vcpkg installation or bootstrap one in the source checkout.
+# Include this script before the first project() call initializes the toolchain.
+
+if(CMAKE_TOOLCHAIN_FILE)
+    # The user has provided their own toolchain. Use as-is.
+    return()
+endif()
+
+# Look for an existing vcpkg installation.
+set(_search_paths "$ENV{VCPKG_ROOT}" "${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg")
+foreach(_dir IN LISTS _search_paths)
+    if(IS_DIRECTORY "${_dir}")
+        set(CMAKE_TOOLCHAIN_FILE "${_dir}/scripts/buildsystems/vcpkg.cmake")
+        return()
+    endif()
+endforeach()
+
+# Fetch the vcpkg registry.
+include(FetchContent)
+set(_vcpkg_release "2026.10.16")
+FetchContent_Populate(
+    vcpkg
+    GIT_REPOSITORY https://github.com/microsoft/vcpkg.git
+    GIT_TAG "${_vcpkg_release}"
+    SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg")
+
+# Bootstrap vcpkg. This script downloads a pre-built binary if available,
+# otherwise builds it from source.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
+    set(_vcpkg_bootstrap "${vcpkg_SOURCE_DIR}/bootstrap-vcpkg.bat")
+else()
+    set(_vcpkg_bootstrap "${vcpkg_SOURCE_DIR}/bootstrap-vcpkg.sh")
+endif()
+
+execute_process(COMMAND "${_vcpkg_bootstrap}" -disableMetrics
+                        COMMAND_ERROR_IS_FATAL ANY)
+
+set(CMAKE_TOOLCHAIN_FILE "${vcpkg_SOURCE_DIR}/scripts/buildsystems/vcpkg.cmake")
