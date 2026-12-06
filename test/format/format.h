@@ -323,6 +323,10 @@ typedef struct {
      */
     RWLOCK timestamp_lock;
 
+    /* Protected by the timestamp lock. */
+    u_int stepdown_prepare_waiting; /* Prepared writers held at the boundary */
+    bool stepdown_hold_prepared;    /* Admit prepared writers to the hold */
+
     /* Pause worker writes for the step-down checkpoint and role transition. */
     volatile bool stepdown_pause_writes;
 

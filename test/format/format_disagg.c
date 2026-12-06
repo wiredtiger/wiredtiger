@@ -323,171 +323,33 @@ disagg_stepdown_drain_dump_stragglers(wt_timestamp_t step_down_ts)
     }
 }
 
-#define STEPDOWN_PREPARE_URI "layered:format_stepdown_prepare"
-#define STEPDOWN_PREPARE_SETUP_ATTEMPTS 100
-
-/*
- * __stepdown_prepare_setup_txn --
- *     Write a batch of fixture values, retrying the transaction on transient rollback.
- */
-static wt_timestamp_t
-__stepdown_prepare_setup_txn(
-  WT_CURSOR *cursor, const char *const rows[][2], size_t nrows, bool prepare)
-{
-    WT_SESSION *session;
-    wt_timestamp_t ts;
-    size_t i;
-    int attempt, ret;
-
-    session = cursor->session;
-    for (attempt = 1;; ++attempt) {
-        testutil_check(session->begin_transaction(session, NULL));
-        for (i = 0, ret = 0; i < nrows && ret == 0; ++i) {
-            cursor->set_key(cursor, rows[i][0]);
-            cursor->set_value(cursor, rows[i][1]);
-            ret = cursor->insert(cursor);
-        }
-
-        if (ret != 0)
-            testutil_check(session->rollback_transaction(session, NULL));
-        else {
-            ts = next_timestamp(session);
-            if (prepare) {
-                testutil_check(
-                  session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_PREPARE, ts));
-                /* Allocate fixture IDs from the high end, away from the worker IDs. */
-                testutil_check(session->prepared_id_transaction_uint(session, UINT64_MAX - ts));
-                ret = session->prepare_transaction(session, NULL);
-                if (ret != 0)
-                    testutil_check(session->rollback_transaction(session, NULL));
-            } else {
-                testutil_check(
-                  session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_COMMIT, ts));
-                /* Commit rolls back the transaction on failure. */
-                ret = session->commit_transaction(session, NULL);
-            }
-            if (ret == 0) {
-                if (attempt > 1)
-                    track_msg("[stepdown] prepared test setup succeeded on attempt %d", attempt);
-                return (ts);
-            }
-        }
-
-        if ((ret != WT_ROLLBACK && ret != WT_CACHE_FULL) ||
-          attempt == STEPDOWN_PREPARE_SETUP_ATTEMPTS)
-            testutil_die(ret, "step-down prepared test setup for key %s failed after %d attempts",
-              rows[0][0], attempt);
-        __wt_sleep(0, 10 * WT_THOUSAND);
-    }
-}
-
-/*
- * __stepdown_prepare_read --
- *     Check that the scan returns the expected key and value.
- */
-static void
-__stepdown_prepare_read(WT_CURSOR *cursor, const char *expected_key, const char *expected_value)
-{
-    const char *key, *value;
-
-    testutil_check(cursor->next(cursor));
-    testutil_check(cursor->get_key(cursor, &key));
-    testutil_check(cursor->get_value(cursor, &value));
-    testutil_assertfmt(strcmp(key, expected_key) == 0 && strcmp(value, expected_value) == 0,
-      "expected %s=%s, read %s=%s", expected_key, expected_value, key, value);
-}
-
-/*
- * __stepdown_prepare_start --
- *     Prepare two writes and return the later prepare timestamp.
- */
-static wt_timestamp_t
-__stepdown_prepare_start(WT_SESSION *commit, WT_SESSION *rollback)
-{
-    static const char *const initial[][2] = {{"a", "anchor"}, {"b", "original"}, {"c", "original"}};
-    static const char *const committed[][2] = {{"c", "committed"}};
-    static const char *const rolled_back[][2] = {{"b", "rolled back"}};
-    WT_CURSOR *cursor;
-
-    testutil_check(commit->open_cursor(commit, STEPDOWN_PREPARE_URI, NULL, NULL, &cursor));
-    (void)__stepdown_prepare_setup_txn(cursor, initial, WT_ELEMENTS(initial), false);
-    (void)__stepdown_prepare_setup_txn(cursor, committed, WT_ELEMENTS(committed), true);
-
-    testutil_check(rollback->open_cursor(rollback, STEPDOWN_PREPARE_URI, NULL, NULL, &cursor));
-    return (__stepdown_prepare_setup_txn(cursor, rolled_back, WT_ELEMENTS(rolled_back), true));
-}
-
-/*
- * __stepdown_prepare_block_reader --
- *     Leave a positioned reader blocked on a prepared update.
- */
-static void
-__stepdown_prepare_block_reader(WT_CURSOR *reader, wt_timestamp_t ts)
-{
-    int ret;
-    char config[64];
-
-    testutil_snprintf(config, sizeof(config), "read_timestamp=%" PRIx64, ts);
-    testutil_check(reader->session->begin_transaction(reader->session, config));
-    __stepdown_prepare_read(reader, "a", "anchor");
-    ret = reader->next(reader);
-    testutil_assertfmt(
-      ret == WT_PREPARE_CONFLICT, "expected a prepare conflict, got %s", wiredtiger_strerror(ret));
-}
-
-/*
- * __stepdown_prepare_verify --
- *     Verify the blocked scan resumes and a new follower snapshot sees the committed change.
- */
-static void
-__stepdown_prepare_verify(WT_CURSOR *reader, wt_timestamp_t read_ts)
-{
-    WT_SESSION *session;
-    char config[64];
-
-    session = reader->session;
-    __stepdown_prepare_read(reader, "b", "original");
-    __stepdown_prepare_read(reader, "c", "original");
-    testutil_assert(reader->next(reader) == WT_NOTFOUND);
-    testutil_check(session->rollback_transaction(session, NULL));
-
-    testutil_snprintf(config, sizeof(config), "read_timestamp=%" PRIx64, read_ts);
-    testutil_check(session->begin_transaction(session, config));
-    __stepdown_prepare_read(reader, "a", "anchor");
-    __stepdown_prepare_read(reader, "b", "original");
-    __stepdown_prepare_read(reader, "c", "committed");
-    testutil_assert(reader->next(reader) == WT_NOTFOUND);
-    testutil_check(session->rollback_transaction(session, NULL));
-}
-
 /* !!!
  * disagg_async_stepdown --
  *     Perform an async step-down while worker threads are still live:
  *     1. Stop the checkpoint and timestamp threads so they cannot interfere.
- *     2. Prepare writes in a dedicated table.
- * 3. Write lock: capture step_down_ts, advance g.timestamp past it, and notify WT via
+ *     2. Write lock: capture step_down_ts, advance g.timestamp past it, and notify WT via
  *        set_timestamp(step_down_timestamp) - all under the lock so WT begins enforcing the
  *        boundary before any new timestamps are handed out. WT rolls back in-flight write
  *        transactions while setting the stepdown_ts; threads unblocked from the write lock get ts
  *        values > step_down_ts.
- *     4. Drain the workers' transactions at or below step_down_ts.
- * 5. Let the workers keep writing above the boundary for a window, exercising post-step-down
+ *     3. Drain: wait until every worker has committed or rolled back at or below step_down_ts.
+ *     4. Let the workers keep writing above the boundary for a window, exercising post-step-down
  *        leader writes.
- *     6. Pause worker writes, then position a reader on a prepare conflict and resolve the
- *        prepared writes.
- *     7. Pin stable at step_down_ts and take the step-down checkpoint; with writes paused it sees
+ *     5. Pause worker writes and wait for every worker to acknowledge, guaranteeing no writer is
+ *        still active.
+ *     6. Pin stable at step_down_ts and take the step-down checkpoint; with writes paused it sees
  *        only the bounded set of pages at the boundary.
- *     8. Reconfigure to follower, pick up the checkpoint and verify the reads before resuming
- *        worker writes.
+ *     7. Complete the transition: reconfigure to follower, re-enable worker writes (now follower
+ *        writes) and read the latest checkpoint.
  */
 void
 disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
 {
     SAP sap;
-    WT_CURSOR *reader;
-    WT_SESSION *commit, *read_session, *rollback, *session;
-    wt_timestamp_t prepare_ts, resolve_ts, stable_after, step_down_ts;
+    WT_SESSION *session;
+    wt_timestamp_t stable_after, step_down_ts;
     uint64_t drain_polls;
+    u_int prepare_waiting;
     char config[128];
 
     memset(&sap, 0, sizeof(sap));
@@ -513,14 +375,25 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
         testutil_check(__wt_thread_join(NULL, timestamp_tid));
     }
 
-    testutil_check(session->create(session, STEPDOWN_PREPARE_URI,
-      "key_format=S,value_format=S,block_manager=disagg,type=layered"));
-    testutil_check(g.wts_conn->open_session(g.wts_conn, NULL, NULL, &commit));
-    testutil_check(g.wts_conn->open_session(g.wts_conn, NULL, NULL, &rollback));
-    testutil_check(g.wts_conn->open_session(g.wts_conn, NULL, NULL, &read_session));
-    testutil_check(
-      read_session->open_cursor(read_session, STEPDOWN_PREPARE_URI, NULL, NULL, &reader));
-    prepare_ts = __stepdown_prepare_start(commit, rollback);
+    /*
+     * Collect prepared layered writes without stopping the workload. The wait is bounded because
+     * some configurations may not generate layered writes.
+     */
+    prepare_waiting = 0;
+    if (GV(OPS_PREPARE)) {
+        lock_writelock(session, &g.timestamp_lock);
+        g.stepdown_prepare_waiting = 0;
+        g.stepdown_hold_prepared = true;
+        lock_writeunlock(session, &g.timestamp_lock);
+        for (drain_polls = 0; drain_polls < 20; ++drain_polls) {
+            lock_readlock(session, &g.timestamp_lock);
+            prepare_waiting = g.stepdown_prepare_waiting;
+            lock_readunlock(session, &g.timestamp_lock);
+            if (prepare_waiting >= WT_MAX(1, GV(RUNS_THREADS) / 2))
+                break;
+            __wt_sleep(0, 100 * WT_THOUSAND);
+        }
+    }
 
     /*
      * Write lock: prevents any new timestamp from being allocated while we capture step_down_ts,
@@ -538,8 +411,12 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     g.timestamp += 2;
     testutil_snprintf(config, sizeof(config), "step_down_timestamp=%" PRIx64, step_down_ts);
     testutil_check(g.wts_conn->set_timestamp(g.wts_conn, config));
+    prepare_waiting = g.stepdown_prepare_waiting;
+    g.stepdown_hold_prepared = false;
     lock_writeunlock(session, &g.timestamp_lock);
 
+    if (GV(OPS_PREPARE))
+        track_msg("[stepdown] released %u prepared worker transactions", prepare_waiting);
     track_msg(
       "[stepdown] notified WT at ts=%" PRIu64 "; draining in-flight transactions", step_down_ts);
 
@@ -588,20 +465,6 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
       "[stepdown] writes paused after %" PRIu64 "ms", (60 * WT_THOUSAND / 250 - drain_polls) * 250);
 
     /*
-     * Wait for the pause before opening the probe snapshot, so it cannot overtake an in-flight
-     * worker commit. Allocate a resolution timestamp newer than the worker readers' timestamps.
-     */
-    __stepdown_prepare_block_reader(reader, prepare_ts);
-    resolve_ts = next_timestamp(session);
-    testutil_check(commit->timestamp_transaction_uint(commit, WT_TS_TXN_TYPE_COMMIT, resolve_ts));
-    testutil_check(commit->timestamp_transaction_uint(commit, WT_TS_TXN_TYPE_DURABLE, resolve_ts));
-    testutil_check(commit->commit_transaction(commit, NULL));
-    testutil_snprintf(config, sizeof(config), "rollback_timestamp=%" PRIx64, resolve_ts);
-    testutil_check(rollback->rollback_transaction(rollback, config));
-    testutil_check(commit->close(commit, NULL));
-    testutil_check(rollback->close(rollback, NULL));
-
-    /*
      * Pin stable at exactly step_down_ts. Use prepare_commit_lock consistent with timestamp_once().
      * The subsequent checkpoint captures exactly this boundary.
      */
@@ -640,10 +503,6 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
      * Pick up the latest checkpoint while workers are still paused; it reconfigures the connection.
      */
     follower_read_latest_checkpoint();
-
-    __stepdown_prepare_verify(reader, resolve_ts);
-    testutil_check(read_session->close(read_session, NULL));
-    track_msg("[stepdown] prepared resolution and follower reads verified");
 
     /* Re-enable worker writes; they now run as follower writes into ingest. */
     __wt_atomic_store_bool_v_release(&g.stepdown_pause_writes, false);

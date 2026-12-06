@@ -846,6 +846,39 @@ prepare_transaction(TINFO *tinfo)
 }
 
 /*
+ * __stepdown_hold_prepared --
+ *     Hold a prepared layered writer until step-down sets its timestamp.
+ */
+static void
+__stepdown_hold_prepared(WT_SESSION *session)
+{
+    WT_TXN *txn;
+    u_int i;
+    bool hold;
+
+    txn = ((WT_SESSION_IMPL *)session)->txn;
+    for (i = 0; i < txn->mod_count; ++i)
+        if (txn->mod[i].btree != NULL && txn->mod[i].btree->type == BTREE_ROW &&
+          WT_URI_IS_STABLE(txn->mod[i].btree->dhandle->name))
+            break;
+    if (i == txn->mod_count)
+        return;
+
+    lock_writelock(session, &g.timestamp_lock);
+    hold = g.stepdown_hold_prepared && g.stepdown_prepare_waiting < WT_MAX(1, GV(RUNS_THREADS) / 2);
+    if (hold)
+        ++g.stepdown_prepare_waiting;
+    lock_writeunlock(session, &g.timestamp_lock);
+
+    while (hold) {
+        __wt_sleep(0, WT_THOUSAND);
+        lock_readlock(session, &g.timestamp_lock);
+        hold = g.stepdown_hold_prepared;
+        lock_readunlock(session, &g.timestamp_lock);
+    }
+}
+
+/*
  * OP_FAILED --
  *	Error handling.
  */
@@ -1808,6 +1841,8 @@ skip_operation:
             else if (ret != ENOTSUP) {
                 testutil_assert(ret == 0);
                 prepared = true;
+                if (!pause_writes && GV(DISAGG_STEPDOWN_ASYNC) && disagg_is_mode_switch())
+                    __stepdown_hold_prepared(session);
             }
             /* ENOTSUP: prepare was skipped (no valid timestamp), treat as unprepared. */
         }
