@@ -91,6 +91,8 @@ def pinned_commit(branch):
     '''
     Get the commit a branch must be checked out at, or None to use the tip of the branch.
     '''
+    # Only the branch that triggered the test is pinned, so a failure on it belongs to the commit
+    # under test rather than to whatever the branch has moved on to. 'this' is never cloned.
     if branch != 'this' and branch == TESTED_BRANCH and TESTED_COMMIT:
         return TESTED_COMMIT
     return None
