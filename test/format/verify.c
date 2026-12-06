@@ -475,14 +475,23 @@ wts_verify_mirrored_truncate(TINFO *tinfo)
      * timestamp is allocated from the global timestamp and is therefore larger, so stable again
      * stays below the thread's next commit.
      *
-     * Both stores are releases that pair with the acquire read of commit timestamps when stable is
-     * computed, so the check of the thread's last commit against stable happens before any stable
-     * timestamp computed from the stored value.
+     * Both updates are made under the read lock that the timestamp thread holds for writing while
+     * it computes and sets stable. The lock orders the thread's last commit before any stable
+     * timestamp computed from the maximum value. It also keeps the restored value from being
+     * smaller than a stable timestamp that was computed while the maximum value was in place, which
+     * would otherwise move stable backwards. The lock is not held while verifying, so stable keeps
+     * advancing.
      */
-    __wt_atomic_store_uint64_release(&tinfo->commit_ts, WT_TS_MAX);
+    lock_readlock(tinfo->session, &g.prepare_commit_lock);
+    __wt_atomic_store_uint64_relaxed(&tinfo->commit_ts, WT_TS_MAX);
+    lock_readunlock(tinfo->session, &g.prepare_commit_lock);
+
     wts_verify_mirrors(g.wts_conn, NULL, tinfo);
-    __wt_atomic_store_uint64_release(
+
+    lock_readlock(tinfo->session, &g.prepare_commit_lock);
+    __wt_atomic_store_uint64_relaxed(
       &tinfo->commit_ts, __wt_atomic_load_uint64_relaxed(&g.timestamp));
+    lock_readunlock(tinfo->session, &g.prepare_commit_lock);
 }
 
 /*

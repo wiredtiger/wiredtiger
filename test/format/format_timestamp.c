@@ -46,9 +46,15 @@ timestamp_minimum_committed(void)
     if (tinfo_list != NULL)
         for (tlp = tinfo_list; *tlp != NULL; ++tlp) {
             /*
-             * Pairs with the release stores of each thread's commit timestamp. A thread checks its
-             * commit against stable before it stores a value that lets stable move past that
-             * commit, so a stable timestamp computed from that value is set after the check.
+             * Pairs with the release store a thread makes after each commit, which is not under the
+             * lock. A thread checks its commit against stable before that store, so a stable
+             * timestamp computed from the stored value is set after the check.
+             *
+             * While verifying mirrors, a thread sets its commit timestamp to the maximum so it does
+             * not hold stable back, then restores it to the current global timestamp. Both stores
+             * are made under the read lock and this read is under the write lock, so they are
+             * ordered by the lock, not by this acquire. The lock also keeps the restore from
+             * landing between this read and setting stable, which would move stable backwards.
              */
             commit_ts = __wt_atomic_load_uint64_acquire(&(*tlp)->commit_ts);
             /*
@@ -159,10 +165,18 @@ timestamp_once_internal(WT_SESSION *session, bool allow_lag, bool final, uint32_
 
     conn = g.wts_conn;
 
+    /*
+     * Hold the lock from computing the timestamps until they are set, so threads that update their
+     * commit timestamp under the read lock cannot interleave with the computation.
+     */
+    lock_writelock(session, &g.prepare_commit_lock);
+
     /* Get the maximum not-in-use timestamp, noting that it may not be set. */
     oldest_timestamp = stable_timestamp = timestamp_minimum_committed();
-    if (oldest_timestamp == WT_TS_NONE)
+    if (oldest_timestamp == WT_TS_NONE) {
+        lock_writeunlock(session, &g.prepare_commit_lock);
         return;
+    }
 
     if (GV(RUNS_PREDICTABLE_REPLAY)) {
         /*
@@ -208,14 +222,13 @@ timestamp_once_internal(WT_SESSION *session, bool allow_lag, bool final, uint32_
       LF_ISSET(TIMESTAMP_OLDEST) ? oldest_timestamp : g.oldest_timestamp, stable_timestamp_str,
       LF_ISSET(TIMESTAMP_STABLE) ? stable_timestamp : g.stable_timestamp);
 
-    lock_writelock(session, &g.prepare_commit_lock);
     testutil_check(conn->set_timestamp(conn, buf));
-    lock_writeunlock(session, &g.prepare_commit_lock);
 
     if (LF_ISSET(TIMESTAMP_OLDEST))
         g.oldest_timestamp = oldest_timestamp;
     if (LF_ISSET(TIMESTAMP_STABLE))
         g.stable_timestamp = stable_timestamp;
+    lock_writeunlock(session, &g.prepare_commit_lock);
 
     if (FLD_ISSET(g.trace_flags, TRACE_TIMESTAMP))
         trace_msg(session, "set ts oldest=%" PRIu64 ", stable=%" PRIu64, g.oldest_timestamp,
