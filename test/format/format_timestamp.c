@@ -46,9 +46,10 @@ timestamp_minimum_committed(void)
     if (tinfo_list != NULL)
         for (tlp = tinfo_list; *tlp != NULL; ++tlp) {
             /*
-             * Pairs with the release stores of each thread's commit timestamp. A thread checks its
-             * commit against stable before it stores a value that lets stable move past that
-             * commit, so a stable timestamp computed from that value is set after the check.
+             * Mirror verification can publish a timestamp greater than the worker's last commit,
+             * allowing stable to advance past that commit. When this acquire load observes the
+             * verifier's release store, it orders the completed commit before the stable timestamp
+             * update based on that value.
              */
             commit_ts = __wt_atomic_load_uint64_acquire(&(*tlp)->commit_ts);
             /*
