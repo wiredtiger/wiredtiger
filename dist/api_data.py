@@ -1089,6 +1089,7 @@ connection_runtime_config = [
         'failpoint_disagg_checkpoint_queue_drain', 'failpoint_eviction_split',
         'failpoint_history_store_delete_key_from_ts',
         'failpoint_page_log_handle_put', 'failpoint_rec_before_wrapup', 'failpoint_rec_split_write',
+        'failpoint_reverse_split_alloc',
         'history_store_checkpoint_delay', 'history_store_search',
         'history_store_sweep_race', 'live_restore_clean_up', 'log_newfile_slow', 'open_index_slow',
         'prefetch_1', 'prefetch_2', 'prefetch_3', 'prefix_compare', 'prepare_checkpoint_delay',
