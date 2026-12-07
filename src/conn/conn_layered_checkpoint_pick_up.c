@@ -14,7 +14,7 @@ static int __disagg_check_meta_fields(
 #endif
 
 static int __disagg_adopt_deferred_checkpoint_meta(
-  WT_SESSION_IMPL *, const char *, size_t, uint64_t);
+  WT_SESSION_IMPL *, const char *, size_t, bool, uint64_t);
 
 #define WT_DISAGG_URI_IS_SYSTEM(uri) (WT_IS_URI_METADATA(uri) || WT_IS_URI_HS(uri))
 
