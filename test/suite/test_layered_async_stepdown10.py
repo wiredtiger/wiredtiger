@@ -256,17 +256,10 @@ class test_layered_async_stepdown10(
             # A failed commit has already resolved the transaction, an earlier failure has not.
             if not resolved:
                 wsession.rollback_transaction()
-            # A write may only be rolled back by the transition itself: a straddle of the
-            # step-down boundary, or the demotion adopting the step-down checkpoint underneath a
-            # transaction begun before it.
-            if 'straddled the step-down timestamp' in message:
-                self.op_counts['straddle_rollbacks'] += 1
-            else:
-                self.assertIn('A newer checkpoint was adopted', message,
-                    f'write to {uri} rolled back with unexpected reason: {message}')
-                self.assertTrue(self.demotion_started,
-                    f'write to {uri} hit a checkpoint adoption before the demotion')
-                self.op_counts['adoption_rollbacks'] += 1
+            # A write may only be rolled back by a straddle of the step-down boundary.
+            self.assertIn('straddled the step-down timestamp', message,
+                f'write to {uri} rolled back with unexpected reason: {message}')
+            self.op_counts['straddle_rollbacks'] += 1
         cursor.close()
         if ts is not None:
             self.tables[uri]['history'].append((ts, kvs))
@@ -320,24 +313,12 @@ class test_layered_async_stepdown10(
         # Hold some snapshots open across a phase boundary before reading through them.
         if rng.random() < 0.2:
             time.sleep(rng.uniform(0, 0.2))
-        actual = None
-        try:
-            actual = {k: v for k, v in cursor}
-        except wiredtiger.WiredTigerError as e:
-            if not self.is_rollback(e):
-                raise
-            # A snapshot taken before the transition dies when the demotion adopts the step-down
-            # checkpoint, and verifies nothing. No other reason may roll a read back.
-            self.assertIn('A newer checkpoint was adopted', wsession.get_last_error()[2],
-                f'read of {uri} rolled back for an unexpected reason')
-            self.assertTrue(self.demotion_started,
-                f'read of {uri} hit a checkpoint adoption before the demotion')
-            self.op_counts['adoption_rollbacks'] += 1
+        # No phase of the transition may roll a read back.
+        actual = {k: v for k, v in cursor}
         wsession.rollback_transaction()
         cursor.close()
-        if actual is not None:
-            self.assertEqual(actual, expected, f'{uri} served the wrong rows')
-            self.op_counts['verified_reads'] += 1
+        self.assertEqual(actual, expected, f'{uri} served the wrong rows')
+        self.op_counts['verified_reads'] += 1
 
     def workload_move_stable(self, wsession, rng):
         # Keep stable moving like a live system, but only until the step-down timestamp exists:

@@ -2243,6 +2243,16 @@ __disagg_step_up(WT_SESSION_IMPL *session)
         __wt_atomic_load_uint64_relaxed(&conn->base_write_gen)));
 
     /*
+     * A follower can hold the shared history store open. Retire that handle, so the leader reopens
+     * the history store above the base just lifted, like every other tree it opens for the role:
+     * its checkpoints would otherwise carry a run write generation below the base and look
+     * cross-run to this node. FIXME-WT-18356: unnecessary once a follower stops opening it.
+     */
+    WT_WITHOUT_DHANDLE(
+      internal_session, ret = __wti_conn_dhandle_outdated(internal_session, WT_HS_URI_SHARED));
+    WT_ERR(ret);
+
+    /*
      * Abandon the current checkpoint if it is incomplete, and begin a new one. We need to do this
      * before draining the ingest tables, so that the updates to the stable tables will be correctly
      * included in the new checkpoint.
@@ -2798,8 +2808,16 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
          * lock. Snapshots established after this point pin the pending checkpoint, so the adoption
          * is consistent for them. Role transitions are serialized by reconfigure, so the increment
          * needs no lock; binds racing it are refused by re-checking the generation after they
-         * resolve.
+         * resolve and again after they open.
+         *
+         * Bump twice. A step-down bumps the generation before publishing the follower role, so a
+         * snapshot recorded between the two carries the new era with a leader label, and one bump
+         * would leave it inside the one-step-down allowance for the whole adoption. This only
+         * exists because the label and the era are separate state, and only while step-up refuses
+         * snapshots that span it: deriving the label from the era, or letting snapshots span a
+         * step-up, removes it.
          */
+        __wt_gen_next(session, WT_GEN_DISAGG_ROLE, NULL);
         __wt_gen_next(session, WT_GEN_DISAGG_ROLE, NULL);
 
         WT_ERR_MSG_CHK(session, __disagg_wait_for_deferred_pickup(session),

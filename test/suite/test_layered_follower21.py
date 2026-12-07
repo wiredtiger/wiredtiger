@@ -31,8 +31,8 @@
 # a new checkpoint in the middle of the transaction: no data committed after
 # the snapshot appears, and no data visible to the snapshot disappears. Adopting
 # a checkpoint is deferred while such a reader is active, so the reader keeps
-# reading its snapshot and is never refused. Only a role change, which ends the
-# era the snapshot recorded, refuses a read with WT_ROLLBACK.
+# reading its snapshot and is never refused. A snapshot taken on a leader stays
+# readable in the same way once the node steps down.
 
 import wiredtiger, wttest
 from wiredtiger import stat
@@ -55,9 +55,9 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
     def conn_config(self):
         return self.extensionsConfig() + self.conn_base_config + 'disaggregated=(role="leader")'
 
-    def follower_config(self):
+    def follower_config(self, extra=''):
         return self.extensionsConfig() + self.conn_base_config + \
-            'disaggregated=(role="follower")'
+            'disaggregated=(role="follower"),' + extra
 
     def put(self, session, uri, kv, ts):
         # Commit a set of key/value pairs in a single transaction.
@@ -72,8 +72,8 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
         self.conn.set_timestamp(f'stable_timestamp={self.timestamp_str(ts)}')
         self.session.checkpoint()
 
-    def open_follower(self):
-        conn_follow = self.wiredtiger_open('follower', self.follower_config())
+    def open_follower(self, extra=''):
+        conn_follow = self.wiredtiger_open('follower', self.follower_config(extra))
         session_follow = conn_follow.open_session('')
         session_follow.create(self.uri, self.table_config)
         session_follow.create(self.aux_uri, self.table_config)
@@ -94,7 +94,7 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
         self.assertEqual(ret, 0)
         return ('found', cursor.get_value())
 
-    def setup_with_first_checkpoint(self):
+    def setup_with_first_checkpoint(self, follower_extra=''):
         # Leader: baseline data sealed into a first checkpoint; follower
         # replicates the same writes into its ingest and picks it up.
         self.session.create(self.uri, self.table_config)
@@ -104,7 +104,7 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
         self.put(self.session, self.aux_uri, {'anchor': 'anchor value'}, 10)
         self.leader_checkpoint(10)
 
-        conn_follow, session_follow = self.open_follower()
+        conn_follow, session_follow = self.open_follower(follower_extra)
         self.put(session_follow, self.uri, {'key_updated': 'old value'}, 10)
         self.put(session_follow, self.aux_uri, {'anchor': 'anchor value'}, 10)
         self.disagg_advance_checkpoint(conn_follow)
@@ -658,9 +658,8 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
     def test_step_down_mid_transaction(self):
         # The leader steps down while a transaction at snapshot isolation
         # without a read timestamp is open. The stepped-down node serves reads
-        # from its own last checkpoint, whose content is treated like any
-        # adopted checkpoint: a post-snapshot insert sealed into it must not
-        # become visible to the old transaction.
+        # from its own last checkpoint: the writes committed after the snapshot
+        # and sealed into it must not become visible to the old transaction.
         self.session.create(self.uri, self.table_config)
         self.session.create(self.aux_uri, self.table_config)
         self.conn.set_timestamp(f'oldest_timestamp={self.timestamp_str(1)}')
@@ -674,16 +673,23 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
         aux_cursor.set_key('anchor')
         self.assertEqual(aux_cursor.search(), 0)
 
-        # A post-snapshot write sealed into the last checkpoint, then step down.
-        self.put(self.session, self.uri, {'key_inserted': 'new value'}, 20)
+        # Post-snapshot writes sealed into the last checkpoint, then step down.
+        writes = {'key_inserted': 'new value', 'key_updated': 'new value 2'}
+        self.put(self.session, self.uri, writes, 20)
         self.leader_checkpoint(20)
         self.conn.reconfigure('disaggregated=(role="follower")')
 
-        # The role era the snapshot recorded ended, so the bind is refused; what
-        # it must never do is serve the write committed after the snapshot.
+        # The transaction opens the table for the first time and reads its snapshot.
         cursor = session_txn.open_cursor(self.uri)
-        self.assertEqual(self.search(cursor, 'key_inserted'), ('rollback', None),
+        self.assertEqual(self.search(cursor, 'key_inserted'), ('notfound', None),
             'a post-snapshot write became visible across a step-down')
+        self.assertEqual(self.search(cursor, 'key_updated'), ('found', 'old value'))
+        session_txn.rollback_transaction()
+
+        # The next transaction reads the checkpoint as written.
+        session_txn.begin_transaction()
+        self.assertEqual(self.search(cursor, 'key_inserted'), ('found', 'new value'))
+        self.assertEqual(self.search(cursor, 'key_updated'), ('found', 'new value 2'))
         session_txn.rollback_transaction()
         cursor.close()
         aux_cursor.close()
@@ -792,4 +798,46 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
         session.rollback_transaction()
         cursor.close()
         session.close()
+        conn_follow.close()
+
+    def conn_stat(self, conn, which):
+        session = conn.open_session('')
+        cursor = session.open_cursor('statistics:')
+        value = cursor[which][2]
+        cursor.close()
+        session.close()
+        return value
+
+    def test_step_up_adopts_deferred_checkpoint(self):
+        # A checkpoint deferred behind a snapshot is adopted by the pickup server some time after
+        # the snapshot ends, so it can still be queued when the node steps up. The step-up adopts
+        # it, since the new leader must continue from the newest checkpoint. Suppressing the
+        # server's wakeups leaves it queued at the step-up in most runs.
+        conn_follow, session_follow = self.setup_with_first_checkpoint(
+            'timing_stress_for_test=[disagg_pickup_skip_signal]')
+
+        session_follow.begin_transaction()
+        aux_cursor = session_follow.open_cursor(self.aux_uri)
+        aux_cursor.set_key('anchor')
+        self.assertEqual(aux_cursor.search(), 0)
+
+        deferred = self.conn_stat(conn_follow, stat.conn.disagg_checkpoint_defer)
+        self.commit_post_snapshot_writes(conn_follow)
+        self.assertGreater(self.conn_stat(conn_follow, stat.conn.disagg_checkpoint_defer), deferred)
+        delivered = self.conn_stat(conn_follow, stat.conn.disagg_checkpoint_delivered_lsn)
+        self.assertLess(self.conn_stat(conn_follow, stat.conn.disagg_checkpoint_meta_lsn), delivered)
+        session_follow.rollback_transaction()
+        aux_cursor.close()
+
+        self.conn.reconfigure('disaggregated=(role="follower")')
+        conn_follow.reconfigure('disaggregated=(role="leader")')
+        self.assertGreaterEqual(
+            self.conn_stat(conn_follow, stat.conn.disagg_checkpoint_meta_lsn), delivered)
+
+        session_follow.begin_transaction()
+        cursor = session_follow.open_cursor(self.uri)
+        self.assertEqual(self.search(cursor, 'key_inserted'), ('found', 'new value'))
+        self.assertEqual(self.search(cursor, 'key_updated'), ('found', 'new value 2'))
+        session_follow.rollback_transaction()
+        cursor.close()
         conn_follow.close()

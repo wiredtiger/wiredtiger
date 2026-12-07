@@ -72,6 +72,13 @@ __wti_connection_init(WT_CONNECTION_IMPL *conn)
     WT_RWLOCK_INIT_SESSION_TRACKED(session, &conn->dhandle_lock, dhandle);
     WT_RWLOCK_INIT_TRACKED(session, &conn->table_lock, table);
 
+    /*
+     * Any session releasing a pinned snapshot signals the deferred checkpoint pickup server, even
+     * when no server has run yet, so its condition variable exists before any other thread does.
+     */
+    WT_RET(__wt_cond_alloc(
+      session, "disagg deferred pickup", &conn->disaggregated_storage.deferred_pickup_cond));
+
     /* Hot backup subsystem. */
     WT_RET(__wti_conn_backup_init(session));
 

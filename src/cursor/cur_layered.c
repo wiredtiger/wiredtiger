@@ -919,53 +919,41 @@ __clayered_stable_bind_refuse(WT_SESSION_IMPL *session)
 }
 
 /*
- * __clayered_stable_bind_check_role_change --
- *     Fail with WT_ROLLBACK if the session's transactional snapshot was established under a
- *     different role: a role change swaps what the stable content is (an adopted checkpoint or the
- *     live btree), so no stable binding is consistent for such a snapshot. Called only for binds
- *     the snapshot constrains. Lock free: the caller dispatches on the same single role read it
- *     passes in, so a transition racing the bind fails the role comparison, and the generation
- *     catches a role that changed away and back.
+ * __clayered_stable_bind_role_ok --
+ *     Return whether the session's transactional snapshot can consistently observe the stable
+ *     content. A snapshot observes the role era it was established in. A snapshot established on a
+ *     leader also observes the era that one step-down starts: until a newer checkpoint is adopted,
+ *     which the snapshot's pin defers, the follower's stable content is the last checkpoint that
+ *     leader wrote, with its transaction ids. Any other span includes a step-up, which swaps the
+ *     stable content for an adopted checkpoint, so no stable binding is consistent. Called only for
+ *     binds the snapshot constrains. Lock free: the caller dispatches on the same single role read
+ *     it passes in, so a step-up racing the bind fails the role or the generation comparison. A
+ *     step-down racing a leader's bind passes here; the live open that follows checks the role
+ *     under the schema lock and refuses.
  */
-static WT_INLINE int
-__clayered_stable_bind_check_role_change(WT_SESSION_IMPL *session, bool leader)
+static WT_INLINE bool
+__clayered_stable_bind_role_ok(WT_SESSION_IMPL *session, bool leader)
 {
     WT_ASSERT(session, __clayered_stable_bind_check_needed(session));
 
     if (leader == F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER) &&
       __wt_session_gen(session, WT_GEN_DISAGG_ROLE) == __wt_gen(session, WT_GEN_DISAGG_ROLE))
-        return (0);
+        return (true);
 
-    return (__clayered_stable_bind_refuse(session));
+    return (F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER) &&
+      __wt_session_gen(session, WT_GEN_DISAGG_ROLE) + 1 == __wt_gen(session, WT_GEN_DISAGG_ROLE));
 }
 
 /*
- * __clayered_stable_bind_check --
- *     Assert a bind never observes a checkpoint newer than the snapshot's pin: a checkpoint is only
- *     adopted once no snapshot predating it remains, and a role transition's forced adoption is
- *     refused by the role and generation checks, so the published LSN passing this snapshot's pin
- *     without a generation change means the deferral machinery let a pickup break a snapshot.
- *     Failing loudly beats returning wrong data later. The generation is loaded after the published
- *     LSN, so a transition observed through its published LSN is also observed through its
- *     generation bump.
+ * __clayered_stable_bind_check_role_change --
+ *     Fail with WT_ROLLBACK if the session's transactional snapshot cannot consistently observe the
+ *     stable content.
  */
-static WT_INLINE void
-__clayered_stable_bind_check(WT_SESSION_IMPL *session)
+static WT_INLINE int
+__clayered_stable_bind_check_role_change(WT_SESSION_IMPL *session, bool leader)
 {
-    WT_CONNECTION_IMPL *conn = S2C(session);
-    uint64_t conn_lsn, pinned_gen;
-
-    conn_lsn =
-      __wt_atomic_load_uint64_acquire(&conn->disaggregated_storage.last_checkpoint_meta_lsn);
-    pinned_gen = __wt_session_gen(session, WT_GEN_DISAGG_CKPT);
-
-    WT_ASSERT_ALWAYS(session,
-      conn_lsn == WT_DISAGG_LSN_NONE || pinned_gen >= WT_DISAGG_CKPT_GEN(conn_lsn) ||
-        __wt_gen(session, WT_GEN_DISAGG_ROLE) != __wt_session_gen(session, WT_GEN_DISAGG_ROLE),
-      "a checkpoint pickup overtook an active transaction snapshot: adopted LSN %" PRIu64
-      ", pinned checkpoint generation %" PRIu64 ", role generation %" PRIu64 " pinned %" PRIu64,
-      conn_lsn, pinned_gen, __wt_gen(session, WT_GEN_DISAGG_ROLE),
-      __wt_session_gen(session, WT_GEN_DISAGG_ROLE));
+    return (
+      __clayered_stable_bind_role_ok(session, leader) ? 0 : __clayered_stable_bind_refuse(session));
 }
 
 /*
@@ -976,20 +964,20 @@ __clayered_stable_bind_check(WT_SESSION_IMPL *session)
 static int
 __clayered_stable_last_name(WT_SESSION_IMPL *session, const char *stable_uri, const char **namep)
 {
+    WT_DECL_RET;
+
     WT_RET(__wt_meta_checkpoint_last_name(session, stable_uri, namep, NULL, NULL));
 
     /*
-     * Re-check the role-change generation now that the name is resolved: a role transition bumps
-     * the generation before its forced adoption mutates the metadata, so a resolution that observed
-     * any of that mutation observes the bump here and is refused. The check before the resolution
-     * alone is not enough, since it can read the old generation and still resolve metadata written
-     * after the bump.
+     * Repeat the role-change check now that the name is resolved: a step-up bumps the generation
+     * before its forced adoption mutates the metadata, so a resolution that observed any of that
+     * mutation observes the bump here and is refused. The check before the resolution alone is not
+     * enough, since it can read the old generation and still resolve metadata written after the
+     * bump.
      */
-    if (__wt_gen(session, WT_GEN_DISAGG_ROLE) == __wt_session_gen(session, WT_GEN_DISAGG_ROLE))
-        return (0);
-
-    __wt_free(session, *namep);
-    return (__clayered_stable_bind_refuse(session));
+    if ((ret = __clayered_stable_bind_check_role_change(session, false)) != 0)
+        __wt_free(session, *namep);
+    return (ret);
 }
 
 /*
@@ -1016,11 +1004,8 @@ retry:
     checkpoint_name = NULL;
 
     /*
-     * A pickup merges the per-table checkpoint metadata before it publishes the new LSN, so a bind
-     * racing the merge could resolve the new checkpoint's name while the published LSN still admits
-     * only the old one, and the snapshot check would pass for content the snapshot cannot exclude.
-     * That race cannot happen: no adoption runs while a snapshot predating it is active - a regular
-     * adoption waits for such snapshots to finish, and a step-up bumps the role-change generation
+     * No adoption runs while a snapshot predating it is active: a regular adoption waits for such
+     * snapshots to finish, and asserts it did, and a step-up bumps the role-change generation
      * first, so a predating snapshot is refused by the role check before it can resolve anything. A
      * snapshot established during a merge pins the pending checkpoint and is consistent with either
      * resolution. The check and the resolution therefore need no atomicity and run without the
@@ -1028,18 +1013,17 @@ retry:
      *
      * The role check takes no lock either: this function only runs when the caller's single read of
      * the connection's role said follower, so passing follower compares the value the caller
-     * dispatched on, and the role-change generation is re-checked after the resolution, refusing a
-     * bind that raced a transition.
+     * dispatched on, and the role-change check is repeated after the resolution, refusing a bind
+     * that raced a step-up.
      *
-     * The open itself always runs outside the lock: if a pickup lands in between and the named
-     * checkpoint is gone, the open fails and the retry re-runs the check, which then refuses the
-     * moved checkpoint. Only a transactional snapshot without a read timestamp needs the check: any
-     * other reader is consistent at whichever checkpoint the resolution returns, and a mismatched
-     * history store checkpoint fails the open and retries.
+     * The open itself runs outside the lock, so a step-up's forced adoption can complete between
+     * the resolution and the open; the role check is repeated once more after the open. Only a
+     * transactional snapshot without a read timestamp needs the check: any other reader is
+     * consistent at whichever checkpoint the resolution returns, and a mismatched history store
+     * checkpoint fails the open and retries.
      */
     if (__clayered_stable_bind_check_needed(session)) {
         WT_ERR(__clayered_stable_bind_check_role_change(session, false));
-        __clayered_stable_bind_check(session);
         ret = __clayered_stable_last_name(session, stable_uri, &checkpoint_name);
     } else
         ret = __wt_meta_checkpoint_last_name(session, stable_uri, &checkpoint_name, NULL, NULL);
@@ -1060,6 +1044,23 @@ retry:
     if (ret == EBUSY) {
         /* Retry to ensure we open the same checkpoint for the HS and the stable table. */
         goto retry;
+    }
+
+    /*
+     * A step-up's forced adoption completing before the open leaves the resolved name gone, or
+     * opens it with the adopted checkpoint's transaction ids reset. The step-up bumps the role
+     * generation before its adoption takes the checkpoint lock, and the open acquires that lock or
+     * a dhandle opened under it, so this check refuses both outcomes. Close the cursor first so the
+     * close cannot disturb the refusal's error information.
+     */
+    if (__clayered_stable_bind_check_needed(session) &&
+      !__clayered_stable_bind_role_ok(session, false)) {
+        if (ret == 0) {
+            ret = clayered->stable_cursor->close(clayered->stable_cursor);
+            clayered->stable_cursor = NULL;
+            WT_ERR(ret);
+        }
+        WT_ERR(__clayered_stable_bind_refuse(session));
     }
 
     WT_ERR(ret);
@@ -1127,10 +1128,11 @@ __clayered_open_stable_leader(WTI_CURSOR_LAYERED *clayered)
 
     /*
      * A leader's stable table is written locally with this node's transaction ids and is safe under
-     * any snapshot, except a snapshot from before a role change, which must not see adopted content
+     * any snapshot, except a snapshot from before a step-up, which must not see adopted content
      * laundered into the live tree. This function is the leader branch of a dispatch on a single
      * role read, so passing leader here compares the same value the dispatch used, and no lock is
-     * needed.
+     * needed. A snapshot from before a step-down passes the check: the role read was stale, and the
+     * open below refuses.
      */
     if (__clayered_stable_bind_check_needed(session))
         WT_RET(__clayered_stable_bind_check_role_change(session, true));

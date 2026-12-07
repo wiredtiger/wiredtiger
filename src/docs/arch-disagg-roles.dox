@@ -173,9 +173,11 @@ correct only while the transaction keeps reading the state it saw at begin.
 The step-down reconfiguration replaces each live stable table with a view of the concluding
 checkpoint. The checkpoint keeps older versions in the shared history store, which supports
 reads at a timestamp, so a transaction with a read timestamp selects the same versions from the
-checkpoint view. A transaction without a read timestamp that straddles reconfiguration may be
-rolled back because its snapshot cannot be assumed to select consistent content from the
-replacement.
+checkpoint view. This node wrote the concluding checkpoint, so its view also keeps the
+transaction IDs of the node's own commits, and a transaction without a read timestamp selects the
+same versions by its snapshot. Adopting a checkpoint from another node replaces that view with
+one whose transaction IDs mean nothing locally, so adoption is deferred until every such
+transaction that began before the reconfiguration has finished.
 
 @subsection disagg-step-down-schema Schema changes during step-down
 
