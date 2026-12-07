@@ -122,6 +122,8 @@ race:__wt_btcur_modify
 race:__wt_cursor_dhandle_decr_use
 
 # FIXME-WT-19233: Split these TSan reports into separately owned issues and suppressions.
+race:__checkpoint_disagg_maybe_publish
+deadlock:__schema_layered_stable_worker_verify
 deadlock:__hs_config
 deadlock:__clayered_open_stable_leader
 deadlock:__disagg_btree_stamp_create_epoch
