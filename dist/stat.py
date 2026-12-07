@@ -94,7 +94,34 @@ def check_name_sorted(stat_list):
                 raise Exception(f"ERROR: {stat_type.__name__} not sorted alphabetically by name, " \
                       f"expected '{sorted_stat.name}' but found '{stat.name}'")
 
+##########################################
+# Check the hot flag. Hot data-source statistics have a copy in every statistics slot of every open
+# btree, so the flag is only valid on a data-source counter and the number of them is capped.
+##########################################
+DSRC_HOT_MAX = 128
+
+def is_hot(stat):
+    return 'hot' in stat.flags.split(',')
+
+def check_hot(not_dsrc_lists, dsrc_lists):
+    for stat_list in not_dsrc_lists:
+        for stat in stat_list:
+            if is_hot(stat):
+                raise Exception(f"ERROR: {stat.name} has the hot flag, which is only valid on a " \
+                        "data-source statistic")
+    hot = [stat for stat_list in dsrc_lists for stat in stat_list if is_hot(stat)]
+    for stat in hot:
+        for flag in ('cache_walk', 'tree_walk', 'max_aggregate'):
+            if flag in stat.flags.split(','):
+                raise Exception(f"ERROR: {stat.name} has the hot flag but is a {flag} statistic, " \
+                        "which is set and not counted")
+    if len(hot) > DSRC_HOT_MAX:
+        raise Exception(f"ERROR: {len(hot)} data-source statistics have the hot flag, the limit " \
+                f"is {DSRC_HOT_MAX}. Do not set the flag on a new statistic, it is assigned from " \
+                "measured update counts")
+
 all_stat_list = [conn_dsrc_stats, conn_stats, dsrc_stats, session_stats]
+check_hot([conn_stats, session_stats], [dsrc_stats, conn_dsrc_stats])
 for stat_list in all_stat_list:
     for stat in stat_list:
         check_description_format(stat)
@@ -120,12 +147,20 @@ sorted_dsrc_statistics = dsrc_stats
 sorted_dsrc_statistics.extend(conn_dsrc_stats)
 sorted_dsrc_statistics = sorted(sorted_dsrc_statistics, key=attrgetter('desc'))
 
-def print_struct(title, name, base, stats):
+# The data-source structure has the hot statistics first, so that a statistics slot holding only
+# the hot statistics is a prefix of the structure. Statistics keys keep the sorted order.
+dsrc_hot_statistics = [l for l in sorted_dsrc_statistics if is_hot(l)]
+dsrc_layout = dsrc_hot_statistics + [l for l in sorted_dsrc_statistics if not is_hot(l)]
+
+def print_struct(title, name, base, stats, hot_count=None):
     '''Print the structures for the stat.h file.'''
     f.write('/*\n')
     f.write(' * Statistics entries for ' + title + '.\n')
     f.write(' */\n')
     f.write('#define\tWT_' + name.upper() + '_STATS_BASE\t' + str(base) + '\n')
+    if hot_count != None:
+        f.write('/* The leading hot statistics have a copy per slot, the rest a single copy. */\n')
+        f.write('#define\tWT_STAT_' + name.upper() + '_HOT_COUNT\t' + str(hot_count) + '\n')
     f.write('struct __wt_' + name + '_stats {\n')
 
     for l in stats:
@@ -146,7 +181,7 @@ for line in open('../src/include/stat.h', 'r'):
         f.write('\n')
         skip = 1
         print_struct('connections', 'connection', 1000, sorted_conn_stats)
-        print_struct('data sources', 'dsrc', 2000, sorted_dsrc_statistics)
+        print_struct('data sources', 'dsrc', 2000, dsrc_layout, len(dsrc_hot_statistics))
         print_struct('session', 'session', 4000, session_stats)
 f.close()
 format_srcfile(tmp_file)
@@ -243,6 +278,20 @@ __wt_stat_''' + name + '''_desc(WT_CURSOR_STAT *cst, int slot, const char **p)
 }
 ''')
 
+    # The data-source structure is not in key order, map a key to its place in the structure.
+    if name == 'dsrc':
+        f.write('\nstatic const uint16_t __stats_dsrc_key_offset[] = {\n')
+        for l in statlist:
+            f.write('\t(uint16_t)(offsetof(WT_DSRC_STATS, ' + l.name + ') / sizeof(int64_t)),\n')
+        f.write('};\n')
+        f.write('''
+int
+__wt_stat_dsrc_key_offset(int slot)
+{
+\treturn ((int)__stats_dsrc_key_offset[slot]);
+}
+''')
+
     # Per OTel type, the sorted statistics keys, so a cursor can step between that type's
     # statistics without visiting the others.
     var = '__stats_' + name + '_otel_'
@@ -290,7 +339,50 @@ __wt_stat_''' + name + '_init_single(WT_' + name.upper() + '''_STATS *stats)
 }
 ''')
 
-    if handle != None:
+    if name == 'dsrc':
+        f.write('''
+int
+__wt_stat_dsrc_init(WT_SESSION_IMPL *session, WT_DATA_HANDLE *handle)
+{
+\tsize_t hot_size;
+\tint i;
+
+\t/*
+\t * The first slot holds every statistic. The others hold only the hot statistics, which lead
+\t * the structure, so a cold statistic must never be accessed through them.
+\t */
+\thot_size = WT_STAT_DSRC_HOT_COUNT * sizeof(int64_t);
+#ifdef WT_STAT_DSRC_SEPARATE_SLOTS
+\tWT_RET(__wt_calloc(session, 1, sizeof(WT_DSRC_STATS), &handle->stat_array));
+\thandle->stats[0] = handle->stat_array;
+\tfor (i = 1; i < WT_STAT_DSRC_COUNTER_SLOTS; ++i)
+\t\tWT_RET(__wt_calloc(session, 1, hot_size, &handle->stats[i]));
+#else
+\tint64_t *slot;
+
+\tWT_RET(__wt_calloc(session, 1,
+\t    sizeof(WT_DSRC_STATS) + (WT_STAT_DSRC_COUNTER_SLOTS - 1) * hot_size, &handle->stat_array));
+\thandle->stats[0] = handle->stat_array;
+\tslot = (int64_t *)handle->stat_array + sizeof(WT_DSRC_STATS) / sizeof(int64_t);
+\tfor (i = 1; i < WT_STAT_DSRC_COUNTER_SLOTS; ++i, slot += WT_STAT_DSRC_HOT_COUNT)
+\t\thandle->stats[i] = (WT_DSRC_STATS *)slot;
+#endif
+\treturn (0);
+}
+
+void
+__wt_stat_dsrc_discard(WT_SESSION_IMPL *session, WT_DATA_HANDLE *handle)
+{
+#ifdef WT_STAT_DSRC_SEPARATE_SLOTS
+\tint i;
+
+\tfor (i = 1; i < WT_STAT_DSRC_COUNTER_SLOTS; ++i)
+\t\t__wt_free(session, handle->stats[i]);
+#endif
+\t__wt_free(session, handle->stat_array);
+}
+''')
+    elif handle != None:
         f.write('''
 int
 __wt_stat_''' + name + '''_init(
@@ -355,7 +447,57 @@ __wt_stat_''' + name + '_clear_single(WT_' + name.upper() + '''_STATS *stats, ui
         f.write('\t' + func + '(stats);\n')
     f.write('}\n')
 
-    if name != 'session':
+    if name == 'dsrc':
+        # Slots other than the first only hold the hot statistics.
+        hot_clear_funcs = {}
+        for otel_type in OTEL_TYPES:
+            typed = [l for l in statlist if l.otel_type == otel_type and is_hot(l)]
+            if not typed:
+                continue
+            func = '__stat_dsrc_clear_hot_' + otel_type[len('otel_'):] + \
+                ('s' if otel_type != 'otel_none' else '')
+            hot_clear_funcs[otel_type] = func
+            f.write('\nstatic void\n' + func + '(WT_DSRC_STATS *stats)\n{\n')
+            if all('no_clear' in l.flags for l in typed):
+                f.write('\tWT_UNUSED(stats);\n\n')
+            for l in typed:
+                if 'no_clear' in l.flags:
+                    f.write('\t/* not clearing ' + l.name + ' */\n')
+                else:
+                    f.write('\tstats->' + l.name + ' = 0;\n')
+            f.write('}\n')
+
+        f.write('''
+static void
+__stat_dsrc_clear_hot(WT_DSRC_STATS *stats, uint32_t otel_flag)
+{
+\tswitch (otel_flag) {
+''')
+        for otel_type in OTEL_TYPES:
+            plural = 's' if otel_type != 'otel_none' else ''
+            f.write('\tcase WT_STAT_' + otel_type.upper() + plural.upper() + ':\n')
+            if otel_type in hot_clear_funcs:
+                f.write('\t\t' + hot_clear_funcs[otel_type] + '(stats);\n')
+            f.write('\t\treturn;\n')
+        f.write('\tdefault:\n\t\tbreak;\n\t}\n\n')
+        if not hot_clear_funcs:
+            f.write('\tWT_UNUSED(stats);\n')
+        for func in hot_clear_funcs.values():
+            f.write('\t' + func + '(stats);\n')
+        f.write('}\n')
+
+        f.write('''
+void
+__wt_stat_dsrc_clear_all(WT_DSRC_STATS **stats, uint32_t otel_flag)
+{
+\tu_int i;
+
+\t__wt_stat_dsrc_clear_single(stats[0], otel_flag);
+\tfor (i = 1; i < WT_STAT_DSRC_COUNTER_SLOTS; ++i)
+\t\t__stat_dsrc_clear_hot(stats[i], otel_flag);
+}
+''')
+    elif name != 'session':
         f.write('''
 void
 __wt_stat_''' + name + '_clear_all(WT_' + name.upper() + '''_STATS **stats, uint32_t otel_flag)

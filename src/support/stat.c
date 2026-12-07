@@ -533,6 +533,535 @@ __wt_stat_dsrc_desc(WT_CURSOR_STAT *cst, int slot, const char **p)
     return (0);
 }
 
+static const uint16_t __stats_dsrc_key_offset[] = {
+  (uint16_t)(offsetof(WT_DSRC_STATS, autocommit_readonly_retry) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, autocommit_update_retry) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, backup_blocks_compressed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, backup_blocks_uncompressed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_hs_byte_read) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_hs_byte_write) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_get) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_get_cold) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_hs_get) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_plh_put_failed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_page_discard) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_put) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_put_cold) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_hs_put) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, disagg_block_read_ahead_frontier) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, block_extension) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, block_alloc) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, block_free) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, block_checkpoint_size) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, allocation_size) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, block_reuse_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, block_magic) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, block_major) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, block_size) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, block_minor) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_deleted_key_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_deleted_key_count) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_deleted_value_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_deleted_value_count) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_internal_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_internal_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_key_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_key_count) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_0) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_1) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_2) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_3) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_4) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_5) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_6) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_7) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_8) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_buckets) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_hist_ceiling) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_leaf_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_overflow_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_overflow_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_no_image_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_value_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_size_value_count) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_checkpoint_generation) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_clean_checkpoint_timer) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_compact_pages_selected_inmem) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_compact_pages_reviewed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_compact_pages_rewritten) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_compact_pages_skipped) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_compact_bytes_rewritten_expected) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_compact_pages_rewritten_expected) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_checkpoint_pages_reconciled) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_compact_skipped) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_column_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_column_rle) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_column_deleted) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_column_variable) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_fixed_len) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_maxintlpage) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_maxleafkey) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_maxleafpage) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_maxleafvalue) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_maximum_depth) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_entries) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_obsolete_ondisk_kv_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_obsolete_ondisk_kv_bytes_mixed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_overflow) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_obsolete_ondisk_kv_analyzed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_obsolete_ondisk_kv_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_row_empty_values) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_row_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_row_leaf_avg_entries) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_row_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_row_leaf_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, btree_checkpoint_reconcile_duration) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_app_threads_fill_ratio_lt_25) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_app_threads_fill_ratio_25_50) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_app_threads_fill_ratio_50_75) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_app_threads_fill_ratio_gt_75) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_app_threads_skip_updates_dirty_page) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_bytes_inuse) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_bytes_dirty_total) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_bytes_read) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_bytes_write) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_checkpoint) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_checkpoint_hs) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_write_restore_scrub_skipped_dirty) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, eviction_fail) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_disagg_dirty_internal_page) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_no_ts_checkpoint_race_1) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_no_ts_checkpoint_race_2) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_no_ts_checkpoint_race_3) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_no_ts_checkpoint_race_4) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_remove_hs_race_with_checkpoint) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_no_progress) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_prefetched) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_pages_queued_updates) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_pages_queued_clean) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_pages_queued_dirty) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_pages_seen_updates) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_pages_seen_clean) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_pages_seen_dirty) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, eviction_walk_passes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_target_page_lt10) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_target_page_lt32) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_target_page_ge128) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_target_page_lt64) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_target_page_lt128) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_target_page_reduced) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_prune_timestamp) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_hazard) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_hs_cursor_not_cached) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_insert) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_insert_restart) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_key_processed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_read) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_read_miss) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_read_squash) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_order_lose_durable_timestamp) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_key_truncate_rts_unstable) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_key_truncate_rts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_btree_truncate) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_key_truncate) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_order_remove) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_key_truncate_onpage_removal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_btree_truncate_dryrun) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_key_truncate_rts_unstable_dryrun) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_key_truncate_rts_dryrun) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_update_processed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_order_reinsert) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_write_squash) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_inmem_splittable) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_inmem_split) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_inmem_split_ingest) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_internal_page_split) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_split_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_split_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_random_sample_inmem_root) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_dirty) / sizeof(int64_t)),
+  (uint16_t)(offsetof(
+               WT_DSRC_STATS, cache_eviction_blocked_multi_block_reconciliation_during_checkpoint) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read_internal_delta) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read_leaf_delta) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_trigger_dirty_reached) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_trigger_reached) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_trigger_updates_reached) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_cas_btree_max_lsn_race) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_obsolete_updates_removed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_overflow_keys) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read_overflow) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_materialization) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_disagg_next_checkpoint) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_deepen) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_write_hs) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_dirty_obsolete_tw) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_ahead_of_last_materialized_lsn) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read_deleted) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read_deleted_prepared) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read_checkpoint) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_pages_requested) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_pages_prefetch) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_pages_requested_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_pages_requested_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_pages_requested_hs) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_pages_seen) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_multiblock_checkpoint_flagged) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_multiblock_split_re_reconciled) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_write) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_write_restore_scrub_checkpoint) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_write_restore_invisible) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_write_restore_scrub) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_precise_checkpoint) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_evict_split_failed_lock) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_recently_modified) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_scrub_restore) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_reverse_splits) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_reverse_splits_skipped_vlcs) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_hs_shared_cursor_not_cached) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read_delta_updates) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_read_restored_tombstone_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_insert_full_update) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_hs_insert_reverse_modify) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_bytes_dirty) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_bytes_dirty_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_bytes_dirty_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_blocked_uncommitted_truncate) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_eviction_clean) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_gen_avg_gap) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_avg_written_size) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_avg_visited_age) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_avg_unvisited_age) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_pages_clean) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_gen_current) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_pages_dirty) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_root_entries) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_pages_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_pages_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_gen_max_gap) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_max_pagesize) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_min_written_size) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_unvisited_count) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_smaller_alloc_size) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_memory) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_queued) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_not_queueable) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_refs_skipped) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_root_size) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cache_state_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, checkpoint_cleanup_pages_deleted_not_visible_all) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, checkpoint_cleanup_pages_evict) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, checkpoint_cleanup_pages_obsolete_tw) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, checkpoint_cleanup_pages_read_reclaim_space) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, checkpoint_cleanup_pages_read_obsolete_tw) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, checkpoint_cleanup_pages_removed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, checkpoint_cleanup_pages_walk_skipped) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, checkpoint_cleanup_pages_visited) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, checkpoint_snapshot_acquired) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_precomp_intl_max_page_size) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_precomp_leaf_max_page_size) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_write_fail) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_write_too_small) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_read) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_read_ratio_hist_max) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_read_ratio_hist_2) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_read_ratio_hist_4) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_read_ratio_hist_8) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_read_ratio_hist_16) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_read_ratio_hist_32) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_read_ratio_hist_64) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_write) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_write_ratio_hist_max) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_write_ratio_hist_2) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_write_ratio_hist_4) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_write_ratio_hist_8) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_write_ratio_hist_16) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_write_ratio_hist_32) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, compress_write_ratio_hist_64) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_tree_walk_del_leaf_page_skip) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_skip_total) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_prev_skip_total) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_skip_hs_cur_position) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_tree_walk_read_only_del_internal_page_skip) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_tree_walk_inmem_del_page_skip) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_tree_walk_ondisk_del_internal_page_skip) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_tree_walk_ondisk_del_page_skip) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_search_near_prefix_fast_paths) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_tree_walk_skip_lock_contended) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_reposition_failed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_reposition) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_insert_bulk) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_reopen) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_cache) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_create) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_bound_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_bounds_reset) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_bounds_comparisons) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_bounds_next_unpositioned) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_bounds_next_early_exit) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_bounds_prev_unpositioned) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_bounds_prev_early_exit) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_bounds_search_early_exit) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_bounds_search_near_repositioned_cursor) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_cache_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_close_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_compare_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_equals_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_get_key_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_get_value_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_insert_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_largest_key_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_modify_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_hs_tombstone) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_skip_lt_100) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_skip_ge_100) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_random_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_raw_kv_batch) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_raw_kv_batch_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_prev_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_prev_hs_tombstone) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_prev_skip_ge_100) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_prev_skip_lt_100) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_reconfigure_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_remove_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_reopen_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_reserve_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_reset_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_search_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_search_near_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_update_error) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_insert) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_insert_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_modify) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_modify_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_modify_bytes_touch) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_raw_kv_batch_allocations) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_raw_kv_batch_requested) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_next_raw_kv_batch_result) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_open_count) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_open_time_user_usecs) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_open_time_internal_usecs) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_restart) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_prev) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_truncate_fast_delete_fallback_in_memory) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_truncate_fast_delete_fallback_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_truncate_fast_delete_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_truncate_fast_delete_pages_skipped_already_deleted) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_truncate_internal_bytes_dirtied) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_truncate_internal_pages_dirtied) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_remove) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_remove_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_reserve) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_reset) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_search) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_search_hs) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_search_near) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_truncate) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_update) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_update_bytes) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_update_bytes_changed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, cursor_write_exceeds_disagg_page_limit) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_blind_remove_follower) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_blind_remove_ingest_deleted) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_insert) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_modify) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_next) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_next_ingest) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_next_stable) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_open_stable) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_prev) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_prev_ingest) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_prev_stable) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_remove) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_reopen_stable) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_search_near) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_search_near_ingest) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_search_near_stable) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_search) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_search_ingest) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_search_stable) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_open_stable_ckpt_pickup_race) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_open_stable_refused) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_open_stable_stepdown_race) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_update) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_restore_walk) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_stable_live_open_refused) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_stable_value_tombstone_prefix) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_stable_value_tombstone_suffix) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_stable_value_tombstone) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_curs_stable_value_tombstone_x3) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_table_manager_checkpoints) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_table_manager_checkpoints_disagg_pick_up_failed) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_table_manager_checkpoints_disagg_pick_up_succeed) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_ingest_tombstones_written) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_table_manager_logops_applied) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_table_manager_logops_skipped) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_table_manager_skip_lsn) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_search_calls) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_gc_runs) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_gc_entries_removed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_search_entries_walked) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_gc_entries_examined) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_entries_inserted) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_clear_entries_removed) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_rollback_entries_removed) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_search_hits) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_search_misses) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, layered_truncate_list_write_conflicts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_vlcs_emptied_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_bytes_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_bytes_txn) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_average_internal_page_delta_chain_length) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_average_leaf_page_delta_chain_length) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_mods_le5) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_mods_le10) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_mods_le20) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_mods_le50) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_mods_le100) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_mods_le200) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_mods_le500) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_mods_gt500) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_hs_wrapup_next_prev_calls) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_dictionary) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_free_page_id_due_to_failed_replacement_reconciliation) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_full_image_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_full_image_shared_hs_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_full_image_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_full_image_shared_hs_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_ingest_keep_prepare_rollback) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_internal_key_deleted) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_internal_key_updated) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_shared_hs_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_suffix_compression) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_multiblock_internal) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_prefix_compression_delta) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_prefix_compression_full) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_shared_hs_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_multiblock_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_overflow_key_leaf) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_max_internal_page_deltas) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_max_leaf_page_deltas) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_multiblock_max) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_ingest_garbage_collection_keys_disk_image) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_ingest_garbage_collection_keys_update_chain) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_overflow_value) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_rejected_chain_size) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_rejected_invalid_page_id) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_rejected_max_consecutive_exceeded) /
+    sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_rejected_multiblock) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_rejected_non_single_page) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_rejected_size_threshold) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_rejected_delete_threshold) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_rejected_zero_entries) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_rejected_build_failed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_pages) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_pages_eviction) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_pages_size_1MB_to_10MB) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_pages_size_10MB_to_100MB) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_pages_size_100MB_to_1GB) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_pages_size_1GB_plus) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delete) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_page_delta_eligible) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_aggr_newest_start_durable_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_aggr_newest_stop_durable_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_aggr_newest_stop_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_aggr_newest_stop_txn) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_aggr_newest_txn) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_aggr_oldest_start_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_aggr_prepared) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_pages_prepared) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_pages_durable_start_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_pages_start_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_pages_start_txn) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_pages_durable_stop_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_pages_stop_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_pages_stop_txn) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_pages_with_internal_deltas) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_pages_with_leaf_deltas) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_prepared) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_durable_start_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_start_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_start_txn) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_durable_stop_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_stop_ts) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_time_window_stop_txn) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, rec_skip_write) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, session_compact) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_read_race_prepare_commit) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_read_overflow_remove) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_read_race_prepare_update) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_btrees_applied) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_sweep_hs_keys_dryrun) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_hs_stop_older_than_newer_start) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_inconsistent_ckpt) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_keys_removed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_keys_restored) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_keys_removed_dryrun) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_keys_restored_dryrun) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_prepared_fast_truncate_dryrun) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_hs_restore_tombstones) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_hs_restore_updates) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_prepared_fast_truncate) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_btrees_skipped) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_delete_rle_skipped) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_stable_rle_skipped) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_sweep_hs_keys) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_hs_restore_tombstones_dryrun) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_hs_restore_updates_dryrun) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_hs_removed) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_rts_hs_removed_dryrun) / sizeof(int64_t)),
+  (uint16_t)(offsetof(WT_DSRC_STATS, txn_update_conflict) / sizeof(int64_t)),
+};
+
+int
+__wt_stat_dsrc_key_offset(int slot)
+{
+    return ((int)__stats_dsrc_key_offset[slot]);
+}
+
 static const int __stats_dsrc_otel_counters[] = {
   WT_STAT_DSRC_CACHE_BYTES_READ,
   WT_STAT_DSRC_CACHE_BYTES_WRITE,
@@ -1062,21 +1591,41 @@ __wt_stat_dsrc_init_single(WT_DSRC_STATS *stats)
 int
 __wt_stat_dsrc_init(WT_SESSION_IMPL *session, WT_DATA_HANDLE *handle)
 {
+    size_t hot_size;
     int i;
 
-    WT_RET(__wt_calloc(session, (size_t)WT_STAT_DSRC_COUNTER_SLOTS, sizeof(*handle->stat_array),
-      &handle->stat_array));
+    /*
+     * The first slot holds every statistic. The others hold only the hot statistics, which lead the
+     * structure, so a cold statistic must never be accessed through them.
+     */
+    hot_size = WT_STAT_DSRC_HOT_COUNT * sizeof(int64_t);
+#ifdef WT_STAT_DSRC_SEPARATE_SLOTS
+    WT_RET(__wt_calloc(session, 1, sizeof(WT_DSRC_STATS), &handle->stat_array));
+    handle->stats[0] = handle->stat_array;
+    for (i = 1; i < WT_STAT_DSRC_COUNTER_SLOTS; ++i)
+        WT_RET(__wt_calloc(session, 1, hot_size, &handle->stats[i]));
+#else
+    int64_t *slot;
 
-    for (i = 0; i < WT_STAT_DSRC_COUNTER_SLOTS; ++i) {
-        handle->stats[i] = &handle->stat_array[i];
-        __wt_stat_dsrc_init_single(handle->stats[i]);
-    }
+    WT_RET(__wt_calloc(session, 1,
+      sizeof(WT_DSRC_STATS) + (WT_STAT_DSRC_COUNTER_SLOTS - 1) * hot_size, &handle->stat_array));
+    handle->stats[0] = handle->stat_array;
+    slot = (int64_t *)handle->stat_array + sizeof(WT_DSRC_STATS) / sizeof(int64_t);
+    for (i = 1; i < WT_STAT_DSRC_COUNTER_SLOTS; ++i, slot += WT_STAT_DSRC_HOT_COUNT)
+        handle->stats[i] = (WT_DSRC_STATS *)slot;
+#endif
     return (0);
 }
 
 void
 __wt_stat_dsrc_discard(WT_SESSION_IMPL *session, WT_DATA_HANDLE *handle)
 {
+#ifdef WT_STAT_DSRC_SEPARATE_SLOTS
+    int i;
+
+    for (i = 1; i < WT_STAT_DSRC_COUNTER_SLOTS; ++i)
+        __wt_free(session, handle->stats[i]);
+#endif
     __wt_free(session, handle->stat_array);
 }
 
@@ -1606,13 +2155,174 @@ __wt_stat_dsrc_clear_single(WT_DSRC_STATS *stats, uint32_t otel_flag)
     __stat_dsrc_clear_none(stats);
 }
 
+static void
+__stat_dsrc_clear_hot_counters(WT_DSRC_STATS *stats)
+{
+    stats->cache_bytes_read = 0;
+    stats->cache_bytes_write = 0;
+    stats->cache_read = 0;
+    stats->cache_pages_requested = 0;
+}
+
+static void
+__stat_dsrc_clear_hot_none(WT_DSRC_STATS *stats)
+{
+    stats->block_extension = 0;
+    stats->block_alloc = 0;
+    stats->block_free = 0;
+    /* not clearing btree_checkpoint_pages_reconciled */
+    stats->cache_eviction_blocked_checkpoint = 0;
+    stats->cache_write_restore_scrub_skipped_dirty = 0;
+    stats->eviction_fail = 0;
+    stats->cache_eviction_pages_seen_updates = 0;
+    stats->cache_eviction_pages_seen_clean = 0;
+    stats->cache_eviction_pages_seen_dirty = 0;
+    stats->eviction_walk_passes = 0;
+    stats->cache_eviction_target_page_lt10 = 0;
+    stats->cache_eviction_target_page_lt32 = 0;
+    stats->cache_eviction_target_page_lt64 = 0;
+    stats->cache_eviction_target_page_lt128 = 0;
+    stats->cache_hs_insert = 0;
+    stats->cache_hs_key_processed = 0;
+    stats->cache_hs_update_processed = 0;
+    stats->cache_hs_write_squash = 0;
+    stats->cache_read_leaf = 0;
+    stats->cache_eviction_dirty = 0;
+    stats->cache_read_overflow = 0;
+    stats->cache_eviction_blocked_disagg_next_checkpoint = 0;
+    stats->cache_write_hs = 0;
+    stats->cache_read_checkpoint = 0;
+    stats->cache_pages_requested_internal = 0;
+    stats->cache_pages_requested_leaf = 0;
+    stats->cache_pages_requested_hs = 0;
+    stats->cache_eviction_pages_seen = 0;
+    stats->cache_write = 0;
+    stats->cache_write_restore_scrub_checkpoint = 0;
+    stats->cache_write_restore_invisible = 0;
+    stats->cache_write_restore_scrub = 0;
+    stats->cache_scrub_restore = 0;
+    stats->cache_read_restored_tombstone_bytes = 0;
+    stats->cache_hs_insert_full_update = 0;
+    stats->cache_hs_insert_reverse_modify = 0;
+    stats->cache_eviction_clean = 0;
+    stats->cursor_tree_walk_del_leaf_page_skip = 0;
+    stats->cursor_next_skip_total = 0;
+    stats->cursor_prev_skip_total = 0;
+    stats->cursor_insert_bulk = 0;
+    stats->cursor_reopen = 0;
+    stats->cursor_cache = 0;
+    stats->cursor_create = 0;
+    stats->cursor_insert_error = 0;
+    stats->cursor_modify_error = 0;
+    stats->cursor_next_hs_tombstone = 0;
+    stats->cursor_next_skip_lt_100 = 0;
+    stats->cursor_prev_hs_tombstone = 0;
+    stats->cursor_prev_skip_lt_100 = 0;
+    stats->cursor_remove_error = 0;
+    stats->cursor_update_error = 0;
+    stats->cursor_insert = 0;
+    stats->cursor_insert_bytes = 0;
+    stats->cursor_modify = 0;
+    stats->cursor_modify_bytes = 0;
+    stats->cursor_modify_bytes_touch = 0;
+    stats->cursor_next = 0;
+    /* not clearing cursor_open_count */
+    stats->cursor_restart = 0;
+    stats->cursor_prev = 0;
+    stats->cursor_remove = 0;
+    stats->cursor_remove_bytes = 0;
+    stats->cursor_reserve = 0;
+    stats->cursor_reset = 0;
+    stats->cursor_search = 0;
+    stats->cursor_search_near = 0;
+    stats->cursor_update = 0;
+    stats->cursor_update_bytes = 0;
+    stats->cursor_update_bytes_changed = 0;
+    stats->layered_curs_insert = 0;
+    stats->layered_curs_modify = 0;
+    stats->layered_curs_next = 0;
+    stats->layered_curs_next_ingest = 0;
+    stats->layered_curs_next_stable = 0;
+    stats->layered_curs_open_stable = 0;
+    stats->layered_curs_prev = 0;
+    stats->layered_curs_prev_ingest = 0;
+    stats->layered_curs_prev_stable = 0;
+    stats->layered_curs_remove = 0;
+    stats->layered_curs_search_near = 0;
+    stats->layered_curs_search_near_ingest = 0;
+    stats->layered_curs_search_near_stable = 0;
+    stats->layered_curs_search = 0;
+    stats->layered_curs_search_ingest = 0;
+    stats->layered_curs_search_stable = 0;
+    stats->layered_curs_open_stable_ckpt_pickup_race = 0;
+    stats->layered_curs_update = 0;
+    stats->layered_truncate_list_search_calls = 0;
+    stats->layered_truncate_list_search_entries_walked = 0;
+    stats->layered_truncate_list_search_misses = 0;
+    stats->rec_time_window_bytes_ts = 0;
+    stats->rec_time_window_bytes_txn = 0;
+    stats->rec_page_mods_le5 = 0;
+    stats->rec_page_mods_le10 = 0;
+    stats->rec_page_mods_le20 = 0;
+    stats->rec_page_full_image_internal = 0;
+    stats->rec_page_full_image_leaf = 0;
+    stats->rec_suffix_compression = 0;
+    stats->rec_prefix_compression_delta = 0;
+    stats->rec_prefix_compression_full = 0;
+    stats->rec_page_delta_leaf = 0;
+    stats->rec_overflow_key_leaf = 0;
+    stats->rec_page_delta_rejected_multiblock = 0;
+    stats->rec_pages = 0;
+    stats->rec_pages_eviction = 0;
+    stats->rec_page_delta_eligible = 0;
+    stats->rec_time_aggr_newest_start_durable_ts = 0;
+    stats->rec_time_aggr_newest_txn = 0;
+    stats->rec_time_window_pages_durable_start_ts = 0;
+    stats->rec_time_window_pages_start_ts = 0;
+    stats->rec_time_window_pages_start_txn = 0;
+    stats->rec_time_window_pages_durable_stop_ts = 0;
+    stats->rec_time_window_pages_stop_ts = 0;
+    stats->rec_time_window_pages_stop_txn = 0;
+    stats->rec_pages_with_leaf_deltas = 0;
+    stats->rec_time_window_durable_start_ts = 0;
+    stats->rec_time_window_start_ts = 0;
+    stats->rec_time_window_start_txn = 0;
+    stats->rec_time_window_durable_stop_ts = 0;
+    stats->rec_time_window_stop_ts = 0;
+    stats->rec_time_window_stop_txn = 0;
+    stats->txn_update_conflict = 0;
+}
+
+static void
+__stat_dsrc_clear_hot(WT_DSRC_STATS *stats, uint32_t otel_flag)
+{
+    switch (otel_flag) {
+    case WT_STAT_OTEL_COUNTERS:
+        __stat_dsrc_clear_hot_counters(stats);
+        return;
+    case WT_STAT_OTEL_GAUGES:
+        return;
+    case WT_STAT_OTEL_HISTOGRAMS:
+        return;
+    case WT_STAT_OTEL_NONE:
+        __stat_dsrc_clear_hot_none(stats);
+        return;
+    default:
+        break;
+    }
+
+    __stat_dsrc_clear_hot_counters(stats);
+    __stat_dsrc_clear_hot_none(stats);
+}
+
 void
 __wt_stat_dsrc_clear_all(WT_DSRC_STATS **stats, uint32_t otel_flag)
 {
     u_int i;
 
-    for (i = 0; i < WT_STAT_DSRC_COUNTER_SLOTS; ++i)
-        __wt_stat_dsrc_clear_single(stats[i], otel_flag);
+    __wt_stat_dsrc_clear_single(stats[0], otel_flag);
+    for (i = 1; i < WT_STAT_DSRC_COUNTER_SLOTS; ++i)
+        __stat_dsrc_clear_hot(stats[i], otel_flag);
 }
 
 void
@@ -8047,90 +8757,3 @@ __wt_stat_session_clear_single(WT_SESSION_STATS *stats, uint32_t otel_flag)
 
     __stat_session_clear_none(stats);
 }
-
-#ifdef WT_DSRC_HITS
-/* PoC instrumentation: per-thread data-source statistic update-call counters. */
-#define WT_DSRC_HIT_THREADS 4096
-__thread uint64_t *__wt_dsrc_hits_tl;
-static pthread_mutex_t __dsrc_hits_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_once_t __dsrc_hits_once = PTHREAD_ONCE_INIT;
-static pthread_key_t __dsrc_hits_key;
-static uint64_t *__dsrc_hits_live[WT_DSRC_HIT_THREADS];
-static uint64_t __dsrc_hits_total[WT_DSRC_HIT_KINDS * WT_DSRC_HIT_FIELDS];
-static u_int __dsrc_hits_n;
-static bool __dsrc_hits_any;
-
-/* Fold an exiting thread's counts into the totals. */
-static void
-__dsrc_hits_fold(void *arg)
-{
-    uint64_t *h;
-    u_int i;
-
-    h = arg;
-    (void)pthread_mutex_lock(&__dsrc_hits_lock);
-    for (i = 0; i < WT_DSRC_HIT_KINDS * WT_DSRC_HIT_FIELDS; i++)
-        __dsrc_hits_total[i] += h[i];
-    for (i = 0; i < __dsrc_hits_n; i++)
-        if (__dsrc_hits_live[i] == h) {
-            __dsrc_hits_live[i] = __dsrc_hits_live[--__dsrc_hits_n];
-            break;
-        }
-    (void)pthread_mutex_unlock(&__dsrc_hits_lock);
-    free(h);
-}
-
-static void
-__dsrc_hits_key_init(void)
-{
-    if (pthread_key_create(&__dsrc_hits_key, __dsrc_hits_fold) != 0)
-        abort();
-}
-
-uint64_t *
-__wt_dsrc_hits_register(void)
-{
-    uint64_t *h;
-
-    (void)pthread_once(&__dsrc_hits_once, __dsrc_hits_key_init);
-    if ((h = calloc(WT_DSRC_HIT_KINDS * WT_DSRC_HIT_FIELDS, sizeof(uint64_t))) == NULL)
-        abort();
-    (void)pthread_mutex_lock(&__dsrc_hits_lock);
-    if (__dsrc_hits_n >= WT_DSRC_HIT_THREADS)
-        abort();
-    __dsrc_hits_live[__dsrc_hits_n++] = h;
-    __dsrc_hits_any = true;
-    (void)pthread_mutex_unlock(&__dsrc_hits_lock);
-    if (pthread_setspecific(__dsrc_hits_key, h) != 0)
-        abort();
-    __wt_dsrc_hits_tl = h;
-    return (h);
-}
-
-static void __dsrc_hits_dump(void) __attribute__((destructor));
-static void
-__dsrc_hits_dump(void)
-{
-    FILE *fp;
-    uint64_t sum;
-    u_int i, t;
-    const char *dir;
-    char path[1024];
-
-    if ((dir = getenv("WT_DSRC_HITS_DIR")) == NULL || dir[0] == '\0' || !__dsrc_hits_any)
-        return;
-    (void)snprintf(path, sizeof(path), "%s/hits.%d", dir, (int)getpid());
-    if ((fp = fopen(path, "w")) == NULL)
-        return;
-    (void)pthread_mutex_lock(&__dsrc_hits_lock);
-    for (i = 0; i < WT_DSRC_HIT_KINDS * WT_DSRC_HIT_FIELDS; i++) {
-        for (sum = __dsrc_hits_total[i], t = 0; t < __dsrc_hits_n; t++)
-            sum += __dsrc_hits_live[t][i];
-        if (sum != 0)
-            (void)fprintf(fp, "%u %u %" PRIu64 "\n", i / WT_DSRC_HIT_FIELDS,
-              i % WT_DSRC_HIT_FIELDS, sum);
-    }
-    (void)pthread_mutex_unlock(&__dsrc_hits_lock);
-    (void)fclose(fp);
-}
-#endif

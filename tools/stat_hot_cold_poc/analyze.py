@@ -3,7 +3,7 @@
 Summarise the per-statistic update tallies written by a build with -DWT_DSRC_HITS.
 
 A process linked against that build writes $WT_DSRC_HITS_DIR/hits.<pid> on exit, one line per
-non-zero counter: "<kind> <field offset> <count>". Kinds:
+non-zero counter: "<kind> <statistic key> <count>". Kinds:
     0   increment or decrement that landed in a data source statistics array
     1   set
     2   increment or decrement dropped because the session's handle has no array
@@ -11,33 +11,23 @@ non-zero counter: "<kind> <field offset> <count>". Kinds:
 
 Usage: [TOP=n] analyze.py HITS_DIR...
 """
-import glob, os, re, sys
+import glob, os, sys
 from collections import defaultdict
 
-STAT_H = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'include', 'stat.h')
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'dist'))
+from stat_data import dsrc_stats, conn_dsrc_stats
 
-def field_names():
-    names, on = [], False
-    for line in open(STAT_H):
-        if line.startswith('struct __wt_dsrc_stats {'):
-            on = True
-            continue
-        if on:
-            if line.startswith('};'):
-                break
-            m = re.match(r'\s+int64_t (\w+);', line)
-            if m:
-                names.append(m.group(1))
-    return names
-
-NAMES = field_names()
+# Tallies are written by statistic key, the order of the public WT_STAT_DSRC_* values.
+STATS = sorted(dsrc_stats + conn_dsrc_stats, key=lambda stat: stat.desc)
+NAMES = [stat.name for stat in STATS]
+HOT = {stat.name for stat in STATS if 'hot' in stat.flags.split(',')}
 
 def load_kinds(d):
     kinds = [defaultdict(int) for _ in range(4)]
     for f in glob.glob(os.path.join(d, 'hits.*')):
         for line in open(f):
-            kind, off, n = (int(x) for x in line.split())
-            kinds[kind][NAMES[off]] += n
+            kind, key, n = (int(x) for x in line.split())
+            kinds[kind][NAMES[key]] += n
     return kinds
 
 def load_attempts(d):

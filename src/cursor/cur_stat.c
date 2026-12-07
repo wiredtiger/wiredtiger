@@ -15,6 +15,11 @@
 #define WT_STAT_KEY_MAX(cst) (((cst)->stats_base + (cst)->stats_count) - 1)
 #define WT_STAT_KEY_MIN(cst) ((cst)->stats_base)
 #define WT_STAT_KEY_OFFSET(cst) ((cst)->key - (cst)->stats_base)
+/* The data-source statistics structure is not in key order. */
+#define WT_STAT_VALUE_OFFSET(cst)                            \
+    ((cst)->stats_base == WT_DSRC_STATS_BASE ?               \
+        __wt_stat_dsrc_key_offset(WT_STAT_KEY_OFFSET(cst)) : \
+        WT_STAT_KEY_OFFSET(cst))
 
 #define WT_STAT_OTEL_SUBSET_FLAGS \
     (WT_STAT_OTEL_COUNTERS | WT_STAT_OTEL_GAUGES | WT_STAT_OTEL_HISTOGRAMS | WT_STAT_OTEL_NONE)
@@ -295,7 +300,7 @@ __curstat_next(WT_CURSOR *cursor)
     else
         WT_ERR(WT_NOTFOUND);
 
-    cst->v = (uint64_t)cst->stats[WT_STAT_KEY_OFFSET(cst)];
+    cst->v = (uint64_t)cst->stats[WT_STAT_VALUE_OFFSET(cst)];
     F_SET(cursor, WT_CURSTD_KEY_INT | WT_CURSTD_VALUE_INT);
 
     if (0) {
@@ -340,7 +345,7 @@ __curstat_prev(WT_CURSOR *cursor)
     else
         WT_ERR(WT_NOTFOUND);
 
-    cst->v = (uint64_t)cst->stats[WT_STAT_KEY_OFFSET(cst)];
+    cst->v = (uint64_t)cst->stats[WT_STAT_VALUE_OFFSET(cst)];
     F_SET(cursor, WT_CURSTD_KEY_INT | WT_CURSTD_VALUE_INT);
 
     if (0) {
@@ -403,7 +408,7 @@ __curstat_search(WT_CURSOR *cursor)
     else if (cst->key < WT_STAT_KEY_MIN(cst) || cst->key > WT_STAT_KEY_MAX(cst))
         WT_ERR(WT_NOTFOUND);
 
-    cst->v = (uint64_t)cst->stats[WT_STAT_KEY_OFFSET(cst)];
+    cst->v = (uint64_t)cst->stats[WT_STAT_VALUE_OFFSET(cst)];
     F_SET(cursor, WT_CURSTD_KEY_INT | WT_CURSTD_VALUE_INT);
 
 err:

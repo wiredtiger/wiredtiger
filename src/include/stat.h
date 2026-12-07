@@ -60,6 +60,26 @@
 #define WT_STAT_DSRC_COUNTER_SLOTS 23
 
 /*
+ * Data-source statistics are either hot or cold, see dist/stat_data.py. Every open btree has its
+ * own array, so to bound the memory only the hot statistics have a value in every slot. The cold
+ * statistics have a single value, in the first slot, and the other slots are allocated without room
+ * for them. The hot statistics lead the structure, which makes a statistic hot if its offset is
+ * less than the generated WT_STAT_DSRC_HOT_COUNT.
+ *
+ * Under the address sanitizer the slots are allocated separately, so that a cold statistic accessed
+ * through any slot but the first is reported.
+ */
+#if defined(__SANITIZE_ADDRESS__)
+#define WT_STAT_DSRC_SEPARATE_SLOTS
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define WT_STAT_DSRC_SEPARATE_SLOTS
+#endif
+#endif
+#define WT_STAT_DSRC_OFFSET_SLOTS(offset) \
+    ((offset) < WT_STAT_DSRC_HOT_COUNT ? WT_STAT_DSRC_COUNTER_SLOTS : 1)
+
+/*
  * WT_STATS_###_SLOT_ID is the thread's slot ID for the array of structures.
  *
  * Ideally, we want a slot per CPU, and we want each thread to index the slot corresponding to the
@@ -140,12 +160,6 @@ __wt_stats_aggregate_conn(void *stats_arg, int slot)
     return (__wt_stats_aggregate_internal(stats_arg, slot, WT_STAT_CONN_COUNTER_SLOTS));
 }
 
-static WT_INLINE int64_t
-__wt_stats_aggregate_dsrc(void *stats_arg, int slot)
-{
-    return (__wt_stats_aggregate_internal(stats_arg, slot, WT_STAT_DSRC_COUNTER_SLOTS));
-}
-
 /*
  * Set a connection statistic. The value is read back as the sum of the buckets, so it lives in the
  * first bucket and the rest are emptied. Publish the value before emptying the others: aggregation
@@ -168,17 +182,18 @@ __wt_stats_set_conn(void *stats_arg, int slot, int64_t value)
 }
 
 /*
- * Set a data-source statistic, ordered as the connection version above.
+ * Set a data-source statistic, ordered as the connection version above. The caller passes the
+ * number of slots that hold the statistic.
  */
 static WT_INLINE void
-__wt_stats_set_dsrc(void *stats_arg, int slot, int64_t value)
+__wt_stats_set_dsrc(void *stats_arg, int slot, int num_slots, int64_t value)
 {
     int64_t **stats;
     int i;
 
     stats = (int64_t **)stats_arg;
     __wt_atomic_store_int64_relaxed(&stats[0][slot], value);
-    for (i = 1; i < WT_STAT_DSRC_COUNTER_SLOTS; i++)
+    for (i = 1; i < num_slots; i++)
         __wt_atomic_store_int64_relaxed(&stats[i][slot], 0);
 }
 
@@ -195,8 +210,9 @@ __wt_stats_set_dsrc(void *stats_arg, int slot, int64_t value)
 
 #define WT_STAT_CONN_READ(stats, fld) \
     __wt_stats_aggregate_conn(stats, WT_STATS_FIELD_TO_OFFSET(stats, fld))
-#define WT_STAT_DSRC_READ(stats, fld) \
-    __wt_stats_aggregate_dsrc(stats, WT_STATS_FIELD_TO_OFFSET(stats, fld))
+#define WT_STAT_DSRC_READ(stats, fld)                                          \
+    __wt_stats_aggregate_internal(stats, WT_STATS_FIELD_TO_OFFSET(stats, fld), \
+      (u_int)WT_STAT_DSRC_OFFSET_SLOTS(WT_STATS_FIELD_TO_OFFSET(stats, fld)))
 #define WT_STAT_SESSION_READ(stats, fld) ((stats)->fld)
 /* The block manager writes these into a shared data-source bucket. */
 #define WT_STAT_WRITE(session, stats, fld, v)                             \
@@ -253,23 +269,23 @@ __wt_stats_set_dsrc(void *stats_arg, int slot, int64_t value)
  * everything is converted to using data-source handles.
  */
 #ifdef WT_DSRC_HITS
-/* PoC instrumentation: count data-source statistic update calls per field, per thread. */
+/*
+ * PoC: tally data-source statistic update calls per statistic, per thread. Kind 0 is an increment
+ * or decrement, kind 1 a set, kind 2 an update dropped because the session's handle has no
+ * statistics array and kind 3 an update dropped because the session has no handle.
+ */
 #define WT_DSRC_HIT_FIELDS 1024
 extern __thread uint64_t *__wt_dsrc_hits_tl;
-extern uint64_t *__wt_dsrc_hits_register(void);
-#define WT_DSRC_HIT(kind, stats, fld)                                                \
-    do {                                                                             \
-        uint64_t *__h =                                                              \
-          __wt_dsrc_hits_tl != NULL ? __wt_dsrc_hits_tl : __wt_dsrc_hits_register(); \
-        ++__h[(kind)*WT_DSRC_HIT_FIELDS + WT_STATS_FIELD_TO_OFFSET(stats, fld)];     \
+#define WT_DSRC_HIT(kind, stats, fld)                                                              \
+    do {                                                                                           \
+        uint64_t *__h = __wt_dsrc_hits_tl != NULL ? __wt_dsrc_hits_tl : __wt_dsrc_hits_register(); \
+        ++__h[(kind) * WT_DSRC_HIT_FIELDS + WT_STATS_FIELD_TO_OFFSET(stats, fld)];                 \
     } while (0)
-/* Kind 2: the session's handle has no statistics array. Kind 3: the session has no handle. */
-#define WT_DSRC_HIT_DROP(session, fld)                                               \
-    do {                                                                             \
-        uint64_t *__h =                                                              \
-          __wt_dsrc_hits_tl != NULL ? __wt_dsrc_hits_tl : __wt_dsrc_hits_register(); \
-        ++__h[((session)->dhandle != NULL ? 2u : 3u) * WT_DSRC_HIT_FIELDS +          \
-              offsetof(WT_DSRC_STATS, fld) / sizeof(int64_t)];                       \
+#define WT_DSRC_HIT_DROP(session, fld)                                                             \
+    do {                                                                                           \
+        uint64_t *__h = __wt_dsrc_hits_tl != NULL ? __wt_dsrc_hits_tl : __wt_dsrc_hits_register(); \
+        ++__h[((session)->dhandle != NULL ? 2u : 3u) * WT_DSRC_HIT_FIELDS +                        \
+          offsetof(WT_DSRC_STATS, fld) / sizeof(int64_t)];                                         \
     } while (0)
 #else
 #define WT_DSRC_HIT(kind, stats, fld) (void)0
@@ -278,20 +294,19 @@ extern uint64_t *__wt_dsrc_hits_register(void);
 #define WT_DSRC_HIT_KINDS 4
 
 /*
- * PoC emulation of a hot/cold split: statistics ranked below WT_DSRC_HOT_K keep a copy per
- * slot, the rest are all updated in slot zero.
+ * A hot statistic is updated in the session's slot and a cold statistic in the first slot, the only
+ * one with room for it. Which it is depends on the field alone, so the test is resolved at compile
+ * time.
  */
-#include "stat_rank.h"
-#ifndef WT_DSRC_HOT_K
-#define WT_DSRC_HOT_K 100000
-#endif
-#define WT_DSRC_BUCKET(session, fld) \
-    (WT_DSRC_RANK_##fld < WT_DSRC_HOT_K ? (session)->stat_dsrc_bucket : 0)
+#define WT_STAT_DSRC_FIELD_BUCKET(session, fld)                                       \
+    ((int)(offsetof(WT_DSRC_STATS, fld) / sizeof(int64_t)) < WT_STAT_DSRC_HOT_COUNT ? \
+        (session)->stat_dsrc_bucket :                                                 \
+        0)
 
-#define WT_STATP_DSRC_INCRV(session, stats, fld, value)                                \
-    do {                                                                               \
-        WT_DSRC_HIT(0, stats, fld); \
-        WT_STAT_INCRV_BASE(session, (stats)[WT_DSRC_BUCKET(session, fld)], fld, value); \
+#define WT_STATP_DSRC_INCRV(session, stats, fld, value)                                            \
+    do {                                                                                           \
+        WT_DSRC_HIT(0, stats, fld);                                                                \
+        WT_STAT_INCRV_BASE(session, (stats)[WT_STAT_DSRC_FIELD_BUCKET(session, fld)], fld, value); \
     } while (0)
 #define WT_STATP_DSRC_INCR(session, stats, fld) WT_STATP_DSRC_INCRV(session, stats, fld, 1)
 #define WT_STAT_DSRC_INCRV(session, fld, value)                                   \
@@ -303,10 +318,10 @@ extern uint64_t *__wt_dsrc_hits_register(void);
     } while (0)
 #define WT_STAT_DSRC_INCR(session, fld) WT_STAT_DSRC_INCRV(session, fld, 1)
 
-#define WT_STATP_DSRC_DECRV(session, stats, fld, value)                                \
-    do {                                                                               \
-        WT_DSRC_HIT(0, stats, fld); \
-        WT_STAT_DECRV_BASE(session, (stats)[WT_DSRC_BUCKET(session, fld)], fld, value); \
+#define WT_STATP_DSRC_DECRV(session, stats, fld, value)                                            \
+    do {                                                                                           \
+        WT_DSRC_HIT(0, stats, fld);                                                                \
+        WT_STAT_DECRV_BASE(session, (stats)[WT_STAT_DSRC_FIELD_BUCKET(session, fld)], fld, value); \
     } while (0)
 #define WT_STATP_DSRC_DECR(session, stats, fld) WT_STATP_DSRC_DECRV(session, stats, fld, 1)
 #define WT_STAT_DSRC_DECRV(session, fld, value)                                   \
@@ -318,11 +333,12 @@ extern uint64_t *__wt_dsrc_hits_register(void);
     } while (0)
 #define WT_STAT_DSRC_DECR(session, fld) WT_STAT_DSRC_DECRV(session, fld, 1)
 
-#define WT_STATP_DSRC_SET(session, stats, fld, value)                                           \
-    do {                                                                                        \
-        WT_DSRC_HIT(1, stats, fld); \
-        if (WT_STAT_ENABLED(session))                                                           \
-            __wt_stats_set_dsrc(stats, WT_STATS_FIELD_TO_OFFSET(stats, fld), (int64_t)(value)); \
+#define WT_STATP_DSRC_SET(session, stats, fld, value)                                             \
+    do {                                                                                          \
+        WT_DSRC_HIT(1, stats, fld);                                                               \
+        if (WT_STAT_ENABLED(session))                                                             \
+            __wt_stats_set_dsrc(stats, WT_STATS_FIELD_TO_OFFSET(stats, fld),                      \
+              WT_STAT_DSRC_OFFSET_SLOTS(WT_STATS_FIELD_TO_OFFSET(stats, fld)), (int64_t)(value)); \
     } while (0)
 #define WT_STAT_DSRC_SET(session, fld, value)                                     \
     do {                                                                          \
@@ -1608,7 +1624,137 @@ struct __wt_connection_stats {
  * Statistics entries for data sources.
  */
 #define WT_DSRC_STATS_BASE 2000
+/* The leading hot statistics have a copy per slot, the rest a single copy. */
+#define WT_STAT_DSRC_HOT_COUNT 128
 struct __wt_dsrc_stats {
+    int64_t block_extension;
+    int64_t block_alloc;
+    int64_t block_free;
+    int64_t btree_checkpoint_pages_reconciled;
+    int64_t cache_bytes_read;
+    int64_t cache_bytes_write;
+    int64_t cache_eviction_blocked_checkpoint;
+    int64_t cache_write_restore_scrub_skipped_dirty;
+    int64_t eviction_fail;
+    int64_t cache_eviction_pages_seen_updates;
+    int64_t cache_eviction_pages_seen_clean;
+    int64_t cache_eviction_pages_seen_dirty;
+    int64_t eviction_walk_passes;
+    int64_t cache_eviction_target_page_lt10;
+    int64_t cache_eviction_target_page_lt32;
+    int64_t cache_eviction_target_page_lt64;
+    int64_t cache_eviction_target_page_lt128;
+    int64_t cache_hs_insert;
+    int64_t cache_hs_key_processed;
+    int64_t cache_hs_update_processed;
+    int64_t cache_hs_write_squash;
+    int64_t cache_read_leaf;
+    int64_t cache_eviction_dirty;
+    int64_t cache_read_overflow;
+    int64_t cache_eviction_blocked_disagg_next_checkpoint;
+    int64_t cache_write_hs;
+    int64_t cache_read;
+    int64_t cache_read_checkpoint;
+    int64_t cache_pages_requested;
+    int64_t cache_pages_requested_internal;
+    int64_t cache_pages_requested_leaf;
+    int64_t cache_pages_requested_hs;
+    int64_t cache_eviction_pages_seen;
+    int64_t cache_write;
+    int64_t cache_write_restore_scrub_checkpoint;
+    int64_t cache_write_restore_invisible;
+    int64_t cache_write_restore_scrub;
+    int64_t cache_scrub_restore;
+    int64_t cache_read_restored_tombstone_bytes;
+    int64_t cache_hs_insert_full_update;
+    int64_t cache_hs_insert_reverse_modify;
+    int64_t cache_eviction_clean;
+    int64_t cursor_tree_walk_del_leaf_page_skip;
+    int64_t cursor_next_skip_total;
+    int64_t cursor_prev_skip_total;
+    int64_t cursor_insert_bulk;
+    int64_t cursor_reopen;
+    int64_t cursor_cache;
+    int64_t cursor_create;
+    int64_t cursor_insert_error;
+    int64_t cursor_modify_error;
+    int64_t cursor_next_hs_tombstone;
+    int64_t cursor_next_skip_lt_100;
+    int64_t cursor_prev_hs_tombstone;
+    int64_t cursor_prev_skip_lt_100;
+    int64_t cursor_remove_error;
+    int64_t cursor_update_error;
+    int64_t cursor_insert;
+    int64_t cursor_insert_bytes;
+    int64_t cursor_modify;
+    int64_t cursor_modify_bytes;
+    int64_t cursor_modify_bytes_touch;
+    int64_t cursor_next;
+    int64_t cursor_open_count;
+    int64_t cursor_restart;
+    int64_t cursor_prev;
+    int64_t cursor_remove;
+    int64_t cursor_remove_bytes;
+    int64_t cursor_reserve;
+    int64_t cursor_reset;
+    int64_t cursor_search;
+    int64_t cursor_search_near;
+    int64_t cursor_update;
+    int64_t cursor_update_bytes;
+    int64_t cursor_update_bytes_changed;
+    int64_t layered_curs_insert;
+    int64_t layered_curs_modify;
+    int64_t layered_curs_next;
+    int64_t layered_curs_next_ingest;
+    int64_t layered_curs_next_stable;
+    int64_t layered_curs_open_stable;
+    int64_t layered_curs_prev;
+    int64_t layered_curs_prev_ingest;
+    int64_t layered_curs_prev_stable;
+    int64_t layered_curs_remove;
+    int64_t layered_curs_search_near;
+    int64_t layered_curs_search_near_ingest;
+    int64_t layered_curs_search_near_stable;
+    int64_t layered_curs_search;
+    int64_t layered_curs_search_ingest;
+    int64_t layered_curs_search_stable;
+    int64_t layered_curs_open_stable_ckpt_pickup_race;
+    int64_t layered_curs_update;
+    int64_t layered_truncate_list_search_calls;
+    int64_t layered_truncate_list_search_entries_walked;
+    int64_t layered_truncate_list_search_misses;
+    int64_t rec_time_window_bytes_ts;
+    int64_t rec_time_window_bytes_txn;
+    int64_t rec_page_mods_le5;
+    int64_t rec_page_mods_le10;
+    int64_t rec_page_mods_le20;
+    int64_t rec_page_full_image_internal;
+    int64_t rec_page_full_image_leaf;
+    int64_t rec_suffix_compression;
+    int64_t rec_prefix_compression_delta;
+    int64_t rec_prefix_compression_full;
+    int64_t rec_page_delta_leaf;
+    int64_t rec_overflow_key_leaf;
+    int64_t rec_page_delta_rejected_multiblock;
+    int64_t rec_pages;
+    int64_t rec_pages_eviction;
+    int64_t rec_page_delta_eligible;
+    int64_t rec_time_aggr_newest_start_durable_ts;
+    int64_t rec_time_aggr_newest_txn;
+    int64_t rec_time_window_pages_durable_start_ts;
+    int64_t rec_time_window_pages_start_ts;
+    int64_t rec_time_window_pages_start_txn;
+    int64_t rec_time_window_pages_durable_stop_ts;
+    int64_t rec_time_window_pages_stop_ts;
+    int64_t rec_time_window_pages_stop_txn;
+    int64_t rec_pages_with_leaf_deltas;
+    int64_t rec_time_window_durable_start_ts;
+    int64_t rec_time_window_start_ts;
+    int64_t rec_time_window_start_txn;
+    int64_t rec_time_window_durable_stop_ts;
+    int64_t rec_time_window_stop_ts;
+    int64_t rec_time_window_stop_txn;
+    int64_t txn_update_conflict;
     int64_t autocommit_readonly_retry;
     int64_t autocommit_update_retry;
     int64_t backup_blocks_compressed;
@@ -1624,9 +1770,6 @@ struct __wt_dsrc_stats {
     int64_t disagg_block_put_cold;
     int64_t disagg_block_hs_put;
     int64_t disagg_block_read_ahead_frontier;
-    int64_t block_extension;
-    int64_t block_alloc;
-    int64_t block_free;
     int64_t block_checkpoint_size;
     int64_t allocation_size;
     int64_t block_reuse_bytes;
@@ -1668,7 +1811,6 @@ struct __wt_dsrc_stats {
     int64_t btree_compact_pages_skipped;
     int64_t btree_compact_bytes_rewritten_expected;
     int64_t btree_compact_pages_rewritten_expected;
-    int64_t btree_checkpoint_pages_reconciled;
     int64_t btree_compact_skipped;
     int64_t btree_column_internal;
     int64_t btree_column_rle;
@@ -1699,12 +1841,7 @@ struct __wt_dsrc_stats {
     int64_t cache_eviction_app_threads_skip_updates_dirty_page;
     int64_t cache_bytes_inuse;
     int64_t cache_bytes_dirty_total;
-    int64_t cache_bytes_read;
-    int64_t cache_bytes_write;
-    int64_t cache_eviction_blocked_checkpoint;
     int64_t cache_eviction_blocked_checkpoint_hs;
-    int64_t cache_write_restore_scrub_skipped_dirty;
-    int64_t eviction_fail;
     int64_t cache_eviction_blocked_disagg_dirty_internal_page;
     int64_t cache_eviction_blocked_no_ts_checkpoint_race_1;
     int64_t cache_eviction_blocked_no_ts_checkpoint_race_2;
@@ -1716,22 +1853,12 @@ struct __wt_dsrc_stats {
     int64_t cache_eviction_pages_queued_updates;
     int64_t cache_eviction_pages_queued_clean;
     int64_t cache_eviction_pages_queued_dirty;
-    int64_t cache_eviction_pages_seen_updates;
-    int64_t cache_eviction_pages_seen_clean;
-    int64_t cache_eviction_pages_seen_dirty;
-    int64_t eviction_walk_passes;
-    int64_t cache_eviction_target_page_lt10;
-    int64_t cache_eviction_target_page_lt32;
     int64_t cache_eviction_target_page_ge128;
-    int64_t cache_eviction_target_page_lt64;
-    int64_t cache_eviction_target_page_lt128;
     int64_t cache_eviction_target_page_reduced;
     int64_t cache_eviction_blocked_prune_timestamp;
     int64_t cache_eviction_blocked_hazard;
     int64_t cache_eviction_hs_cursor_not_cached;
-    int64_t cache_hs_insert;
     int64_t cache_hs_insert_restart;
-    int64_t cache_hs_key_processed;
     int64_t cache_hs_read;
     int64_t cache_hs_read_miss;
     int64_t cache_hs_read_squash;
@@ -1745,9 +1872,7 @@ struct __wt_dsrc_stats {
     int64_t cache_hs_btree_truncate_dryrun;
     int64_t cache_hs_key_truncate_rts_unstable_dryrun;
     int64_t cache_hs_key_truncate_rts_dryrun;
-    int64_t cache_hs_update_processed;
     int64_t cache_hs_order_reinsert;
-    int64_t cache_hs_write_squash;
     int64_t cache_inmem_splittable;
     int64_t cache_inmem_split;
     int64_t cache_inmem_split_ingest;
@@ -1755,10 +1880,8 @@ struct __wt_dsrc_stats {
     int64_t cache_eviction_internal;
     int64_t cache_read_internal;
     int64_t cache_eviction_split_internal;
-    int64_t cache_read_leaf;
     int64_t cache_eviction_split_leaf;
     int64_t cache_eviction_random_sample_inmem_root;
-    int64_t cache_eviction_dirty;
     int64_t cache_eviction_blocked_multi_block_reconciliation_during_checkpoint;
     int64_t cache_read_internal_delta;
     int64_t cache_read_leaf_delta;
@@ -1768,45 +1891,26 @@ struct __wt_dsrc_stats {
     int64_t cache_cas_btree_max_lsn_race;
     int64_t cache_obsolete_updates_removed;
     int64_t cache_eviction_blocked_overflow_keys;
-    int64_t cache_read_overflow;
     int64_t cache_eviction_blocked_materialization;
-    int64_t cache_eviction_blocked_disagg_next_checkpoint;
     int64_t cache_eviction_deepen;
-    int64_t cache_write_hs;
     int64_t cache_eviction_dirty_obsolete_tw;
     int64_t cache_eviction_ahead_of_last_materialized_lsn;
-    int64_t cache_read;
     int64_t cache_read_deleted;
     int64_t cache_read_deleted_prepared;
-    int64_t cache_read_checkpoint;
-    int64_t cache_pages_requested;
     int64_t cache_pages_prefetch;
-    int64_t cache_pages_requested_internal;
-    int64_t cache_pages_requested_leaf;
-    int64_t cache_pages_requested_hs;
-    int64_t cache_eviction_pages_seen;
     int64_t cache_eviction_multiblock_checkpoint_flagged;
     int64_t cache_eviction_multiblock_split_re_reconciled;
-    int64_t cache_write;
-    int64_t cache_write_restore_scrub_checkpoint;
-    int64_t cache_write_restore_invisible;
-    int64_t cache_write_restore_scrub;
     int64_t cache_eviction_blocked_precise_checkpoint;
     int64_t cache_evict_split_failed_lock;
     int64_t cache_eviction_blocked_recently_modified;
-    int64_t cache_scrub_restore;
     int64_t cache_reverse_splits;
     int64_t cache_reverse_splits_skipped_vlcs;
     int64_t cache_eviction_hs_shared_cursor_not_cached;
     int64_t cache_read_delta_updates;
-    int64_t cache_read_restored_tombstone_bytes;
-    int64_t cache_hs_insert_full_update;
-    int64_t cache_hs_insert_reverse_modify;
     int64_t cache_bytes_dirty;
     int64_t cache_bytes_dirty_internal;
     int64_t cache_bytes_dirty_leaf;
     int64_t cache_eviction_blocked_uncommitted_truncate;
-    int64_t cache_eviction_clean;
     int64_t cache_state_gen_avg_gap;
     int64_t cache_state_avg_written_size;
     int64_t cache_state_avg_visited_age;
@@ -1857,9 +1961,6 @@ struct __wt_dsrc_stats {
     int64_t compress_write_ratio_hist_16;
     int64_t compress_write_ratio_hist_32;
     int64_t compress_write_ratio_hist_64;
-    int64_t cursor_tree_walk_del_leaf_page_skip;
-    int64_t cursor_next_skip_total;
-    int64_t cursor_prev_skip_total;
     int64_t cursor_skip_hs_cur_position;
     int64_t cursor_tree_walk_read_only_del_internal_page_skip;
     int64_t cursor_tree_walk_inmem_del_page_skip;
@@ -1869,10 +1970,6 @@ struct __wt_dsrc_stats {
     int64_t cursor_tree_walk_skip_lock_contended;
     int64_t cursor_reposition_failed;
     int64_t cursor_reposition;
-    int64_t cursor_insert_bulk;
-    int64_t cursor_reopen;
-    int64_t cursor_cache;
-    int64_t cursor_create;
     int64_t cursor_bound_error;
     int64_t cursor_bounds_reset;
     int64_t cursor_bounds_comparisons;
@@ -1888,83 +1985,39 @@ struct __wt_dsrc_stats {
     int64_t cursor_equals_error;
     int64_t cursor_get_key_error;
     int64_t cursor_get_value_error;
-    int64_t cursor_insert_error;
     int64_t cursor_largest_key_error;
-    int64_t cursor_modify_error;
     int64_t cursor_next_error;
-    int64_t cursor_next_hs_tombstone;
-    int64_t cursor_next_skip_lt_100;
     int64_t cursor_next_skip_ge_100;
     int64_t cursor_next_random_error;
     int64_t cursor_next_raw_kv_batch;
     int64_t cursor_next_raw_kv_batch_error;
     int64_t cursor_prev_error;
-    int64_t cursor_prev_hs_tombstone;
     int64_t cursor_prev_skip_ge_100;
-    int64_t cursor_prev_skip_lt_100;
     int64_t cursor_reconfigure_error;
-    int64_t cursor_remove_error;
     int64_t cursor_reopen_error;
     int64_t cursor_reserve_error;
     int64_t cursor_reset_error;
     int64_t cursor_search_error;
     int64_t cursor_search_near_error;
-    int64_t cursor_update_error;
-    int64_t cursor_insert;
-    int64_t cursor_insert_bytes;
-    int64_t cursor_modify;
-    int64_t cursor_modify_bytes;
-    int64_t cursor_modify_bytes_touch;
-    int64_t cursor_next;
     int64_t cursor_next_raw_kv_batch_allocations;
     int64_t cursor_next_raw_kv_batch_requested;
     int64_t cursor_next_raw_kv_batch_result;
-    int64_t cursor_open_count;
     int64_t cursor_open_time_user_usecs;
     int64_t cursor_open_time_internal_usecs;
-    int64_t cursor_restart;
-    int64_t cursor_prev;
     int64_t cursor_truncate_fast_delete_fallback_in_memory;
     int64_t cursor_truncate_fast_delete_fallback_pages;
     int64_t cursor_truncate_fast_delete_pages;
     int64_t cursor_truncate_fast_delete_pages_skipped_already_deleted;
     int64_t cursor_truncate_internal_bytes_dirtied;
     int64_t cursor_truncate_internal_pages_dirtied;
-    int64_t cursor_remove;
-    int64_t cursor_remove_bytes;
-    int64_t cursor_reserve;
-    int64_t cursor_reset;
-    int64_t cursor_search;
     int64_t cursor_search_hs;
-    int64_t cursor_search_near;
     int64_t cursor_truncate;
-    int64_t cursor_update;
-    int64_t cursor_update_bytes;
-    int64_t cursor_update_bytes_changed;
     int64_t cursor_write_exceeds_disagg_page_limit;
     int64_t layered_curs_blind_remove_follower;
     int64_t layered_curs_blind_remove_ingest_deleted;
-    int64_t layered_curs_insert;
-    int64_t layered_curs_modify;
-    int64_t layered_curs_next;
-    int64_t layered_curs_next_ingest;
-    int64_t layered_curs_next_stable;
-    int64_t layered_curs_open_stable;
-    int64_t layered_curs_prev;
-    int64_t layered_curs_prev_ingest;
-    int64_t layered_curs_prev_stable;
-    int64_t layered_curs_remove;
     int64_t layered_curs_reopen_stable;
-    int64_t layered_curs_search_near;
-    int64_t layered_curs_search_near_ingest;
-    int64_t layered_curs_search_near_stable;
-    int64_t layered_curs_search;
-    int64_t layered_curs_search_ingest;
-    int64_t layered_curs_search_stable;
-    int64_t layered_curs_open_stable_ckpt_pickup_race;
     int64_t layered_curs_open_stable_refused;
     int64_t layered_curs_open_stable_stepdown_race;
-    int64_t layered_curs_update;
     int64_t layered_curs_restore_walk;
     int64_t layered_stable_live_open_refused;
     int64_t layered_curs_stable_value_tombstone_prefix;
@@ -1978,25 +2031,17 @@ struct __wt_dsrc_stats {
     int64_t layered_table_manager_logops_applied;
     int64_t layered_table_manager_logops_skipped;
     int64_t layered_table_manager_skip_lsn;
-    int64_t layered_truncate_list_search_calls;
     int64_t layered_truncate_list_gc_runs;
     int64_t layered_truncate_list_gc_entries_removed;
-    int64_t layered_truncate_list_search_entries_walked;
     int64_t layered_truncate_list_gc_entries_examined;
     int64_t layered_truncate_list_entries_inserted;
     int64_t layered_truncate_list_clear_entries_removed;
     int64_t layered_truncate_list_rollback_entries_removed;
     int64_t layered_truncate_list_search_hits;
-    int64_t layered_truncate_list_search_misses;
     int64_t layered_truncate_list_write_conflicts;
     int64_t rec_vlcs_emptied_pages;
-    int64_t rec_time_window_bytes_ts;
-    int64_t rec_time_window_bytes_txn;
     int64_t rec_average_internal_page_delta_chain_length;
     int64_t rec_average_leaf_page_delta_chain_length;
-    int64_t rec_page_mods_le5;
-    int64_t rec_page_mods_le10;
-    int64_t rec_page_mods_le20;
     int64_t rec_page_mods_le50;
     int64_t rec_page_mods_le100;
     int64_t rec_page_mods_le200;
@@ -2005,23 +2050,16 @@ struct __wt_dsrc_stats {
     int64_t rec_hs_wrapup_next_prev_calls;
     int64_t rec_dictionary;
     int64_t rec_free_page_id_due_to_failed_replacement_reconciliation;
-    int64_t rec_page_full_image_internal;
     int64_t rec_page_full_image_shared_hs_internal;
-    int64_t rec_page_full_image_leaf;
     int64_t rec_page_full_image_shared_hs_leaf;
     int64_t rec_ingest_keep_prepare_rollback;
     int64_t rec_page_delta_internal_key_deleted;
     int64_t rec_page_delta_internal_key_updated;
     int64_t rec_page_delta_internal;
     int64_t rec_page_delta_shared_hs_internal;
-    int64_t rec_suffix_compression;
     int64_t rec_multiblock_internal;
-    int64_t rec_prefix_compression_delta;
-    int64_t rec_prefix_compression_full;
-    int64_t rec_page_delta_leaf;
     int64_t rec_page_delta_shared_hs_leaf;
     int64_t rec_multiblock_leaf;
-    int64_t rec_overflow_key_leaf;
     int64_t rec_max_internal_page_deltas;
     int64_t rec_max_leaf_page_deltas;
     int64_t rec_multiblock_max;
@@ -2031,43 +2069,24 @@ struct __wt_dsrc_stats {
     int64_t rec_page_delta_rejected_chain_size;
     int64_t rec_page_delta_rejected_invalid_page_id;
     int64_t rec_page_delta_rejected_max_consecutive_exceeded;
-    int64_t rec_page_delta_rejected_multiblock;
     int64_t rec_page_delta_rejected_non_single_page;
     int64_t rec_page_delta_rejected_size_threshold;
     int64_t rec_page_delta_rejected_delete_threshold;
     int64_t rec_page_delta_rejected_zero_entries;
     int64_t rec_page_delta_rejected_build_failed;
-    int64_t rec_pages;
-    int64_t rec_pages_eviction;
     int64_t rec_pages_size_1MB_to_10MB;
     int64_t rec_pages_size_10MB_to_100MB;
     int64_t rec_pages_size_100MB_to_1GB;
     int64_t rec_pages_size_1GB_plus;
     int64_t rec_page_delete;
-    int64_t rec_page_delta_eligible;
-    int64_t rec_time_aggr_newest_start_durable_ts;
     int64_t rec_time_aggr_newest_stop_durable_ts;
     int64_t rec_time_aggr_newest_stop_ts;
     int64_t rec_time_aggr_newest_stop_txn;
-    int64_t rec_time_aggr_newest_txn;
     int64_t rec_time_aggr_oldest_start_ts;
     int64_t rec_time_aggr_prepared;
     int64_t rec_time_window_pages_prepared;
-    int64_t rec_time_window_pages_durable_start_ts;
-    int64_t rec_time_window_pages_start_ts;
-    int64_t rec_time_window_pages_start_txn;
-    int64_t rec_time_window_pages_durable_stop_ts;
-    int64_t rec_time_window_pages_stop_ts;
-    int64_t rec_time_window_pages_stop_txn;
     int64_t rec_pages_with_internal_deltas;
-    int64_t rec_pages_with_leaf_deltas;
     int64_t rec_time_window_prepared;
-    int64_t rec_time_window_durable_start_ts;
-    int64_t rec_time_window_start_ts;
-    int64_t rec_time_window_start_txn;
-    int64_t rec_time_window_durable_stop_ts;
-    int64_t rec_time_window_stop_ts;
-    int64_t rec_time_window_stop_txn;
     int64_t rec_skip_write;
     int64_t session_compact;
     int64_t txn_read_race_prepare_commit;
@@ -2093,7 +2112,6 @@ struct __wt_dsrc_stats {
     int64_t txn_rts_hs_restore_updates_dryrun;
     int64_t txn_rts_hs_removed;
     int64_t txn_rts_hs_removed_dryrun;
-    int64_t txn_update_conflict;
 };
 
 /*
