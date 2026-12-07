@@ -196,7 +196,7 @@ __background_compact_list_remove(
  *     dropping and recreating files of the same name.
  */
 static WT_BACKGROUND_COMPACT_STAT *
-__background_compact_get_stat(WT_SESSION_IMPL *session, const char *uri, int64_t id)
+__background_compact_get_stat(WT_SESSION_IMPL *session, const char *uri, uint64_t id)
 {
     WT_BACKGROUND_COMPACT_STAT *compact_stat, *temp_compact_stat;
     WT_CONNECTION_IMPL *conn;
@@ -235,7 +235,8 @@ __background_compact_get_stat(WT_SESSION_IMPL *session, const char *uri, int64_t
  *     Check whether we should proceed with calling compaction on the given file.
  */
 static int
-__background_compact_should_skip(WT_SESSION_IMPL *session, const char *uri, int64_t id, bool *skipp)
+__background_compact_should_skip(
+  WT_SESSION_IMPL *session, const char *uri, uint64_t id, bool *skipp)
 {
     WT_BACKGROUND_COMPACT_STAT *compact_stat;
     WT_CONNECTION_IMPL *conn;
@@ -324,7 +325,7 @@ __wt_background_compact_start(WT_SESSION_IMPL *session)
     WT_BACKGROUND_COMPACT_STAT *compact_stat;
     WT_BM *bm;
     WT_DECL_RET;
-    uint32_t id;
+    uint64_t id;
     const char *uri;
     bool new_stat;
 
@@ -377,7 +378,7 @@ __wt_background_compact_end(WT_SESSION_IMPL *session)
     WT_BM *bm;
     WT_CONNECTION_IMPL *conn;
     wt_off_t bytes_recovered;
-    int64_t id;
+    uint64_t id;
     const char *uri;
 
     bm = S2BT(session)->bm;
@@ -535,7 +536,9 @@ __background_compact_find_next_uri(WT_SESSION_IMPL *session, WT_ITEM *uri, WT_IT
          */
         WT_ERR(cursor->get_value(cursor, &value));
         WT_ERR(__wt_config_getones(session, value, "id", &id));
-        WT_ERR(__background_compact_should_skip(session, key, id.val, &skip));
+        if (id.type != WT_CONFIG_ITEM_NUM || id.val < 0)
+            WT_ERR_MSG(session, EINVAL, "invalid file ID: %" PRId64, id.val);
+        WT_ERR(__background_compact_should_skip(session, key, (uint64_t)id.val, &skip));
         if (!skip)
             break;
         WT_STAT_CONN_INCR(session, background_compact_skipped);

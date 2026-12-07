@@ -21,8 +21,7 @@ __rec_hs_verbose_cache_stats(WT_SESSION_IMPL *session, WT_BTREE *btree)
     WT_CACHE *cache;
     WT_CONNECTION_IMPL *conn;
     double pct_dirty, pct_full;
-    uint64_t ckpt_gen_current, ckpt_gen_last;
-    uint32_t btree_id;
+    uint64_t btree_id, ckpt_gen_current, ckpt_gen_last;
 
     btree_id = btree->id;
 
@@ -47,7 +46,7 @@ __rec_hs_verbose_cache_stats(WT_SESSION_IMPL *session, WT_BTREE *btree)
         __wt_verbose_multi(session,
           WT_DECL_VERBOSE_MULTI_CATEGORY(
             ((WT_VERBOSE_CATEGORY[]){WT_VERB_HS, WT_VERB_HS_ACTIVITY})),
-          "Page reconciliation triggered history store write: file ID %" PRIu32
+          "Page reconciliation triggered history store write: file ID %" PRIu64
           ". Current history store file size: %" PRId64
           ", cache dirty: %2.3f%% , cache use: %2.3f%%",
           btree_id, WT_STAT_CONN_READ(conn->stats, cache_hs_ondisk), pct_dirty, pct_full);
@@ -65,7 +64,7 @@ __rec_hs_verbose_cache_stats(WT_SESSION_IMPL *session, WT_BTREE *btree)
  *     and optionally reinsert them with ts-1 timestamp.
  */
 static int
-__rec_hs_delete_reinsert_from_pos(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, uint32_t btree_id,
+__rec_hs_delete_reinsert_from_pos(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, uint64_t btree_id,
   const WT_ITEM *key, wt_timestamp_t ts, bool reinsert, bool no_ts_tombstone,
   bool error_on_ts_ordering, uint64_t *counter)
 {
@@ -76,9 +75,7 @@ __rec_hs_delete_reinsert_from_pos(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor
     WT_TIME_WINDOW hs_insert_tw, *twp;
     wt_timestamp_t cache_hs_order_lose_durable_timestamp;
     wt_timestamp_t hs_durable_start_ts, hs_durable_stop_ts, hs_start_ts;
-    uint64_t cache_hs_order_reinsert, cache_hs_order_remove;
-    uint64_t hs_counter, hs_upd_type;
-    uint32_t hs_btree_id;
+    uint64_t cache_hs_order_reinsert, cache_hs_order_remove, hs_btree_id, hs_counter, hs_upd_type;
 #ifdef HAVE_DIAGNOSTIC
     int cmp;
 #endif
@@ -222,7 +219,7 @@ __rec_hs_delete_reinsert_from_pos(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor
               hs_insert_tw.durable_stop_ts, hs_insert_tw.durable_start_ts, (uint64_t)hs_upd_type,
               &hs_value);
             WT_ERR_MSG_CHK(session, hs_insert_cursor->insert(hs_insert_cursor),
-              "failed to reinsert history store record with corrected timestamp: btree=%" PRIu32
+              "failed to reinsert history store record with corrected timestamp: btree=%" PRIu64
               " time_window=%s",
               btree_id, __wt_time_window_to_string(&hs_insert_tw, tw_string));
             ++(*counter);
@@ -231,7 +228,7 @@ __rec_hs_delete_reinsert_from_pos(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor
 
         /* Delete the entry that needs to fix. */
         WT_ERR_MSG_CHK(session, hs_cursor->remove(hs_cursor),
-          "failed to remove history store record during reorder: btree=%" PRIu32 " start_ts=%s",
+          "failed to remove history store record during reorder: btree=%" PRIu64 " start_ts=%s",
           btree_id, __wt_timestamp_to_string(hs_start_ts, ts_string));
         ++cache_hs_order_remove;
     }
@@ -254,15 +251,14 @@ err:
  *     Get the cursor position by looking ahead to find the entries with the same key.
  */
 static int
-__rec_hs_cursor_pos(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, uint32_t btree_id,
+__rec_hs_cursor_pos(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, uint64_t btree_id,
   const WT_ITEM *key, wt_timestamp_t ts, WT_TIME_WINDOW *upd_tw, bool *non_ts_updates)
 {
     WT_DECL_RET;
     WT_ITEM hs_key;
     WT_TIME_WINDOW *twp = NULL;
     wt_timestamp_t hs_start_ts = WT_TS_NONE;
-    uint64_t hs_counter;
-    uint32_t hs_btree_id;
+    uint64_t hs_btree_id, hs_counter;
 #ifdef HAVE_DIAGNOSTIC
     int cmp;
 #endif
@@ -375,9 +371,7 @@ __rec_hs_insert_record(WT_SESSION_IMPL *session, WT_CURSOR *cursor, WT_BTREE *bt
     wt_timestamp_t durable_timestamp_diag;
     wt_timestamp_t hs_start_ts;
     wt_timestamp_t hs_stop_durable_ts_diag;
-    uint64_t counter, hs_counter;
-    uint64_t upd_type_full_diag;
-    uint32_t hs_btree_id;
+    uint64_t counter, hs_btree_id, hs_counter, upd_type_full_diag;
     int cmp;
     char tw_string[WT_TIME_STRING_SIZE];
     bool hs_read_all_flag, non_ts_updates;
@@ -552,7 +546,7 @@ __rec_hs_insert_record(WT_SESSION_IMPL *session, WT_CURSOR *cursor, WT_BTREE *bt
     cursor->set_value(
       cursor, tw, tw->durable_stop_ts, tw->durable_start_ts, (uint64_t)type, hs_value);
     WT_ERR_MSG_CHK(session, cursor->insert(cursor),
-      "failed to insert history store record: btree=%" PRIu32 " time_window=%s type=%s", btree->id,
+      "failed to insert history store record: btree=%" PRIu64 " time_window=%s type=%s", btree->id,
       __wt_time_window_to_string(tw, tw_string), __wt_update_type_str(type));
 
     __wt_verbose_debug1(session, WT_VERB_RECONCILE,
@@ -870,7 +864,7 @@ __rec_hs_collect_upd_chain(WT_SESSION_IMPL *session, WT_SAVE_UPD *list, WT_UPDAT
  *     timestamped history store records for the key before new records are inserted.
  */
 static int
-__rec_hs_handle_oldest_tombstone(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, uint32_t btree_id,
+__rec_hs_handle_oldest_tombstone(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, uint64_t btree_id,
   const WT_ITEM *key, bool error_on_ts_ordering, bool hs_flag_set, WT_UPDATE *oldest_upd,
   WT_UPDATE **no_ts_updp)
 {
@@ -878,7 +872,7 @@ __rec_hs_handle_oldest_tombstone(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor,
       oldest_upd->upd_start_ts == WT_TS_NONE) {
         WT_RET_MSG_CHK(session,
           __wti_rec_hs_delete_key(session, hs_cursor, btree_id, key, false, error_on_ts_ordering),
-          "failed to clear stale history store entries before insert: btree=%" PRIu32, btree_id);
+          "failed to clear stale history store entries before insert: btree=%" PRIu64, btree_id);
 
         WT_STAT_CONN_DSRC_INCR(session, cache_hs_key_truncate);
 
@@ -998,7 +992,7 @@ __rec_hs_write_upd(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_BTREE *btr
       __wt_calc_modify(session, prev_full_value, full_value, prev_full_value->size / 10, entries,
         &nentries) == 0) {
         WT_ERR_MSG_CHK(session, __wt_modify_pack(hs_cursor, entries, nentries, &modify_value),
-          "failed to pack modify value for history store insertion: btree=%" PRIu32
+          "failed to pack modify value for history store insertion: btree=%" PRIu64
           " time_window=%s",
           btree->id, __wt_time_window_to_string(tw, tw_string));
         WT_ERR(__rec_hs_insert_record(session, hs_cursor, btree, ref, key, WT_UPDATE_MODIFY,
@@ -1328,14 +1322,13 @@ err:
  *     Delete history store content of a given key and optionally reinsert them with 0 timestamp.
  */
 int
-__wti_rec_hs_delete_key(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, uint32_t btree_id,
+__wti_rec_hs_delete_key(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, uint64_t btree_id,
   const WT_ITEM *key, bool reinsert, bool error_on_ts_ordering)
 {
     WT_DECL_RET;
     WT_ITEM hs_key;
     wt_timestamp_t hs_start_ts;
-    uint64_t hs_counter;
-    uint32_t hs_btree_id;
+    uint64_t hs_btree_id, hs_counter;
     bool hs_read_all_flag, non_ts_updates;
 
     non_ts_updates = false;
@@ -1474,7 +1467,7 @@ __rec_hs_delete_record(
                   "Retrieved wrong update from history store: empty tombstone with stop timestamp");
         }
         WT_ERR_MSG_CHK(session, r->hs_cursor->remove(r->hs_cursor),
-          "failed to remove history store record: btree=%" PRIu32 " start_ts=%s", btree->id,
+          "failed to remove history store record: btree=%" PRIu64 " start_ts=%s", btree->id,
           __wt_timestamp_to_string(upd->upd_start_ts, ts_string));
     }
 done:

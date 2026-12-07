@@ -61,7 +61,7 @@ except ImportError:
 
 class HSKey(object):
     '''
-    A decoded history store key (WT_HS_KEY_FORMAT, "IuQQ").
+    A decoded history store key (WT_HS_KEY_FORMAT, "QuQQ" or legacy "IuQQ").
     '''
 
     def __init__(self, btree_id: int, key: bytes, hs_start_ts: int, hs_counter: int) -> None:
