@@ -362,6 +362,7 @@ extern const char __WT_CONFIG_CHOICE_timestamp[];
 extern const char __WT_CONFIG_CHOICE_transaction[];
 extern const char __WT_CONFIG_CHOICE_tree_walk[];
 extern const char __WT_CONFIG_CHOICE_true[];
+extern const char __WT_CONFIG_CHOICE_txn_snapshot_gen_delay[];
 extern const char __WT_CONFIG_CHOICE_txn_visibility[];
 extern const char __WT_CONFIG_CHOICE_uncompressed[];
 extern const char __WT_CONFIG_CHOICE_unencrypted[];
