@@ -920,10 +920,10 @@ __clayered_stable_bind_refuse(WT_SESSION_IMPL *session)
 
 /*
  * __clayered_stable_bind_own_checkpoint --
- *     Return whether no checkpoint has been picked up since this node last wrote one, so the stable
- *     content is still the node's own. The picked-up state is protected by the checkpoint lock.
- *     Like the stable dhandle open, do not wait for that lock while holding the schema lock, which
- *     ranks below it; a busy lock counts as a pickup.
+ *     Return true if the stable content is still the last checkpoint this node wrote, i.e. it has
+ *     not picked up another node's checkpoint since. Don't wait on the checkpoint lock while
+ *     holding the schema lock, the checkpoint lock must be acquired first. Failing to get the lock
+ *     returns false.
  */
 static bool
 __clayered_stable_bind_own_checkpoint(WT_SESSION_IMPL *session)
