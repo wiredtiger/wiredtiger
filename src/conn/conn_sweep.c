@@ -326,7 +326,7 @@ __sweep_cache_trees_add(WT_DATA_HANDLE *dhandle, WT_SWEEP_CACHE_TREES *cache_tre
 
     if (!WT_DHANDLE_BTREE(dhandle) ||
       F_MASK(dhandle, WT_DHANDLE_DEAD | WT_DHANDLE_OPEN) != WT_DHANDLE_OPEN ||
-      WT_IS_ANY_METADATA(dhandle) || WT_IS_HS(dhandle))
+      WT_IS_METADATA(dhandle) || WT_IS_DISAGG_META(dhandle) || WT_IS_HS(dhandle))
         return;
 
     btree = dhandle->handle;
