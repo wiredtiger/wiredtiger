@@ -55,9 +55,9 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
     def conn_config(self):
         return self.extensionsConfig() + self.conn_base_config + 'disaggregated=(role="leader")'
 
-    def follower_config(self):
+    def follower_config(self, extra=''):
         return self.extensionsConfig() + self.conn_base_config + \
-            'disaggregated=(role="follower")'
+            'disaggregated=(role="follower"),' + extra
 
     def put(self, session, uri, kv, ts):
         # Commit a set of key/value pairs in a single transaction.
@@ -72,8 +72,8 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
         self.conn.set_timestamp(f'stable_timestamp={self.timestamp_str(ts)}')
         self.session.checkpoint()
 
-    def open_follower(self):
-        conn_follow = self.wiredtiger_open('follower', self.follower_config())
+    def open_follower(self, extra=''):
+        conn_follow = self.wiredtiger_open('follower', self.follower_config(extra))
         session_follow = conn_follow.open_session('')
         session_follow.create(self.uri, self.table_config)
         session_follow.create(self.aux_uri, self.table_config)
@@ -94,7 +94,7 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
         self.assertEqual(ret, 0)
         return ('found', cursor.get_value())
 
-    def setup_with_first_checkpoint(self):
+    def setup_with_first_checkpoint(self, follower_extra=''):
         # Leader: baseline data sealed into a first checkpoint; follower
         # replicates the same writes into its ingest and picks it up.
         self.session.create(self.uri, self.table_config)
@@ -104,7 +104,7 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
         self.put(self.session, self.aux_uri, {'anchor': 'anchor value'}, 10)
         self.leader_checkpoint(10)
 
-        conn_follow, session_follow = self.open_follower()
+        conn_follow, session_follow = self.open_follower(follower_extra)
         self.put(session_follow, self.uri, {'key_updated': 'old value'}, 10)
         self.put(session_follow, self.aux_uri, {'anchor': 'anchor value'}, 10)
         self.disagg_advance_checkpoint(conn_follow)
@@ -798,4 +798,46 @@ class test_layered_follower21(wttest.WiredTigerTestCase):
         session.rollback_transaction()
         cursor.close()
         session.close()
+        conn_follow.close()
+
+    def conn_stat(self, conn, which):
+        session = conn.open_session('')
+        cursor = session.open_cursor('statistics:')
+        value = cursor[which][2]
+        cursor.close()
+        session.close()
+        return value
+
+    def test_step_up_adopts_deferred_checkpoint(self):
+        # A checkpoint deferred behind a snapshot is adopted by the pickup server some time after
+        # the snapshot ends, so it can still be queued when the node steps up. The step-up adopts
+        # it, since the new leader must continue from the newest checkpoint. Suppressing the
+        # server's wakeups leaves it queued at the step-up in most runs.
+        conn_follow, session_follow = self.setup_with_first_checkpoint(
+            'timing_stress_for_test=[disagg_pickup_skip_signal]')
+
+        session_follow.begin_transaction()
+        aux_cursor = session_follow.open_cursor(self.aux_uri)
+        aux_cursor.set_key('anchor')
+        self.assertEqual(aux_cursor.search(), 0)
+
+        deferred = self.conn_stat(conn_follow, stat.conn.disagg_checkpoint_defer)
+        self.commit_post_snapshot_writes(conn_follow)
+        self.assertGreater(self.conn_stat(conn_follow, stat.conn.disagg_checkpoint_defer), deferred)
+        delivered = self.conn_stat(conn_follow, stat.conn.disagg_checkpoint_delivered_lsn)
+        self.assertLess(self.conn_stat(conn_follow, stat.conn.disagg_checkpoint_meta_lsn), delivered)
+        session_follow.rollback_transaction()
+        aux_cursor.close()
+
+        self.conn.reconfigure('disaggregated=(role="follower")')
+        conn_follow.reconfigure('disaggregated=(role="leader")')
+        self.assertGreaterEqual(
+            self.conn_stat(conn_follow, stat.conn.disagg_checkpoint_meta_lsn), delivered)
+
+        session_follow.begin_transaction()
+        cursor = session_follow.open_cursor(self.uri)
+        self.assertEqual(self.search(cursor, 'key_inserted'), ('found', 'new value'))
+        self.assertEqual(self.search(cursor, 'key_updated'), ('found', 'new value 2'))
+        session_follow.rollback_transaction()
+        cursor.close()
         conn_follow.close()
