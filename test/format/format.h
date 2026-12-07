@@ -311,9 +311,7 @@ typedef struct {
     /*
      * Lock to prevent the stable timestamp from moving during the commit of prepared transactions.
      * Otherwise, it may panic if the stable timestamp is moved to greater than or equal to the
-     * prepared transaction's durable timestamp when it is committing. The write lock is held while
-     * the stable timestamp is computed and set, so the read lock also keeps a thread's commit
-     * timestamp update from interleaving with that computation.
+     * prepared transaction's durable timestamp when it is committing.
      */
     RWLOCK prepare_commit_lock;
 

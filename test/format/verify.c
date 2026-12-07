@@ -180,6 +180,25 @@ position_cursor_before(TABLE *table, WT_CURSOR *cursor, uint64_t target_keyno)
 }
 
 /*
+ * verify_advance_commit_ts --
+ *     Let stable advance while the thread verifies instead of committing. The next commit timestamp
+ *     is allocated from the same global counter and will be larger than the value published here.
+ */
+static void
+verify_advance_commit_ts(TINFO *tinfo)
+{
+    wt_timestamp_t ts;
+
+    /* Step-down can update the global timestamp under the write lock. */
+    lock_readlock(tinfo->session, &g.timestamp_lock);
+    ts = __wt_atomic_load_uint64_relaxed(&g.timestamp);
+    lock_readunlock(tinfo->session, &g.timestamp_lock);
+
+    /* Order the last commit before any stable timestamp computed from this value. */
+    __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
+}
+
+/*
  * table_verify_mirror --
  *     Verify that a mirrored pair of tables contain the same mirrored entries. If a checkpoint is
  *     provided compare the tables using checkpoint cursors. If thread info is provided validate
@@ -194,15 +213,26 @@ table_verify_mirror(
     WT_ITEM base_key, base_value, table_key, table_value;
     WT_SESSION *session;
     uint64_t base_id, base_keyno, last_match, table_id, table_keyno, rows;
-    u_int failures, i, last_failures;
+    u_int failures, i, last_failures, rows_checked;
     int base_ret, pinned_ret, table_ret;
     uint64_t range_begin, range_end;
+    bool advance_commit_ts;
     char buf[256], tagbuf[128];
 
     base_id = base_keyno = table_id = table_keyno = 0; /* -Wconditional-uninitialized */
     base_ret = table_ret = 0;
     last_match = 0;
     failures = 0;
+    rows_checked = 0;
+
+    /*
+     * Advance before opening and positioning cursors, which may wait for eviction. Predictable
+     * replay computes stable from lane timestamps instead of the thread's commit timestamp.
+     */
+    advance_commit_ts = tinfo != NULL && checkpoint == NULL && g.transaction_timestamps_config &&
+      !GV(RUNS_PREDICTABLE_REPLAY);
+    if (advance_commit_ts)
+        verify_advance_commit_ts(tinfo);
 
     memset(&sap, 0, sizeof(sap));
     wt_wrap_open_session(conn, &sap, NULL, session_prefetch_cfg(), &session);
@@ -379,6 +409,12 @@ table_verify_mirror(
          */
         if (last_failures == failures && (base->type == ROW || table->type == ROW))
             last_match = base_keyno;
+
+        /* Count compared rows rather than key numbers, which can skip deleted rows. */
+        if (advance_commit_ts && ++rows_checked == WT_THOUSAND) {
+            verify_advance_commit_ts(tinfo);
+            rows_checked = 0;
+        }
     }
 
 done:
@@ -460,38 +496,7 @@ wts_verify_mirrored_truncate(TINFO *tinfo)
     if ((range_end - range_begin) >= 10000 && mmrand(&tinfo->data_rnd, 0, 10) != 1)
         return;
 
-    /*
-     * Verification only reads, so it must not hold back the stable timestamp: it can wait in
-     * application eviction for the cache to drain, and the cache can only drain once the stable
-     * timestamp advances past this thread's last commit.
-     *
-     * The stable timestamp is set to one less than the minimum of the global timestamp and every
-     * thread's last commit timestamp. Setting this thread's value to the maximum timestamp means it
-     * can never be that minimum, so the thread stops holding stable back while it verifies. This is
-     * safe because the thread's last commit has already completed and the thread does not commit
-     * while verifying, so stable moving past its last commit affects nothing it does.
-     *
-     * Afterwards, restore the value to the current global timestamp. The thread's next commit
-     * timestamp is allocated from the global timestamp and is therefore larger, so stable again
-     * stays below the thread's next commit.
-     *
-     * Both updates are made under the read lock that the timestamp thread holds for writing while
-     * it computes and sets stable. The lock orders the thread's last commit before any stable
-     * timestamp computed from the maximum value. It also keeps the restored value from being
-     * smaller than a stable timestamp that was computed while the maximum value was in place, which
-     * would otherwise move stable backwards. The lock is not held while verifying, so stable keeps
-     * advancing.
-     */
-    lock_readlock(tinfo->session, &g.prepare_commit_lock);
-    __wt_atomic_store_uint64_relaxed(&tinfo->commit_ts, WT_TS_MAX);
-    lock_readunlock(tinfo->session, &g.prepare_commit_lock);
-
     wts_verify_mirrors(g.wts_conn, NULL, tinfo);
-
-    lock_readlock(tinfo->session, &g.prepare_commit_lock);
-    __wt_atomic_store_uint64_relaxed(
-      &tinfo->commit_ts, __wt_atomic_load_uint64_relaxed(&g.timestamp));
-    lock_readunlock(tinfo->session, &g.prepare_commit_lock);
 }
 
 /*
