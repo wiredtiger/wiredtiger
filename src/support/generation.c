@@ -44,8 +44,6 @@ __gen_name(int which)
         return ("disagg-checkpoint");
     case WT_GEN_DISAGG_ROLE:
         return ("disagg-role");
-    case WT_GEN_HS_PASS:
-        return ("history-store-pass");
     default:
         break;
     }

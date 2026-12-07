@@ -460,10 +460,10 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
 
         /*
          * Start a new history store pass generation, so history store pages first dirtied after
-         * this point can be left for the next checkpoint. Generations start at one, so a new one is
-         * never zero, which is what disables the skip. The shared history store is deliberately
-         * left out: the safety of skipping its pages has not been established for disaggregated
-         * storage, so do not extend this condition to it without that analysis.
+         * this point can be left for the next checkpoint. A new generation is never zero, which is
+         * what disables the skip. The shared history store is deliberately left out: the safety of
+         * skipping its pages has not been established for disaggregated storage, so do not extend
+         * this condition to it without that analysis.
          *
          * A generation is used rather than a transaction ID because transaction IDs only advance
          * when new transactions start, and they can stay unchanged for seconds while history store
@@ -471,7 +471,7 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
          * eviction. Pages dirtied before and after this point would then record the same ID.
          */
         if (is_hs && !WT_IS_SHARED_HS(btree))
-            __wt_gen_next(session, WT_GEN_HS_PASS, &hs_pass_gen);
+            hs_pass_gen = __wt_atomic_add_uint64_v(&conn->hs_pass_gen, 1);
 
         /* Add in history store reconciliation for standard files. */
         rec_flags = WT_REC_CHECKPOINT;

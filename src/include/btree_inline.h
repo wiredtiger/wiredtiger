@@ -1290,7 +1290,7 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
          * inserted before it started as new.
          */
         if (WT_IS_HS(session->dhandle))
-            hs_pass_gen = __wt_gen(session, WT_GEN_HS_PASS);
+            hs_pass_gen = __wt_atomic_load_uint64_v_acquire(&S2C(session)->hs_pass_gen);
     }
 
     bool increase_dirty_size_first = false;

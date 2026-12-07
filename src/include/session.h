@@ -394,8 +394,7 @@ struct __wt_session_impl {
 #define WT_GEN_HAS_CKPT_SNAPSHOT 6 /* Checkpoint snapshot for eviction visibility */
 #define WT_GEN_DISAGG_CKPT 7       /* Disaggregated checkpoint delivery */
 #define WT_GEN_DISAGG_ROLE 8       /* Disaggregated role changes */
-#define WT_GEN_HS_PASS 9           /* Checkpoint history store pass */
-#define WT_GENERATIONS 10          /* Total generation manager entries */
+#define WT_GENERATIONS 9           /* Total generation manager entries */
     wt_shared volatile uint64_t generations[WT_GENERATIONS];
 
     /*
