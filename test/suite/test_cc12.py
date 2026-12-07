@@ -132,6 +132,23 @@ class checkpoint_cleanup_resolved_base(test_cc_base):
             stop_cursor.set_key(self.trunc_stop)
             self.session.truncate(None, start_cursor, stop_cursor, None)
 
+    def fast_truncate_keeping_live_keys(self, gap=40):
+        """
+        Fast-truncate the range except for every gap-th key, so that each internal page in the
+        range keeps a live child and none is left with only deleted children.
+        """
+        kept = range(self.trunc_start + gap, self.trunc_stop, gap)
+        bounds = [self.trunc_start - 1, *kept, self.trunc_stop + 1]
+        with (
+            wttest.open_cursor(self.session, self.uri) as start_cursor,
+            wttest.open_cursor(self.session, self.uri) as stop_cursor,
+            self.transaction(commit_timestamp=self.truncate_ts),
+        ):
+            for lo, hi in zip(bounds, bounds[1:]):
+                start_cursor.set_key(lo + 1)
+                stop_cursor.set_key(hi - 1)
+                self.session.truncate(None, start_cursor, stop_cursor, None)
+
     def truncate_and_make_visible(self):
         """Fast-truncate the range, then make the truncate globally visible."""
         self.populate()
@@ -211,7 +228,9 @@ class test_cc12(checkpoint_cleanup_resolved_base):
         last written image. Checkpoint cleanup must still process such a ref.
         """
         self.populate()
-        self.fast_truncate()
+        # A walk that finds an internal page with only deleted children queues it for eviction,
+        # which races with the cleanup pass below, so keep a live key under every internal page.
+        self.fast_truncate_keeping_live_keys()
         fast_deleted = self.read_stat(stat.dsrc.cursor_truncate_fast_delete_pages)
         self.assertGreater(fast_deleted, 0, "fast truncate did not delete any pages")
 
