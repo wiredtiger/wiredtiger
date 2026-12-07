@@ -948,36 +948,6 @@ __clayered_stable_bind_check_role_change(WT_SESSION_IMPL *session, bool leader)
 }
 
 /*
- * __clayered_stable_bind_check --
- *     Assert a bind never observes a checkpoint newer than the snapshot's pin: a checkpoint is only
- *     adopted once no snapshot predating it remains, and a role transition's forced adoption is
- *     refused by the role and generation checks, so the published LSN passing this snapshot's pin
- *     without a generation change means the deferral machinery let a pickup break a snapshot.
- *     Failing loudly beats returning wrong data later. The generation is loaded after the published
- *     LSN, so a transition observed through its published LSN is also observed through its
- *     generation bump. A snapshot from before a step-down is exempt through its generation: the
- *     checkpoints its node wrote as leader pass its pin by design.
- */
-static WT_INLINE void
-__clayered_stable_bind_check(WT_SESSION_IMPL *session)
-{
-    WT_CONNECTION_IMPL *conn = S2C(session);
-    uint64_t conn_lsn, pinned_gen;
-
-    conn_lsn =
-      __wt_atomic_load_uint64_acquire(&conn->disaggregated_storage.last_checkpoint_meta_lsn);
-    pinned_gen = __wt_session_gen(session, WT_GEN_DISAGG_CKPT);
-
-    WT_ASSERT_ALWAYS(session,
-      conn_lsn == WT_DISAGG_LSN_NONE || pinned_gen >= WT_DISAGG_CKPT_GEN(conn_lsn) ||
-        __wt_gen(session, WT_GEN_DISAGG_ROLE) != __wt_session_gen(session, WT_GEN_DISAGG_ROLE),
-      "a checkpoint pickup overtook an active transaction snapshot: adopted LSN %" PRIu64
-      ", pinned checkpoint generation %" PRIu64 ", role generation %" PRIu64 " pinned %" PRIu64,
-      conn_lsn, pinned_gen, __wt_gen(session, WT_GEN_DISAGG_ROLE),
-      __wt_session_gen(session, WT_GEN_DISAGG_ROLE));
-}
-
-/*
  * __clayered_stable_last_name --
  *     Check the snapshot against the newest checkpoint and resolve that checkpoint's name. See the
  *     caller for when this requires the checkpoint lock.
@@ -1025,11 +995,8 @@ retry:
     checkpoint_name = NULL;
 
     /*
-     * A pickup merges the per-table checkpoint metadata before it publishes the new LSN, so a bind
-     * racing the merge could resolve the new checkpoint's name while the published LSN still admits
-     * only the old one, and the snapshot check would pass for content the snapshot cannot exclude.
-     * That race cannot happen: no adoption runs while a snapshot predating it is active - a regular
-     * adoption waits for such snapshots to finish, and a step-up bumps the role-change generation
+     * No adoption runs while a snapshot predating it is active: a regular adoption waits for such
+     * snapshots to finish, and asserts it did, and a step-up bumps the role-change generation
      * first, so a predating snapshot is refused by the role check before it can resolve anything. A
      * snapshot established during a merge pins the pending checkpoint and is consistent with either
      * resolution. The check and the resolution therefore need no atomicity and run without the
@@ -1048,7 +1015,6 @@ retry:
      */
     if (__clayered_stable_bind_check_needed(session)) {
         WT_ERR(__clayered_stable_bind_check_role_change(session, false));
-        __clayered_stable_bind_check(session);
         ret = __clayered_stable_last_name(session, stable_uri, &checkpoint_name);
     } else
         ret = __wt_meta_checkpoint_last_name(session, stable_uri, &checkpoint_name, NULL, NULL);

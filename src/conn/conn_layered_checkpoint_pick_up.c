@@ -1864,8 +1864,8 @@ __wti_disagg_deferred_pickup_retry(WT_SESSION_IMPL *session, bool force)
         return (0);
     WT_RET(ret);
 
-    ret =
-      __disagg_adopt_deferred_checkpoint_meta(session, meta_copy, strlen(meta_copy), complete_lsn);
+    ret = __disagg_adopt_deferred_checkpoint_meta(
+      session, meta_copy, strlen(meta_copy), force, complete_lsn);
     if (ret == 0)
         WT_STAT_CONN_SET(session, disagg_checkpoint_defer_adopt_wait, (int64_t)wait_ms);
 
@@ -2017,11 +2017,13 @@ __disagg_adopt_checkpoint_meta(WT_SESSION_IMPL *session, const WT_DISAGG_CHECKPO
 /*
  * __disagg_pick_up_checkpoint --
  *     Pick up a new checkpoint. A caller that raced another adoption expects to find the checkpoint
- *     superseded and says so, which reports that outcome quietly rather than as an error.
+ *     superseded and says so, which reports that outcome quietly rather than as an error. Only a
+ *     forced pickup (startup, step-up) may adopt while snapshots predating the checkpoint are
+ *     active.
  */
 static int
-__disagg_pick_up_checkpoint(
-  WT_SESSION_IMPL *session, const WT_DISAGG_CHECKPOINT_META *ckpt_meta, bool superseded_ok)
+__disagg_pick_up_checkpoint(WT_SESSION_IMPL *session, const WT_DISAGG_CHECKPOINT_META *ckpt_meta,
+  bool force, bool superseded_ok)
 {
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
@@ -2074,6 +2076,23 @@ __disagg_pick_up_checkpoint(
         /* Keep previous ret value to avoid overlapping error message */
         goto err;
     }
+
+    /* A step-up stops the deferred pickup server before its forced adoption. */
+    WT_ASSERT_ALWAYS(session,
+      !force || is_startup || !FLD_ISSET(conn->server_flags, WT_CONN_SERVER_DISAGG_PICKUP),
+      "forced adoption of checkpoint %" PRIu64 " outside startup or step-up",
+      ckpt_meta->metadata_lsn);
+
+    /*
+     * A snapshot predating this checkpoint reads the stable content as of an older checkpoint;
+     * adopting under it would hand its next stable bind content it cannot exclude. Delivery defers
+     * the checkpoint and the deferred pickup server only adopts once such snapshots end, so finding
+     * one here means the deferral was bypassed.
+     */
+    WT_ASSERT_ALWAYS(session,
+      force || !__wt_gen_active(session, WT_GEN_DISAGG_CKPT, ckpt_meta->metadata_lsn),
+      "adopting checkpoint %" PRIu64 " while a snapshot predating it is active",
+      ckpt_meta->metadata_lsn);
 
     __wt_timer_start(session, &pickup_timer);
     __wt_verbose_debug1(session, WT_VERB_DISAGGREGATED_STORAGE,
@@ -2251,11 +2270,13 @@ err:
 
 /*
  * __disagg_pick_up_checkpoint_meta --
- *     Pick up a new checkpoint from metadata config, shared by the loud and the racing callers.
+ *     Pick up a new checkpoint from metadata config, shared by the loud and the racing callers. A
+ *     deferred pickup skips the deferral check, since the selection already made it, and expects to
+ *     race concurrent adoptions.
  */
 static int
 __disagg_pick_up_checkpoint_meta(WT_SESSION_IMPL *session, const char *meta_data,
-  size_t meta_data_size, bool force, bool superseded_ok, uint64_t complete_lsn)
+  size_t meta_data_size, bool force, bool deferred, uint64_t complete_lsn)
 {
     WT_CONFIG_ITEM cval;
     WT_DECL_RET;
@@ -2348,7 +2369,7 @@ __disagg_pick_up_checkpoint_meta(WT_SESSION_IMPL *session, const char *meta_data
      * so those readers keep opening stable cursors instead of being refused. Forced pickups
      * (startup, step-up) are never deferred.
      */
-    if (!force &&
+    if (!force && !deferred &&
       ckpt_meta.metadata_lsn > __wt_atomic_load_uint64_acquire(&disagg->last_checkpoint_meta_lsn)) {
         if (__wt_gen_active(session, WT_GEN_DISAGG_CKPT, ckpt_meta.metadata_lsn)) {
             WT_ERR(
@@ -2364,7 +2385,7 @@ __disagg_pick_up_checkpoint_meta(WT_SESSION_IMPL *session, const char *meta_data
       S2C(session), "checkpoint-pick-up", false, 0, 0, &internal_session));
     /* Now actually pick up the checkpoint. */
     WT_WITH_CHECKPOINT_LOCK(internal_session,
-      ret = __disagg_pick_up_checkpoint(internal_session, &ckpt_meta, superseded_ok));
+      ret = __disagg_pick_up_checkpoint(internal_session, &ckpt_meta, force, deferred));
     WT_ERR(ret);
 
     /* Record the picked-up checkpoint's version fields; a failed pickup leaves them unchanged. */
@@ -2414,11 +2435,11 @@ __wti_disagg_pick_up_checkpoint_meta(WT_SESSION_IMPL *session, const char *meta_
  *     skipped: the selection already decided this checkpoint may be adopted.
  */
 static int
-__disagg_adopt_deferred_checkpoint_meta(
-  WT_SESSION_IMPL *session, const char *meta_data, size_t meta_data_size, uint64_t complete_lsn)
+__disagg_adopt_deferred_checkpoint_meta(WT_SESSION_IMPL *session, const char *meta_data,
+  size_t meta_data_size, bool force, uint64_t complete_lsn)
 {
     return (__disagg_pick_up_checkpoint_meta(
-      session, meta_data, meta_data_size, true, true, complete_lsn));
+      session, meta_data, meta_data_size, force, true, complete_lsn));
 }
 
 #ifdef HAVE_UNITTEST
