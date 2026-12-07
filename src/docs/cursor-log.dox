@@ -55,6 +55,10 @@ The log cursor's value is composed of six fields:
 - the operation key (commit records only, otherwise empty)
 - the operation value
 
+If an operation's file ID cannot be represented as a \c uint32_t, stepping to
+that operation returns \c ERANGE. Use \c wt \c printlog to see the full file ID.
+The cursor returns the file ID without the diagnostic flag.
+
 The transaction ID may not be unique across recovery, that is, closing
 and reopening the database may result in transaction IDs smaller than
 previously seen transaction IDs.

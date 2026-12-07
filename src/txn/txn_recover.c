@@ -14,20 +14,19 @@
       ((WT_VERBOSE_CATEGORY[]){WT_VERB_RECOVERY, WT_VERB_RECOVERY_PROGRESS}))
 
 /* State maintained during recovery. */
-typedef struct {
+typedef struct __wt_recovery_file {
+    uint64_t id;     /* File ID. */
     const char *uri; /* File URI. */
     WT_CURSOR *c;    /* Cursor used for recovery. */
     WT_LSN ckpt_lsn; /* File's checkpoint LSN. */
+    struct __wt_recovery_file *next;
 } WT_RECOVERY_FILE;
 
 typedef struct {
     WT_SESSION_IMPL *session;
 
-    /* Files from the metadata, indexed by file ID. */
-    WT_RECOVERY_FILE *files;
-    size_t file_alloc; /* Allocated size of files array. */
-    u_int max_fileid;  /* Maximum file ID seen. */
-    u_int nfiles;      /* Number of files in the metadata. */
+    WT_RECOVERY_FILE **file_buckets;
+    uint64_t max_fileid; /* Maximum file ID seen. */
 
     WT_LSN ckpt_lsn;     /* Start LSN for main recovery loop. */
     WT_LSN max_ckpt_lsn; /* Maximum checkpoint LSN seen. */
@@ -43,23 +42,46 @@ typedef struct {
 } WT_RECOVERY;
 
 /*
+ * __recovery_file_bucket --
+ *     Map a file ID to its recovery hash bucket.
+ */
+static size_t
+__recovery_file_bucket(WT_RECOVERY *r, uint64_t id)
+{
+    return ((size_t)(__wt_hash_city64(&id, sizeof(id)) & (S2C(r->session)->hash_size - 1)));
+}
+
+/*
+ * __recovery_file_find --
+ *     Look up a file in the recovery file table.
+ */
+static WT_RECOVERY_FILE *
+__recovery_file_find(WT_RECOVERY *r, uint64_t id)
+{
+    WT_RECOVERY_FILE *file;
+
+    for (file = r->file_buckets[__recovery_file_bucket(r, id)]; file != NULL; file = file->next)
+        if (file->id == id)
+            return (file);
+    return (NULL);
+}
+
+/*
  * __recovery_cursor --
  *     Get a cursor for a recovery operation.
  */
 static int
-__recovery_cursor(
-  WT_SESSION_IMPL *session, WT_RECOVERY *r, WT_LSN *lsnp, u_int id, bool duplicate, WT_CURSOR **cp)
+__recovery_cursor(WT_SESSION_IMPL *session, WT_RECOVERY *r, WT_LSN *lsnp, uint64_t id,
+  bool duplicate, WT_CURSOR **cp)
 {
     WT_CURSOR *c;
+    WT_RECOVERY_FILE *file;
     const char *cfg[] = {WT_CONFIG_BASE(session, WT_SESSION_open_cursor), "overwrite", NULL};
     bool metadata_op;
 
     c = NULL;
 
-    /*
-     * File ids with the bit set to ignore this operation are skipped.
-     */
-    if (WT_LOGOP_IS_IGNORED(id))
+    if ((id & WT_LOG_FILE_ID_IGNORE) != 0)
         return (0);
     /*
      * Metadata operations have an id of 0. Match operations based on the id and the current pass of
@@ -72,19 +94,19 @@ __recovery_cursor(
     metadata_op = id == WT_METAFILE_ID;
     if (r->metadata_only != metadata_op)
         ;
-    else if (id >= r->nfiles || r->files[id].uri == NULL) {
+    else if ((file = __recovery_file_find(r, id)) == NULL) {
         /* If a file is missing, output a verbose message once. */
         if (!r->missing)
-            __wt_verbose(
-              session, WT_VERB_RECOVERY, "No file found with ID %u (max %u)", id, r->nfiles);
+            __wt_verbose(session, WT_VERB_RECOVERY,
+              "No file found with ID %" PRIu64 " (max %" PRIu64 ")", id, r->max_fileid);
         r->missing = true;
-    } else if (__wt_log_cmp(lsnp, &r->files[id].ckpt_lsn) >= 0) {
+    } else if (__wt_log_cmp(lsnp, &file->ckpt_lsn) >= 0) {
         /*
          * We're going to apply the operation. Get the cursor, opening one if none is cached.
          */
-        if ((c = r->files[id].c) == NULL) {
-            WT_RET(__wt_open_cursor(session, r->files[id].uri, NULL, cfg, &c));
-            r->files[id].c = c;
+        if ((c = file->c) == NULL) {
+            WT_RET(__wt_open_cursor(session, file->uri, NULL, cfg, &c));
+            file->c = c;
         }
 #ifndef WT_STANDALONE_BUILD
         /*
@@ -97,7 +119,7 @@ __recovery_cursor(
     }
 
     if (duplicate && c != NULL)
-        WT_RET(__wt_open_cursor(session, r->files[id].uri, NULL, cfg, &c));
+        WT_RET(__wt_open_cursor(session, c->uri, NULL, cfg, &c));
 
     *cp = c;
     return (0);
@@ -222,7 +244,7 @@ __txn_system_apply(WT_RECOVERY *r, WT_LSN *lsnp, const uint8_t **pp, const uint8
 #define GET_RECOVERY_CURSOR(session, r, lsnp, fileid, cp)         \
     ret = __recovery_cursor(session, r, lsnp, fileid, false, cp); \
     __wt_verbose_debug2(session, WT_VERB_RECOVERY,                \
-      "%s op %" PRIu32 " to file %" PRIu32 " at LSN %s",          \
+      "%s op %" PRIu32 " to file %" PRIu64 " at LSN %s",          \
       ret != 0         ? "Error" :                                \
         cursor == NULL ? "Skipping" :                             \
                          "Applying",                              \
@@ -244,8 +266,8 @@ __txn_op_apply(WT_RECOVERY *r, WT_LSN *lsnp, const uint8_t **pp, const uint8_t *
     WT_SESSION_IMPL *session;
     wt_timestamp_t commit, durable, first_commit, prepare, read;
     size_t max_memsize;
-    uint64_t recno, start_recno, stop_recno, t_nsec, t_sec;
-    uint32_t fileid, mode, opsize, optype;
+    uint64_t fileid, recno, start_recno, stop_recno, t_nsec, t_sec;
+    uint32_t mode, opsize, optype;
     char lsn_str[WT_MAX_LSN_STRING];
 
     session = r->session;
@@ -260,11 +282,8 @@ __txn_op_apply(WT_RECOVERY *r, WT_LSN *lsnp, const uint8_t **pp, const uint8_t *
     WT_ERR(__wt_logop_read(session, pp, end, &optype, &opsize));
     end = *pp + opsize;
 
-    /*
-     * If it is an operation type that should be ignored, we're done. Note that file ids within
-     * known operations also use the same macros to indicate that operation should be ignored.
-     */
-    if (WT_LOGOP_IS_IGNORED(optype)) {
+    /* Skip operation types marked as diagnostic. */
+    if ((optype & WT_LOGOP_IGNORE) != 0) {
         *pp += opsize;
         goto done;
     }
@@ -340,8 +359,7 @@ __txn_op_apply(WT_RECOVERY *r, WT_LSN *lsnp, const uint8_t **pp, const uint8_t *
          * the file.
          */
         if (start == NULL && stop == NULL)
-            WT_TRET(
-              session->iface.truncate(&session->iface, r->files[fileid].uri, NULL, NULL, NULL));
+            WT_TRET(session->iface.truncate(&session->iface, cursor->uri, NULL, NULL, NULL));
         else
             WT_TRET(session->iface.truncate(&session->iface, NULL, start, stop, NULL));
 
@@ -428,8 +446,7 @@ __txn_op_apply(WT_RECOVERY *r, WT_LSN *lsnp, const uint8_t **pp, const uint8_t *
          * the file.
          */
         if (start == NULL && stop == NULL)
-            WT_TRET(
-              session->iface.truncate(&session->iface, r->files[fileid].uri, NULL, NULL, NULL));
+            WT_TRET(session->iface.truncate(&session->iface, cursor->uri, NULL, NULL, NULL));
         else
             WT_TRET(session->iface.truncate(&session->iface, NULL, start, stop, NULL));
 
@@ -717,7 +734,10 @@ __recovery_setup_file(WT_RECOVERY *r, const char *uri, const char *config)
     WT_CONFIG_ITEM cval;
     WT_DECL_RET;
     WT_LSN lsn;
-    uint32_t fileid, lsnfile, lsnoffset;
+    WT_RECOVERY_FILE *file;
+    size_t bucket;
+    uint64_t fileid;
+    uint32_t lsnfile, lsnoffset;
     char lsn_str[WT_MAX_LSN_STRING];
 
 #ifdef WT_STANDALONE_BUILD
@@ -730,22 +750,27 @@ __recovery_setup_file(WT_RECOVERY *r, const char *uri, const char *config)
 #endif
 
     WT_RET(__wt_config_getones(r->session, config, "id", &cval));
-    fileid = (uint32_t)cval.val;
+    if (cval.type != WT_CONFIG_ITEM_NUM || cval.val < 0)
+        WT_RET_MSG(
+          r->session, EINVAL, "invalid file ID for %s: %.*s", uri, (int)cval.len, cval.str);
+    fileid = (uint64_t)cval.val;
 
     /* Track the largest file ID we have seen. */
     if (fileid > r->max_fileid)
         r->max_fileid = fileid;
 
-    if (r->nfiles <= fileid) {
-        WT_RET(__wt_realloc_def(r->session, &r->file_alloc, fileid + 1, &r->files));
-        r->nfiles = fileid + 1;
-    }
-
-    if (r->files[fileid].uri != NULL)
+    file = __recovery_file_find(r, fileid);
+    if (file != NULL)
         WT_RET_PANIC(r->session, WT_PANIC,
-          "metadata corruption: files %s and %s have the same file ID %u", uri,
-          r->files[fileid].uri, fileid);
-    WT_RET(__wt_strdup(r->session, uri, &r->files[fileid].uri));
+          "metadata corruption: files %s and %s have the same file ID %" PRIu64, uri, file->uri,
+          fileid);
+
+    WT_RET(__wt_calloc_one(r->session, &file));
+    bucket = __recovery_file_bucket(r, fileid);
+    file->next = r->file_buckets[bucket];
+    r->file_buckets[bucket] = file;
+    file->id = fileid;
+    WT_RET(__wt_strdup(r->session, uri, &file->uri));
     if ((ret = __wt_config_getones(r->session, config, "checkpoint_lsn", &cval)) != 0)
         WT_RET_MSG(
           r->session, ret, "Failed recovery setup for %s: cannot parse config '%s'", uri, config);
@@ -759,10 +784,10 @@ __recovery_setup_file(WT_RECOVERY *r, const char *uri, const char *config)
         WT_RET_MSG(r->session, EINVAL,
           "Failed recovery setup for %s: cannot parse checkpoint LSN '%.*s'", uri, (int)cval.len,
           cval.str);
-    WT_ASSIGN_LSN(&r->files[fileid].ckpt_lsn, &lsn);
+    WT_ASSIGN_LSN(&file->ckpt_lsn, &lsn);
 
     WT_ERR(__wt_lsn_string(&lsn, sizeof(lsn_str), lsn_str));
-    __wt_verbose(r->session, WT_VERB_RECOVERY, "Recovering %s with id %" PRIu32 " @ (%s)", uri,
+    __wt_verbose(r->session, WT_VERB_RECOVERY, "Recovering %s with id %" PRIu64 " @ (%s)", uri,
       fileid, lsn_str);
 
     if ((!WT_IS_MAX_LSN(&lsn) && !WT_IS_INIT_LSN(&lsn)) &&
@@ -784,20 +809,24 @@ err:
 static int
 __recovery_close_cursors(WT_RECOVERY *r)
 {
-    WT_CURSOR *c;
     WT_DECL_RET;
+    WT_RECOVERY_FILE *file;
     WT_SESSION_IMPL *session;
-    u_int i;
+    size_t i;
+
+    if (r->file_buckets == NULL)
+        return (0);
 
     session = r->session;
-    for (i = 0; i < r->nfiles; i++) {
-        __wt_free(session, r->files[i].uri);
-        if ((c = r->files[i].c) != NULL)
-            WT_TRET(c->close(c));
-    }
-
-    r->nfiles = 0;
-    __wt_free(session, r->files);
+    for (i = 0; i < S2C(session)->hash_size; ++i)
+        while ((file = r->file_buckets[i]) != NULL) {
+            r->file_buckets[i] = file->next;
+            __wt_free(session, file->uri);
+            if (file->c != NULL)
+                WT_TRET(file->c->close(file->c));
+            __wt_free(session, file);
+        }
+    __wt_free(session, r->file_buckets);
     return (ret);
 }
 
@@ -816,7 +845,7 @@ __recovery_metadata_scan_prefix(WT_RECOVERY *r, const char *prefix, const char *
     const char *config, *uri;
 
     /* Scan through all entries in the metadata matching the prefix. */
-    c = r->files[0].c;
+    c = __recovery_file_find(r, WT_METAFILE_ID)->c;
     c->set_key(c, prefix);
     if ((ret = c->search_near(c, &cmp)) != 0) {
         /* Is the metadata empty? */
@@ -973,11 +1002,11 @@ __recovery_file_scan(WT_RECOVERY *r)
      * other annoyances, but they're all solvable problems. We can revisit this decision after using
      * the tracked namespace file IDs for a while.
      */
-    uint32_t new_max = WT_BTREE_ID_UNNAMESPACED(r->max_fileid);
+    uint64_t new_max = WT_BTREE_ID_UNNAMESPACED(r->max_fileid);
     WT_WITH_SCHEMA_LOCK(r->session, S2C(r->session)->next_file_id = new_max);
 
     __wt_verbose_level_multi(r->session, WT_VERB_RECOVERY_ALL, WT_VERBOSE_INFO,
-      "largest file ID found in the metadata %u", r->max_fileid);
+      "largest file ID found in the metadata %" PRIu64, r->max_fileid);
     return (0);
 }
 
@@ -1095,10 +1124,13 @@ __wt_txn_recover(WT_SESSION_IMPL *session, const char *cfg[], bool disagg)
     WT_MAX_LSN(&r.max_rec_lsn);
     conn->txn_global.recovery_timestamp = conn->txn_global.meta_ckpt_timestamp = WT_TS_NONE;
 
+    WT_ERR(__wt_calloc_def(session, conn->hash_size, &r.file_buckets));
     WT_ERR(__wt_metadata_search(session, WT_METAFILE_URI, &config));
     WT_ERR(__recovery_setup_file(&r, WT_METAFILE_URI, config));
+    metafile = __recovery_file_find(&r, WT_METAFILE_ID);
+    if (metafile == NULL)
+        WT_ERR_MSG(session, EINVAL, "invalid metadata file ID");
     WT_ERR(__wt_metadata_cursor_open(session, NULL, &metac));
-    metafile = &r.files[WT_METAFILE_ID];
     metafile->c = metac;
 
     WT_ERR(__recovery_set_ckpt_base_write_gen(&r));
@@ -1117,11 +1149,6 @@ __wt_txn_recover(WT_SESSION_IMPL *session, const char *cfg[], bool disagg)
          * earlier time.
          */
         WT_ERR(__recovery_file_scan(&r));
-        /*
-         * The array can be re-allocated in recovery_file_scan. Reset our pointer after scanning all
-         * the files.
-         */
-        metafile = &r.files[WT_METAFILE_ID];
 
         if (F_ISSET(&conn->log_mgr, WT_LOG_ENABLED) && WT_IS_MAX_LSN(&metafile->ckpt_lsn) &&
           !WT_IS_MAX_LSN(&r.max_ckpt_lsn))
@@ -1213,16 +1240,10 @@ __wt_txn_recover(WT_SESSION_IMPL *session, const char *cfg[], bool disagg)
     WT_ERR(__hs_exists_local(session, metac, cfg, &hs_exists_local));
 
     /*
-     * Clear this out. We no longer need it and it could have been re-allocated when scanning the
-     * files.
-     */
-    WT_NOT_READ(metafile, NULL);
-
-    /*
      * We no longer need the metadata cursor: close it to avoid pinning any resources that could
      * block eviction during recovery.
      */
-    r.files[0].c = NULL;
+    metafile->c = NULL;
     WT_ERR(metac->close(metac));
 
     /*

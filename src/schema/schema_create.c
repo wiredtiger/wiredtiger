@@ -134,10 +134,10 @@ __create_file_block_manager(WT_SESSION_IMPL *session, const char *uri, const cha
  *     Validates all possible cases to detect unexpected or unsafe table ID generation.
  */
 static WT_INLINE void
-__validate_file_id(WT_SESSION_IMPL *session, uint32_t namespaced_id)
+__validate_file_id(WT_SESSION_IMPL *session, uint64_t namespaced_id)
 {
     uint32_t namespace = WT_BTREE_ID_NAMESPACE_ID(namespaced_id);
-    uint32_t unnamespaced_id = WT_BTREE_ID_UNNAMESPACED(namespaced_id);
+    uint64_t unnamespaced_id = WT_BTREE_ID_UNNAMESPACED(namespaced_id);
 
     WT_UNUSED(namespace);
     WT_UNUSED(unnamespaced_id);
@@ -167,16 +167,14 @@ __validate_file_id(WT_SESSION_IMPL *session, uint32_t namespaced_id)
  *     Allocate the next file ID, checking for overflow.
  */
 static int
-__create_next_file_id(WT_SESSION_IMPL *session, uint32_t *fileidp)
+__create_next_file_id(WT_SESSION_IMPL *session, uint64_t *fileidp)
 {
     WT_CONNECTION_IMPL *conn = S2C(session);
     *fileidp = 0;
 
     WT_ASSERT(session, FLD_ISSET(session->lock_flags, WT_SESSION_LOCKED_SCHEMA));
 
-    /* FIXME-WT-18741: Widen file IDs to 64 bits to accommodate more files. */
-    const uint32_t max_file_id = UINT32_MAX >> WT_BTREE_ID_NAMESPACE_BITS;
-    if (conn->next_file_id >= max_file_id)
+    if (conn->next_file_id >= WT_BTREE_ID_MAX_RAW)
         WT_RET_MSG(session, WT_ERROR, "out of file IDs");
 
     *fileidp = ++conn->next_file_id;
@@ -189,14 +187,14 @@ __create_next_file_id(WT_SESSION_IMPL *session, uint32_t *fileidp)
  *     Generate a unique file ID for the provided URI and assign it to all required namespaces.
  */
 int
-__wt_generate_file_id(WT_SESSION_IMPL *session, const char *uri, bool is_shared, uint32_t *fileidp)
+__wt_generate_file_id(WT_SESSION_IMPL *session, const char *uri, bool is_shared, uint64_t *fileidp)
 {
     WT_DECL_RET;
-    uint32_t file_id;
+    uint64_t file_id;
     *fileidp = 0;
 
     typedef struct {
-        uint32_t id;
+        uint64_t id;
         const char *uri;
     } FILE_ID_TO_URI;
 
@@ -225,7 +223,7 @@ __wt_generate_file_id(WT_SESSION_IMPL *session, const char *uri, bool is_shared,
     WT_WITH_SCHEMA_LOCK(session, ret = __create_next_file_id(session, &file_id));
     WT_RET(ret);
 
-    uint32_t namespaced_id = WT_BTREE_ID_NAMESPACED(file_id, ns);
+    uint64_t namespaced_id = WT_BTREE_ID_NAMESPACED(file_id, ns);
     __validate_file_id(session, namespaced_id);
     *fileidp = namespaced_id;
 
@@ -267,7 +265,8 @@ __create_file(
       *filecfg[] = {WT_CONFIG_BASE(session, file_meta), config, NULL, NULL, NULL, NULL},
       *filestripped;
     char *fileconf, *filemeta;
-    uint32_t allocsize, fileid;
+    uint32_t allocsize;
+    uint64_t fileid;
     bool against_stable, exists, import, import_repair, is_metadata, is_shared;
 
     fileconf = filemeta = NULL;
@@ -388,7 +387,7 @@ __create_file(
              * as shared from the metadata without opening it.
              */
             WT_ERR(__wt_buf_fmt(session, val,
-              "id=%" PRIu32 ",version=(major=%" PRIu16 ",minor=%" PRIu16 "),checkpoint_lsn=%s",
+              "id=%" PRIu64 ",version=(major=%" PRIu16 ",minor=%" PRIu16 "),checkpoint_lsn=%s",
               fileid, WT_BTREE_VERSION_MAX.major, WT_BTREE_VERSION_MAX.minor,
               is_shared ? ",block_manager=disagg" : ""));
 
@@ -1324,7 +1323,7 @@ __create_fix_file_ids(WT_SESSION_IMPL *session, WT_IMPORT_LIST *import_list)
     int64_t new_file_id, prev_file_id;
     char *config_tmp, fileid_cfg[64];
     const char *cfg[3] = {NULL, NULL, NULL};
-    uint32_t next_raw_id;
+    uint64_t next_raw_id;
 
     config_tmp = NULL;
     new_file_id = prev_file_id = -1;
@@ -1347,11 +1346,11 @@ __create_fix_file_ids(WT_SESSION_IMPL *session, WT_IMPORT_LIST *import_list)
 
             WT_WITH_SCHEMA_LOCK(session, ret = __create_next_file_id(session, &next_raw_id));
             WT_RET(ret);
-            new_file_id = WT_BTREE_ID_NAMESPACED(next_raw_id, WT_BTREE_ID_NAMESPACE_LOCAL);
+            new_file_id = (int64_t)WT_BTREE_ID_NAMESPACED(next_raw_id, WT_BTREE_ID_NAMESPACE_LOCAL);
         }
 
         /* Update config with the new file ID. */
-        WT_RET(__wt_snprintf(fileid_cfg, sizeof(fileid_cfg), "id=%" PRIu32, (uint32_t)new_file_id));
+        WT_RET(__wt_snprintf(fileid_cfg, sizeof(fileid_cfg), "id=%" PRId64, new_file_id));
         cfg[0] = import_list->entries[i].config;
         cfg[1] = fileid_cfg;
         WT_RET(__wt_config_collapse(session, cfg, &config_tmp));

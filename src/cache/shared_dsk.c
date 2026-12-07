@@ -294,8 +294,7 @@ __wti_shared_dsk_cache_destroy(WT_SESSION_IMPL *session)
     WT_DECL_ITEM(tmp);
     WT_SHARED_DSK_CACHE *shared_dsk_cache;
     WT_SHARED_DSK_ITEM *shared_dsk_item;
-    uint64_t leaked_bytes, leaked_entries;
-    uint32_t first_fid;
+    uint64_t first_fid, leaked_bytes, leaked_entries;
     u_int i;
     const char *first_addr;
     bool check_leaks;
@@ -352,7 +351,7 @@ done:
     if (leaked_entries != 0)
         __wt_errx(session,
           "shared disk cache: exiting with %" PRIu64 " entries (%" PRIu64
-          " bytes) still referenced, first leaked entry has file ID %" PRIu32 ", address %s",
+          " bytes) still referenced, first leaked entry has file ID %" PRIu64 ", address %s",
           leaked_entries, leaked_bytes, first_fid, first_addr == NULL ? "[unknown]" : first_addr);
 
     __wt_scr_free(session, &tmp);

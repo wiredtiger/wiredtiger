@@ -216,8 +216,8 @@ __cursor_size_chk(WT_SESSION_IMPL *session, WT_ITEM *kv)
 
 /*
  * The most the history store adds to a key and value when it saves an update: the history store key
- * (WT_HS_KEY_FORMAT, "IuQQ") has four packed integers around the user key (the btree ID, the user
- * key's length, the start timestamp and a counter) and the history store value (WT_HS_VALUE_FORMAT,
+ * (WT_HS_KEY_FORMAT) has four packed integers around the user key (the btree ID, the user key's
+ * length, the start timestamp and a counter) and the history store value (WT_HS_VALUE_FORMAT,
  * "QQQu") has three around the user value (the stop and durable timestamps and the update type),
  * since the trailing "u" has no length. The history store is written without going through this
  * check, so the item has to leave room for its own history store record.
@@ -695,7 +695,7 @@ __cursor_search_prepared_failed(WT_CURSOR_BTREE *cbt, int search_ret)
 
     __wt_errx(session,
       "prepared resolution failed to position on a key: search returned %d (%s), table %s (id "
-      "%" PRIu32 ", type %d), key %s, size %" WT_SIZET_FMT ", recno %" PRIu64,
+      "%" PRIu64 ", type %d), key %s, size %" WT_SIZET_FMT ", recno %" PRIu64,
       search_ret, __wt_session_strerror(&session->iface, search_ret), btree->dhandle->name,
       btree->id, (int)btree->type, key_string, key->size, cbt->iface.recno);
 

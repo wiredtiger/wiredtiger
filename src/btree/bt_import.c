@@ -24,7 +24,7 @@ __wt_import_repair(WT_SESSION_IMPL *session, const char *uri, char **configp)
     WT_DECL_ITEM(checkpoint);
     WT_DECL_RET;
     WT_KEYED_ENCRYPTOR *kencryptor;
-    uint32_t fileid;
+    uint64_t fileid;
     char *checkpoint_list, *config, *config_tmp, fileid_cfg[64], *metadata;
     const char *cfg[] = {WT_CONFIG_BASE(session, file_meta), NULL, NULL, NULL, NULL, NULL, NULL};
     bool shared;
@@ -102,7 +102,7 @@ __wt_import_repair(WT_SESSION_IMPL *session, const char *uri, char **configp)
     /* We don't support imports for shared tables, so always set `is_shared` to false. */
     WT_WITH_SCHEMA_LOCK(session, ret = __wt_generate_file_id(session, uri, false, &fileid));
     WT_ERR(ret);
-    WT_ERR(__wt_snprintf(fileid_cfg, sizeof(fileid_cfg), "id=%" PRIu32, fileid));
+    WT_ERR(__wt_snprintf(fileid_cfg, sizeof(fileid_cfg), "id=%" PRIu64, fileid));
     cfg[5] = fileid_cfg;
     WT_ERR(__wt_config_collapse(session, cfg, &config_tmp));
 

@@ -271,15 +271,14 @@ err:
  *     Wipe all history store updates for the btree.
  */
 int
-__wt_hs_btree_truncate(WT_SESSION_IMPL *session, uint32_t btree_id)
+__wt_hs_btree_truncate(WT_SESSION_IMPL *session, uint64_t btree_id)
 {
     WT_CURSOR *hs_cursor_start, *hs_cursor_stop;
     WT_DECL_ITEM(hs_key);
     WT_DECL_RET;
     WT_SESSION *truncate_session;
     wt_timestamp_t hs_start_ts;
-    uint64_t hs_counter;
-    uint32_t hs_btree_id;
+    uint64_t hs_btree_id, hs_counter;
 
     hs_cursor_start = hs_cursor_stop = NULL;
     hs_btree_id = 0;

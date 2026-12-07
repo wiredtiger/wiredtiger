@@ -335,8 +335,7 @@ __rts_btree_ondisk_fixup_key(WT_SESSION_IMPL *session, WT_REF *ref, WT_ROW *rip,
     WT_UPDATE *tombstone, *upd;
     wt_timestamp_t hs_durable_ts, hs_start_ts, hs_stop_durable_ts, newer_hs_durable_ts, pinned_ts;
     size_t max_memsize;
-    uint64_t hs_counter, type_full;
-    uint32_t hs_btree_id;
+    uint64_t hs_btree_id, hs_counter, type_full;
     uint8_t *memp, type;
     char ts_string[4][WT_TS_INT_STRING_SIZE];
     char tw_string[WT_TIME_STRING_SIZE];

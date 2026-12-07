@@ -62,7 +62,7 @@ struct __wt_shared_dsk_item {
     int32_t ref_count;
 
     WT_PAGE_BLOCK_META block_meta; /* Block metadata, used for page disagg_info. */
-    uint32_t fid;                  /* File ID */
+    uint64_t fid;                  /* File ID */
     uint8_t addr_size;             /* Address cookie */
     uint8_t addr[];
 };
@@ -179,7 +179,7 @@ struct __wt_cache {
 
     u_int overhead_pct; /* Cache percent adjustment */
 
-    uint32_t hs_fileid; /* History store table file ID */
+    uint64_t hs_fileid; /* History store table file ID */
 
     /*
      * The "history_activity" verbose messages are throttled to once per checkpoint. To accomplish

@@ -46,8 +46,8 @@ hs_cursor(void *arg)
     WT_ITEM hs_key, hs_value;
     WT_SESSION *session;
     wt_timestamp_t hs_durable_timestamp, hs_start_ts, hs_stop_durable_ts;
-    uint64_t hs_counter, hs_upd_type;
-    uint32_t hs_btree_id, hs_id, i;
+    uint64_t hs_btree_id, hs_counter, hs_upd_type;
+    uint32_t hs_id, i;
     u_int period;
     bool next;
 

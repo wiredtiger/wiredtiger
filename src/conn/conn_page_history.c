@@ -36,7 +36,7 @@ __conn_page_history_print(WT_SESSION_IMPL *session, const WT_PAGE_HISTORY_ITEM *
     total_read_count_between_reads = item->last_global_read_count - item->first_global_read_count;
     total_time_between_reads = item->last_read_timestamp - item->first_read_timestamp;
 
-    WT_RET(__wt_msg(session, "  table ID                         : %" PRIu32, item->key.table_id));
+    WT_RET(__wt_msg(session, "  table ID                         : %" PRIu64, item->key.table_id));
     WT_RET(__wt_msg(session, "  page ID                          : %" PRIu64, item->key.page_id));
     WT_RET(__wt_msg(session, "  page type                        : %" PRIu8 " (%s)",
       item->page_type, page_type_str));
