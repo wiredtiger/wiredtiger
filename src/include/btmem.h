@@ -390,6 +390,13 @@ struct __wt_page_modify {
     /* The first unwritten transaction ID (approximate). */
     wt_shared uint64_t first_dirty_txn;
 
+    /*
+     * The history store pass generation when the page last went from clean to dirty. Only set for
+     * history store pages; zero, also set by a split, is never a pass generation, so such a page is
+     * always written.
+     */
+    wt_shared uint64_t first_dirty_hs_pass_gen;
+
     /* The transaction state as of the last eviction attempt, successful or not. */
     uint64_t rec_evict_attempt_pass_gen;
     uint64_t rec_evict_attempt_oldest_id;

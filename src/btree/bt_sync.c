@@ -131,11 +131,11 @@ __sync_page_rec_flags(
 /*
  * __sync_checkpoint_can_skip --
  *     There are limited conditions under which we can skip writing a dirty page during checkpoint.
- *     For a history store tree, a start ID of WT_TXN_NONE disables skipping pages first dirtied
- *     during the history store pass; a real start ID is never WT_TXN_NONE.
+ *     For a history store tree, a pass generation of zero disables skipping pages first dirtied
+ *     during the history store pass; a real pass generation is never zero.
  */
 static WT_INLINE bool
-__sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pass_start_id)
+__sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pass_gen)
 {
     WT_PAGE_MODIFY *mod;
     WT_TXN *txn;
@@ -158,11 +158,11 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * This is the history store btree. As part of the checkpointing the data store, we will move
      * the older values into the history store without using any transactions, we shouldn't ignore
      * them for consistency, unless the page was first dirtied after the history store pass started
-     * (see below). The caller only enables that for the local history store; the start ID stays
-     * WT_TXN_NONE for the shared history store, which is never skipped. Same goes for disaggregated
+     * (see below). The caller only enables that for the local history store; the pass generation
+     * stays zero for the shared history store, which is never skipped. Same goes for disaggregated
      * storage metadata.
      */
-    if (is_hs && hs_pass_start_id == WT_TXN_NONE)
+    if (is_hs && hs_pass_gen == 0)
         return (false);
     if (WT_IS_DISAGG_META(session->dhandle))
         return (false);
@@ -199,14 +199,14 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * Every history store update this checkpoint needs is inserted while the data store is written,
      * which finishes before the history store pass starts. A history store page first dirtied after
      * the pass started holds no such content, so leave it for the next checkpoint. Writing it would
-     * let the pass chase concurrent history store inserts, keeping the tree pinned in cache. The
-     * first dirty ID is an oldest running ID read by a thread before it dirtied the page. A race
-     * can leave a value from an earlier time the page was dirtied, but every such value was read
-     * before the pass started, so it is not above the start ID: the page is written, never wrongly
-     * skipped.
+     * let the pass chase concurrent history store inserts, keeping the tree pinned in cache. A page
+     * records the pass generation it read before going from clean to dirty, and this pass's
+     * generation did not exist before the pass started, so a page that records it was dirtied after
+     * that point. Any other value, including one left by a race from an earlier time the page was
+     * dirtied, means the page is written.
      */
     if (is_hs) {
-        if (__wt_atomic_load_uint64_relaxed(&mod->first_dirty_txn) > hs_pass_start_id) {
+        if (__wt_atomic_load_uint64_relaxed(&mod->first_dirty_hs_pass_gen) == hs_pass_gen) {
             WT_STAT_CONN_INCR(session, checkpoint_hs_pages_skipped_new_dirty);
             return (true);
         }
@@ -317,7 +317,7 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
     WT_PAGE_MODIFY *mod;
     WT_REF *prev, *walk;
     WT_TXN *txn;
-    uint64_t hs_pass_start_id, last_running;
+    uint64_t hs_pass_gen;
     uint64_t internal_bytes, internal_pages, leaf_bytes, leaf_pages, oldest_id;
     uint64_t reconcile_time_pct, reconcile_time, reconcile_start;
     uint64_t saved_pinned_id, t, time_start, time_stop;
@@ -330,7 +330,7 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
     prev = walk = NULL;
     txn = session->txn;
     tried_eviction = false;
-    hs_pass_start_id = WT_TXN_NONE;
+    hs_pass_gen = 0;
 
     /* Don't bump page read generations. */
     flags = WT_READ_INTERNAL_OP;
@@ -459,28 +459,19 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
         is_hs = WT_IS_HS(btree->dhandle);
 
         /*
-         * Record where the history store pass starts, so history store pages first dirtied after
-         * this point can be left for the next checkpoint. Transaction IDs start at WT_TXN_FIRST, so
-         * a recorded start ID is never WT_TXN_NONE, which is what disables the skip. The shared
-         * history store is deliberately left out: the safety of skipping its pages has not been
-         * established for disaggregated storage, so do not extend this condition to it without that
-         * analysis.
+         * Start a new history store pass generation, so history store pages first dirtied after
+         * this point can be left for the next checkpoint. Generations start at one, so a new one is
+         * never zero, which is what disables the skip. The shared history store is deliberately
+         * left out: the safety of skipping its pages has not been established for disaggregated
+         * storage, so do not extend this condition to it without that analysis.
          *
-         * The start ID is compared with a page's first dirty ID, which is a copy of the oldest
-         * running ID, not of the current ID. The current ID is never below the oldest running ID,
-         * so taking the larger of the two looks redundant, and on most hardware it changes nothing.
-         * It is there because both are read without synchronization: where a write can become
-         * visible to different threads at different times, the read of the current ID here could
-         * return a value older than the one some oldest running ID was computed from. Reading the
-         * oldest running ID as well compares like with like: it only grows, so this read is not
-         * below the value read earlier by any thread that dirtied a page before this point. The
-         * current ID is what makes the skip effective.
+         * A generation is used rather than a transaction ID because transaction IDs only advance
+         * when new transactions start, and they can stay unchanged for seconds while history store
+         * content is still being inserted, for example when application threads are busy with
+         * eviction. Pages dirtied before and after this point would then record the same ID.
          */
-        if (is_hs && !WT_IS_SHARED_HS(btree)) {
-            hs_pass_start_id = __wt_atomic_load_uint64_v_relaxed(&conn->txn_global.current);
-            last_running = __wt_atomic_load_uint64_v_relaxed(&conn->txn_global.last_running);
-            hs_pass_start_id = WT_MAX(hs_pass_start_id, last_running);
-        }
+        if (is_hs && !WT_IS_SHARED_HS(btree))
+            __wt_gen_next(session, WT_GEN_HS_PASS, &hs_pass_gen);
 
         /* Add in history store reconciliation for standard files. */
         rec_flags = WT_REC_CHECKPOINT;
@@ -553,7 +544,7 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
              * checkpoint marked it clean and we can't skip future checkpoints until this page is
              * written.
              */
-            if (__sync_checkpoint_can_skip(session, walk, hs_pass_start_id)) {
+            if (__sync_checkpoint_can_skip(session, walk, hs_pass_gen)) {
                 __wt_tree_modify_set(session);
                 continue;
             }

@@ -1790,6 +1790,7 @@ __split_multi_inmem(WT_SESSION_IMPL *session, WT_PAGE *orig, WT_MULTI *multi, WT
      */
     mod = page->modify;
     mod->first_dirty_txn = WT_TXN_FIRST;
+    mod->first_dirty_hs_pass_gen = 0;
     __split_multi_inmem_mod_stats_update(mod, orig->modify);
 
     FLD_SET(mod->restore_state, WT_PAGE_RS_RESTORED);
@@ -2235,6 +2236,7 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
      * stale image, which still holds the keys now living in the new page.
      */
     page->modify->first_dirty_txn = WT_TXN_FIRST;
+    page->modify->first_dirty_hs_pass_gen = 0;
     page->modify->rec_ckpt_snap_gen = WT_CKPT_SNAP_GEN_NONE;
     F_SET_ATOMIC_16(page, WT_PAGE_INMEM_SPLIT);
     /*
@@ -2244,6 +2246,7 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
      * checkpoint.
      */
     right->modify->first_dirty_txn = WT_TXN_FIRST;
+    right->modify->first_dirty_hs_pass_gen = 0;
 
     /*
      * Update the page accounting.
