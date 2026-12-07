@@ -8,6 +8,8 @@
 
 #include "wt_internal.h"
 
+static int __session_rollback_transaction(WT_SESSION *, const char *);
+
 /*
  * __wti_session_notsup --
  *     Unsupported session method.
@@ -370,7 +372,7 @@ __wt_session_close_internal(WT_SESSION_IMPL *session)
 
     /* Rollback any active transaction. */
     if (F_ISSET(session->txn, WT_TXN_RUNNING))
-        WT_TRET(__wt_session_rollback_on_close(session));
+        WT_TRET(__session_rollback_transaction((WT_SESSION *)session, NULL));
 
     /*
      * Also release any pinned transaction ID from a non-transactional operation.
@@ -2168,34 +2170,19 @@ err:
 }
 
 /*
- * __session_rollback_transaction_int --
- *     Roll back the current transaction, on request or because its session is closing.
+ * __session_rollback_transaction --
+ *     WT_SESSION->rollback_transaction method.
  */
 static int
-__session_rollback_transaction_int(WT_SESSION_IMPL *session, const char *config, bool closing)
+__session_rollback_transaction(WT_SESSION *wt_session, const char *config)
 {
-    WT_CONFIG_ITEM cval;
     WT_DECL_RET;
+    WT_SESSION_IMPL *session;
     WT_TXN *txn;
     wt_timestamp_t step_down_ts;
 
+    session = (WT_SESSION_IMPL *)wt_session;
     SESSION_API_CALL_PREPARE_ALLOWED(session, rollback_transaction, config, cfg, false);
-
-    /*
-     * Reject the call before resolving anything, leaving the transaction prepared for a retry with
-     * a timestamp. A close cannot leave it open, so it rolls back without recording the outcome.
-     */
-    if (!closing && __wt_txn_prepared_rollback_needs_timestamp(session)) {
-        WT_ERR(__wt_config_gets(session, cfg, "rollback_timestamp", &cval));
-        if (cval.len == 0) {
-            ret = __wt_set_return(session, EINVAL);
-            __wt_err(session, ret,
-              "rollback_timestamp is required to roll back a prepared transaction after a "
-              "step-down when preserve_prepared is configured");
-            goto done;
-        }
-    }
-
     WT_STAT_CONN_INCR(session, txn_rollback);
 
     txn = session->txn;
@@ -2226,7 +2213,6 @@ err:
         WT_IGNORE_RET(__wt_panic(session, ret,
           "transactional error logged after transaction was prepared, failing the system"));
 
-done:
 #ifdef HAVE_CALL_LOG
     WT_TRET(__wt_call_log_rollback_transaction(session, config, ret));
 #endif
@@ -2234,26 +2220,6 @@ done:
     WT_CONN_CLOSE_ABORT(session, ret);
 #endif
     API_END_RET(session, ret);
-}
-
-/*
- * __session_rollback_transaction --
- *     WT_SESSION->rollback_transaction method.
- */
-static int
-__session_rollback_transaction(WT_SESSION *wt_session, const char *config)
-{
-    return (__session_rollback_transaction_int((WT_SESSION_IMPL *)wt_session, config, false));
-}
-
-/*
- * __wt_session_rollback_on_close --
- *     Roll back the current transaction of a session that is closing.
- */
-int
-__wt_session_rollback_on_close(WT_SESSION_IMPL *session)
-{
-    return (__session_rollback_transaction_int(session, NULL, true));
 }
 
 /*

@@ -167,7 +167,10 @@ __prepared_discover_process_update_list(
     WT_UPDATE *upd;
 
     for (upd = first_upd; upd != NULL; upd = upd->next) {
-        /* A rolled back prepared update keeps its prepare state to preserve the rollback. */
+        /*
+         * A rolled back prepared update stays marked prepared until its rollback is reconciled; it
+         * is not a transaction to recover.
+         */
         if (upd->txnid == WT_TXN_ABORTED)
             continue;
 

@@ -1786,32 +1786,7 @@ __txn_op_resolves_after_step_down(WT_TXN *txn, WT_TXN_OP *op)
 {
     /* Copying an update to ingest supports only row-store tables. */
     return (op->type == WT_TXN_OP_BASIC_ROW && !F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET) &&
-      __wt_btree_dhandle_is_outdated_disagg(op->btree->dhandle, op->btree) &&
-      WT_URI_IS_STABLE(op->btree->dhandle->name));
-}
-
-/*
- * __wt_txn_prepared_rollback_needs_timestamp --
- *     Return whether rolling back the prepared transaction without a rollback timestamp would leave
- *     a preserved prepare for a later step-up to rediscover.
- */
-bool
-__wt_txn_prepared_rollback_needs_timestamp(WT_SESSION_IMPL *session)
-{
-    WT_TXN *txn;
-    WT_TXN_OP *op;
-    u_int i;
-
-    txn = session->txn;
-
-    if (!F_ISSET(txn, WT_TXN_PREPARE) || !F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) ||
-      F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_ROLLBACK))
-        return (false);
-
-    for (i = 0, op = txn->mod; i < txn->mod_count; i++, op++)
-        if (__txn_op_resolves_after_step_down(txn, op))
-            return (true);
-    return (false);
+      __wt_btree_dhandle_is_outdated_disagg(op->btree->dhandle, op->btree));
 }
 
 /*
@@ -2038,7 +2013,7 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
                     else
                         recno = op->u.op_col.recno;
 
-                    if ((is_straddling_commit && WT_URI_IS_STABLE(op->btree->dhandle->name)) ||
+                    if ((is_straddling_commit && F_ISSET(op->btree, WT_BTREE_DISAGGREGATED)) ||
                       __txn_op_resolves_after_step_down(txn, op)) {
                         WT_ERR(__txn_stepdown_resolve_straddler(session, op, key, recno, true,
                           &cursor, &ingest_cursor, &ingest_cursor_stable_id));
@@ -2591,7 +2566,7 @@ __wt_txn_rollback(
 #ifdef HAVE_DIAGNOSTIC
     u_int prepare_count;
 #endif
-    bool is_straddling_rollback, prepare, readonly, records_rollback;
+    bool is_straddling_rollback, prepare, readonly;
 
     cursor = NULL;
     ingest_cursor = NULL;
@@ -2625,10 +2600,10 @@ __wt_txn_rollback(
      * Record a rollback after the step-down timestamp, or after the step-down itself, so step-up
      * does not rediscover a preserved prepare.
      */
-    records_rollback = F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&
-      F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_ROLLBACK);
-    is_straddling_rollback = records_rollback && step_down_ts != WT_TS_NONE &&
-      !F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET) && txn->time_point.rollback_timestamp > step_down_ts;
+    is_straddling_rollback = step_down_ts != WT_TS_NONE && !F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET) &&
+      F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&
+      F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_ROLLBACK) &&
+      txn->time_point.rollback_timestamp > step_down_ts;
 
     /* Rollback and free updates. */
     for (i = 0, op = txn->mod; i < txn->mod_count; i++, op++) {
@@ -2672,8 +2647,9 @@ __wt_txn_rollback(
                     else
                         recno = op->u.op_col.recno;
 
-                    if ((is_straddling_rollback && WT_URI_IS_STABLE(op->btree->dhandle->name)) ||
-                      (records_rollback && __txn_op_resolves_after_step_down(txn, op))) {
+                    if ((is_straddling_rollback && F_ISSET(op->btree, WT_BTREE_DISAGGREGATED)) ||
+                      (F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&
+                        __txn_op_resolves_after_step_down(txn, op))) {
                         WT_TRET(__txn_stepdown_resolve_straddler(session, op, key, recno, false,
                           &cursor, &ingest_cursor, &ingest_cursor_stable_id));
                     } else

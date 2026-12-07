@@ -31,8 +31,11 @@ from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
 
-# Setup shared by the tests of a prepared transaction that is open while the node steps down.
-class prepare_across_step_down(LayeredStepdownMixin):
+# A prepared transaction is still open when the node steps down. Its owner resolves it after the
+# step-down, or inside the asynchronous step-down window. The resolution must be visible to the
+# follower's readers, and a later step-up must not find the prepared update again.
+@disagg_test_class
+class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     uri = 'layered:test_layered_prepare15'
     key = 'key'
     old_value = 'old'
@@ -40,6 +43,22 @@ class prepare_across_step_down(LayeredStepdownMixin):
     prepare_ts = 20
     step_down_ts = 25
     resolve_ts = 30
+
+    disagg_storages = gen_disagg_storages(disagg_only=True)
+    step_downs = [
+        ('blocking', dict(async_step_down=False, resolve_in_window=False)),
+        ('async', dict(async_step_down=True, resolve_in_window=False)),
+        ('async_window', dict(async_step_down=True, resolve_in_window=True)),
+    ]
+    resolutions = [
+        ('commit', dict(commit=True)),
+        ('rollback', dict(commit=False)),
+    ]
+    preserve = [
+        ('preserve_prepared', dict(preserve_prepared=True)),
+        ('no_preserve_prepared', dict(preserve_prepared=False)),
+    ]
+    scenarios = make_scenarios(disagg_storages, step_downs, resolutions, preserve)
 
     def conn_config(self):
         return 'statistics=(all),precise_checkpoint=true,' + \
@@ -63,6 +82,15 @@ class prepare_across_step_down(LayeredStepdownMixin):
             ',prepared_id=' + self.prepared_id_str(1))
         return prepare_session
 
+    def step_down(self):
+        if self.async_step_down:
+            self.set_step_down_ts(self.step_down_ts)
+            self.complete_step_down(self.step_down_ts)
+        else:
+            self.set_global_ts(10, self.step_down_ts)
+            self.session.checkpoint()
+            self.conn.reconfigure('disaggregated=(role="follower")')
+
     def resolve(self, session):
         if self.commit:
             session.commit_transaction(
@@ -72,6 +100,16 @@ class prepare_across_step_down(LayeredStepdownMixin):
             session.rollback_transaction(
                 'rollback_timestamp=' + self.timestamp_str(self.resolve_ts))
         session.close()
+
+    # Step the node down, resolving the prepared transaction where the scenario places it.
+    def step_down_and_resolve(self, prepare_session):
+        if self.resolve_in_window:
+            self.set_step_down_ts(self.step_down_ts)
+            self.resolve(prepare_session)
+            self.complete_step_down(self.step_down_ts)
+        else:
+            self.step_down()
+            self.resolve(prepare_session)
 
     def expected_after_resolve(self):
         return self.new_value if self.commit else self.old_value
@@ -84,8 +122,13 @@ class prepare_across_step_down(LayeredStepdownMixin):
         self.set_global_ts(10, self.resolve_ts)
         self.session.checkpoint()
 
-    # Step up and check that the resolved prepared update is not found again.
-    def check_step_up_finds_no_prepared(self):
+    def test_resolution_visible_to_follower_readers(self):
+        self.step_down_and_resolve(self.prepare())
+        self.check_value(self.expected_after_resolve())
+
+    def test_step_up_finds_no_prepared_after_resolution(self):
+        self.step_down_and_resolve(self.prepare())
+
         self.conn.reconfigure('disaggregated=(role="leader")')
         discover = self.session.open_cursor('prepared_discover:')
         self.assertEqual(discover.next(), wiredtiger.WT_NOTFOUND)
@@ -93,62 +136,12 @@ class prepare_across_step_down(LayeredStepdownMixin):
         self.check_value(self.expected_after_resolve())
         self.checkpoint_resolution()
 
-# A prepared transaction that is still open when the node demotes to follower is resolved by its
-# owner afterwards. The resolution must be visible to the follower's readers, and a later step-up
-# must not find the prepared update again.
-@disagg_test_class
-class test_layered_prepare15(prepare_across_step_down, wttest.WiredTigerTestCase):
-    disagg_storages = gen_disagg_storages(disagg_only=True)
-    step_downs = [
-        ('blocking', dict(async_step_down=False)),
-        ('async', dict(async_step_down=True)),
-    ]
-    resolutions = [
-        ('commit', dict(commit=True)),
-        ('rollback', dict(commit=False)),
-    ]
-    preserve = [
-        ('preserve_prepared', dict(preserve_prepared=True)),
-        ('no_preserve_prepared', dict(preserve_prepared=False)),
-    ]
-    scenarios = make_scenarios(disagg_storages, step_downs, resolutions, preserve)
-
-    # Leave a prepared update to the key open in the returned session and demote the node.
-    def prepare_and_step_down(self):
-        prepare_session = self.prepare()
-        if self.async_step_down:
-            self.set_step_down_ts(self.step_down_ts)
-            self.complete_step_down(self.step_down_ts)
-        else:
-            self.set_global_ts(10, self.step_down_ts)
-            self.session.checkpoint()
-            self.conn.reconfigure('disaggregated=(role="follower")')
-        return prepare_session
-
-    def resolve_after_step_down(self, prepare_session):
-        # With preserve_prepared the owner must supply a rollback timestamp. A rejected rollback
-        # leaves the transaction prepared.
-        if self.preserve_prepared and not self.commit:
-            with self.expectedStderrPattern('rollback_timestamp is required'):
-                self.assertRaisesException(wiredtiger.WiredTigerError,
-                    lambda: prepare_session.rollback_transaction())
-        self.resolve(prepare_session)
-
-    def test_resolution_visible_to_follower_readers(self):
-        prepare_session = self.prepare_and_step_down()
-        self.resolve_after_step_down(prepare_session)
-        self.check_value(self.expected_after_resolve())
-
-    def test_step_up_finds_no_prepared_after_resolution(self):
-        prepare_session = self.prepare_and_step_down()
-        self.resolve_after_step_down(prepare_session)
-        self.check_step_up_finds_no_prepared()
-
-    # Closing the owning session without resolving does not record an outcome. With
-    # preserve_prepared a later step-up finds the prepared update again, to be claimed and
-    # resolved; without it the update is gone.
+    # Closing the owning session after the step-down without resolving does not record an
+    # outcome. With preserve_prepared a later step-up finds the prepared update again, to be
+    # claimed and resolved; without it the update is gone.
     def test_step_up_finds_prepare_of_closed_session(self):
-        prepare_session = self.prepare_and_step_down()
+        prepare_session = self.prepare()
+        self.step_down()
         prepare_session.close()
 
         self.conn.reconfigure('disaggregated=(role="leader")')
@@ -167,28 +160,6 @@ class test_layered_prepare15(prepare_across_step_down, wttest.WiredTigerTestCase
             discover.close()
             self.check_value(self.old_value)
         self.checkpoint_resolution()
-
-# A prepared transaction that began before the step-down timestamp was set is resolved after it,
-# while the node is still the leader. A later step-up must not find the prepared update again.
-@disagg_test_class
-class test_layered_prepare15_window(prepare_across_step_down, wttest.WiredTigerTestCase):
-    disagg_storages = gen_disagg_storages(disagg_only=True)
-    resolutions = [
-        ('commit', dict(commit=True)),
-        ('rollback', dict(commit=False)),
-    ]
-    preserve = [
-        ('preserve_prepared', dict(preserve_prepared=True)),
-        ('no_preserve_prepared', dict(preserve_prepared=False)),
-    ]
-    scenarios = make_scenarios(disagg_storages, resolutions, preserve)
-
-    def test_step_up_finds_no_prepared_after_resolution(self):
-        prepare_session = self.prepare()
-        self.set_step_down_ts(self.step_down_ts)
-        self.resolve(prepare_session)
-        self.complete_step_down(self.step_down_ts)
-        self.check_step_up_finds_no_prepared()
 
 if __name__ == '__main__':
     wttest.run()

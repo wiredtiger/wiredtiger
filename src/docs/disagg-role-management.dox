@@ -121,15 +121,6 @@ drawing that boundary: blocking step-down stops writes while the concluding chec
 taken, while asynchronous step-down declares the boundary in advance so writes can continue
 during the checkpoint.
 
-Both approaches ask for prepared transactions to finish before the step-down reconfiguration. As
-an interim measure, a prepared transaction on row-store layered tables that is still open at
-demotion can be committed or rolled back on the follower afterwards, and readers on that node
-then see the outcome. Its session must stay idle during the step-down reconfiguration. Until the
-transaction is resolved, the follower does not track the prepared writes: reads of the prepared
-keys may not report a prepare conflict, the application must not write those keys, and the node
-must not step up. When <code>preserve_prepared</code> is configured, rolling back such a
-transaction requires a rollback timestamp.
-
 @subsection disagg_role_management_blocking Blocking step-down
 
 The simplest approach, once the application decides to step down, is to take a concluding
@@ -189,16 +180,15 @@ in WT_CONNECTION::set_timestamp:
 - Truncate operations must finish before N is set and must not occur while it is set.
 - A transaction that begins after N is set may prepare while the node is still the leader. A
   prepared write transaction may commit or roll back while N is set, including after the
-  concluding checkpoint, as long as it finishes before demotion and meets the timestamp
-  requirements. A transaction prepared before N was set may be resolved with a durable or
-  rollback timestamp greater than N only on row-store layered tables.
+  concluding checkpoint, as long as it finishes before the step-down reconfiguration and meets
+  the timestamp requirements. A transaction prepared before N was set may be resolved with a
+  durable or rollback timestamp greater than N only on row-store layered tables.
 - The stable timestamp must not advance above N. Both the stable timestamp and the timestamp of
   the last completed shared checkpoint must equal N at the step-down reconfiguration.
 - All write transactions, including prepared transactions, must finish before calling
   WT_CONNECTION::reconfigure to switch the node to follower. Reset or close cursors used for
-  writes before the call, and keep writes stopped until it returns. A prepared write still
-  outstanding at demotion has only the interim support described in
-  @ref disagg_role_management_step_down.
+  writes before the call, and keep writes stopped until it returns. Resolving a former leader's
+  outstanding prepared write after step-down is not supported.
 - Operations above N must be applied on the new leader, as described in
   @ref disagg_role_management_handoff.
 - When schema epochs are used, the requirements in @ref disagg_role_management_schema also

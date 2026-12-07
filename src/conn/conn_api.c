@@ -1085,12 +1085,16 @@ static int
 __conn_rollback_transaction_callback(
   WT_SESSION_IMPL *session, WT_SESSION_IMPL *array_session, bool *exit_walkp, void *cookiep)
 {
+    WT_SESSION *wt_session;
+
     WT_UNUSED(session);
     WT_UNUSED(exit_walkp);
     WT_UNUSED(cookiep);
 
-    if (F_ISSET(array_session->txn, WT_TXN_RUNNING))
-        return (__wt_session_rollback_on_close(array_session));
+    if (F_ISSET(array_session->txn, WT_TXN_RUNNING)) {
+        wt_session = &array_session->iface;
+        return (wt_session->rollback_transaction(wt_session, NULL));
+    }
     return (0);
 }
 
