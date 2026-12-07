@@ -2809,7 +2809,15 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
          * is consistent for them. Role transitions are serialized by reconfigure, so the increment
          * needs no lock; binds racing it are refused by re-checking the generation after they
          * resolve.
+         *
+         * Bump twice. A step-down bumps the generation before publishing the follower role, so a
+         * snapshot recorded between the two carries the new era with a leader label, and one bump
+         * would leave it inside the one-step-down allowance for the whole adoption. This only
+         * exists because the label and the era are separate state, and only while step-up refuses
+         * snapshots that span it: deriving the label from the era, or letting snapshots span a
+         * step-up, removes it.
          */
+        __wt_gen_next(session, WT_GEN_DISAGG_ROLE, NULL);
         __wt_gen_next(session, WT_GEN_DISAGG_ROLE, NULL);
 
         WT_ERR_MSG_CHK(session, __disagg_wait_for_deferred_pickup(session),
