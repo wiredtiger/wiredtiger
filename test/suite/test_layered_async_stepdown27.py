@@ -36,7 +36,8 @@ from wtscenario import make_scenarios
 #    A transaction with no read timestamp that began on the leader keeps its snapshot after the
 #    step-down for content the step-down checkpoint holds outside the table's own pages: older
 #    versions in the history store, a prepared transaction that became durable above the cutoff,
-#    and a range removed by fast truncate.
+#    and a range removed by fast truncate. A newer checkpoint from another node delivered while
+#    the transaction is active is only adopted once it ends.
 @disagg_test_class
 class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     conn_base_config = 'statistics=(all),precise_checkpoint=true,'
@@ -44,8 +45,12 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
         ('mirrored', dict(write_mirroring=True)),
         ('ingest_only', dict(write_mirroring=False)),
     ]
+    deliveries = [
+        ('own_checkpoint', dict(foreign_checkpoint=False)),
+        ('foreign_checkpoint', dict(foreign_checkpoint=True)),
+    ]
     disagg_storages = gen_disagg_storages(disagg_only=True)
-    scenarios = make_scenarios(disagg_storages, write_modes)
+    scenarios = make_scenarios(disagg_storages, write_modes, deliveries)
 
     def conn_config(self):
         return self.conn_base_config + \
@@ -53,8 +58,57 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
 
     test_name = __qualname__
     uri = f'layered:{test_name}'
+    aux_uri = f'layered:{test_name}_aux'
     table_config = 'key_format=S,value_format=S'
     pad = 'x' * 200
+
+    def create_tables(self):
+        self.set_global_ts(1, 1)
+        self.session.create(self.uri, self.table_config)
+        self.session.create(self.aux_uri, self.table_config)
+        self.write_at(self.aux_uri, {'anchor': 'a'}, 10)
+
+    # Another node takes over from the step-down checkpoint, replays the given writes above the
+    # cutoff as replication would, writes the auxiliary table and checkpoints. Its checkpoint is
+    # delivered here while the readers are active, so it must not be adopted.
+    def deliver_foreign_checkpoint(self, replay=()):
+        if not self.foreign_checkpoint:
+            return None
+        conn_b = self.wiredtiger_open('follower', self.extensionsConfig() + ',create,' +
+            self.conn_base_config + 'disaggregated=(role="follower")')
+        self.disagg_advance_checkpoint(conn_b, self.conn)
+        conn_b.reconfigure('disaggregated=(role="leader")')
+        session_b = conn_b.open_session('')
+        for uri, items, ts in list(replay) + [(self.aux_uri, {'b': 'from-b'}, 30)]:
+            cursor_b = session_b.open_cursor(uri, None, None)
+            session_b.begin_transaction()
+            for k, v in items.items():
+                cursor_b[k] = v
+            session_b.commit_transaction('commit_timestamp=' + self.timestamp_str(ts))
+            cursor_b.close()
+        conn_b.set_timestamp('stable_timestamp=' + self.timestamp_str(30))
+        session_b.checkpoint()
+        session_b.close()
+
+        deferred = self.conn_stat(stat.conn.disagg_checkpoint_defer)
+        self.disagg_advance_checkpoint(self.conn, conn_b)
+        self.assertGreater(self.conn_stat(stat.conn.disagg_checkpoint_defer), deferred)
+        self.assert_adoption_deferred(conn_b)
+        return conn_b
+
+    def assert_adoption_deferred(self, conn_b):
+        if conn_b is not None:
+            self.assertLess(self.conn_stat(stat.conn.disagg_checkpoint_meta_lsn),
+                self.conn_stat(stat.conn.disagg_checkpoint_delivered_lsn))
+
+    # Once the readers have ended the node adopts the other node's checkpoint.
+    def finish_foreign_checkpoint(self, conn_b):
+        if conn_b is None:
+            return
+        self.disagg_wait_for_adoption(self.conn)
+        self.assertEqual(self.read_kvs_at(self.aux_uri, 40), {'anchor': 'a', 'b': 'from-b'})
+        conn_b.reconfigure('disaggregated=(role="follower")')
+        conn_b.close()
 
     def conn_stat(self, which):
         cursor = self.session.open_cursor('statistics:', None, None)
@@ -103,8 +157,7 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
     # The keys updated after the reader's snapshot have their snapshot versions only in the history
     # store of the step-down checkpoint, so the reader must find them there.
     def test_reader_reads_history_store(self):
-        self.set_global_ts(1, 1)
-        self.session.create(self.uri, self.table_config)
+        self.create_tables()
         keys = [f'k{i:04d}' for i in range(500)]
         self.write_at(self.uri, {k: 'base' + self.pad for k in keys}, 10)
         self.checkpoint_at(10)
@@ -117,12 +170,14 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
         self.write_at(self.uri, {k: 'upd2' + self.pad for k in updated}, 14)
         self.set_step_down_ts(20)
         self.complete_step_down(20)
+        conn_b = self.deliver_foreign_checkpoint()
 
         hs_reads = self.conn_stat(stat.conn.cache_hs_read)
         self.assertEqual(self.scan(rcur), {k: 'base' + self.pad for k in keys})
         for k in updated:
             self.assertEqual(rcur[k], 'base' + self.pad)
         self.assertGreater(self.conn_stat(stat.conn.cache_hs_read), hs_reads)
+        self.assert_adoption_deferred(conn_b)
         rsession.rollback_transaction()
 
         # A timestamped reader on the same checkpoint gets the intermediate version.
@@ -137,12 +192,12 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
         rsession.rollback_transaction()
         rcur.close()
         rsession.close()
+        self.finish_foreign_checkpoint(conn_b)
 
     # A prepared transaction that began before the cutoff becomes durable above it, so its commit
     # also writes the update to ingest. A snapshot from before the commit must not see either copy.
     def test_prepared_straddler_stays_invisible(self):
-        self.set_global_ts(1, 1)
-        self.session.create(self.uri, self.table_config)
+        self.create_tables()
         self.write_at(self.uri, {'a': 'base', 'p': 'base', 'z': 'base'}, 10)
 
         rsession, rcur = self.begin_reader('a')
@@ -161,6 +216,8 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
 
         wsession, wcur = self.begin_reader('a')
         self.complete_step_down(20)
+        conn_b = self.deliver_foreign_checkpoint(
+            [(self.uri, {'p': 'prepared', 'q': 'prepared'}, 25)])
 
         before = {'a': 'base', 'p': 'base', 'z': 'base'}
         after = {'a': 'base', 'p': 'prepared', 'q': 'prepared', 'z': 'base'}
@@ -170,6 +227,7 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
         self.assertEqual(rcur['p'], 'base')
         self.assertEqual(self.scan(wcur), after)
         self.assertEqual(wcur['p'], 'prepared')
+        self.assert_adoption_deferred(conn_b)
 
         for session in (rsession, wsession):
             session.rollback_transaction()
@@ -178,12 +236,12 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
         rsession.rollback_transaction()
         for session in (rsession, wsession):
             session.close()
+        self.finish_foreign_checkpoint(conn_b)
 
     # A fast truncate committed after the reader's snapshot leaves deleted pages in the step-down
     # checkpoint. The reader must still see every row the truncate removed.
     def test_fast_truncate_after_snapshot(self):
-        self.set_global_ts(1, 1)
-        self.session.create(self.uri, self.table_config)
+        self.create_tables()
         keys = [f'k{i:04d}' for i in range(1000)]
         self.write_at(self.uri, {k: 'base' + self.pad for k in keys}, 10)
         self.checkpoint_at(10)
@@ -206,9 +264,11 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
 
         self.set_step_down_ts(20)
         self.complete_step_down(20)
+        conn_b = self.deliver_foreign_checkpoint()
 
         self.assertEqual(self.scan(rcur), {k: 'base' + self.pad for k in keys})
         self.assertEqual(rcur[keys[500]], 'base' + self.pad)
+        self.assert_adoption_deferred(conn_b)
         rsession.rollback_transaction()
 
         rsession.begin_transaction()
@@ -217,3 +277,4 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
         rsession.rollback_transaction()
         rcur.close()
         rsession.close()
+        self.finish_foreign_checkpoint(conn_b)
