@@ -2347,8 +2347,7 @@ __disagg_pick_up_checkpoint_meta(WT_SESSION_IMPL *session, const char *meta_data
      * Publish the incoming checkpoint before doing anything else: a snapshot established from here
      * on may pin it even though the adoption has not completed, because the arrival of checkpoint
      * metadata implies the content is already replayed into the ingest tables. This keeps such
-     * snapshots from being refused at their first stable open once the adoption completes, and from
-     * blocking a deferred adoption. Only ever move it forward.
+     * snapshots from blocking its adoption. Only ever move it forward.
      */
     disagg = &S2C(session)->disaggregated_storage;
     for (;;) {

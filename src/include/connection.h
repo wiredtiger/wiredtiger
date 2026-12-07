@@ -425,8 +425,8 @@ struct __wt_disaggregated_storage {
     bool base_write_gen_missing;
 
     /*
-     * True when the newest checkpoint was picked up from another node rather than written by this
-     * one, so its transaction ids mean nothing here. Protected by the checkpoint lock.
+     * True when the newest checkpoint was picked up rather than written by this node in this run,
+     * so its transaction ids mean nothing here. Protected by the checkpoint lock.
      */
     bool last_checkpoint_picked_up;
 

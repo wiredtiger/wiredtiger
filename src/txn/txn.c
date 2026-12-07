@@ -244,14 +244,13 @@ __txn_snapshot_record_disagg(WT_SESSION_IMPL *session)
         F_CLR(session->txn, WT_TXN_DISAGG_ROLE_LEADER);
 
     /*
-     * An untimestamped snapshot pins a checkpoint. A follower's stable binds compare against the
-     * pin. A leader's stable table is written with local transaction ids and needs no pin while the
-     * node leads; the pin is for a step-down, after which the node serves the snapshot from the
-     * last checkpoint it wrote and must not adopt a newer one until the snapshot ends. A leader's
-     * own checkpoints advance the checkpoint generation, so its pin is not validated after the
-     * build: that would rebuild every snapshot that overlaps a checkpoint completion. A timestamped
-     * reader stays consistent through the history store, so pinning would only defer adoptions
-     * behind it.
+     * An untimestamped snapshot pins a checkpoint, deferring adoption of any newer one until the
+     * snapshot ends. A leader's stable table is written with local transaction ids and needs no pin
+     * while the node leads; the pin is for a step-down, after which the node serves the snapshot
+     * from the last checkpoint it wrote. A leader's own checkpoints advance the checkpoint
+     * generation, so its pin is not validated after the build: that would rebuild every snapshot
+     * that overlaps a checkpoint completion. A timestamped reader stays consistent through the
+     * history store, so pinning would only defer adoptions behind it.
      *
      * The checkpoint generation is the newest checkpoint delivered plus one, advanced when the
      * metadata arrives, even before its adoption completes: arrival implies its content is already
