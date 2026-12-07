@@ -2808,7 +2808,7 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
          * lock. Snapshots established after this point pin the pending checkpoint, so the adoption
          * is consistent for them. Role transitions are serialized by reconfigure, so the increment
          * needs no lock; binds racing it are refused by re-checking the generation after they
-         * resolve.
+         * resolve and again after they open.
          *
          * Bump twice. A step-down bumps the generation before publishing the follower role, so a
          * snapshot recorded between the two carries the new era with a leader label, and one bump

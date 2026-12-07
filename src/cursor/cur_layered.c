@@ -919,32 +919,41 @@ __clayered_stable_bind_refuse(WT_SESSION_IMPL *session)
 }
 
 /*
- * __clayered_stable_bind_check_role_change --
- *     Fail with WT_ROLLBACK if the session's transactional snapshot cannot consistently observe the
- *     stable content. A snapshot observes the role era it was established in. A snapshot
- *     established on a leader also observes the era that one step-down starts: until a newer
- *     checkpoint is adopted, which the snapshot's pin defers, the follower's stable content is the
- *     last checkpoint that leader wrote, with its transaction ids. Any other span includes a
- *     step-up, which swaps the stable content for an adopted checkpoint, so no stable binding is
- *     consistent. Called only for binds the snapshot constrains. Lock free: the caller dispatches
- *     on the same single role read it passes in, so a step-up racing the bind fails the role or the
- *     generation comparison. A step-down racing a leader's bind passes here; the live open that
- *     follows checks the role under the schema lock and refuses.
+ * __clayered_stable_bind_role_ok --
+ *     Return whether the session's transactional snapshot can consistently observe the stable
+ *     content. A snapshot observes the role era it was established in. A snapshot established on a
+ *     leader also observes the era that one step-down starts: until a newer checkpoint is adopted,
+ *     which the snapshot's pin defers, the follower's stable content is the last checkpoint that
+ *     leader wrote, with its transaction ids. Any other span includes a step-up, which swaps the
+ *     stable content for an adopted checkpoint, so no stable binding is consistent. Called only for
+ *     binds the snapshot constrains. Lock free: the caller dispatches on the same single role read
+ *     it passes in, so a step-up racing the bind fails the role or the generation comparison. A
+ *     step-down racing a leader's bind passes here; the live open that follows checks the role
+ *     under the schema lock and refuses.
  */
-static WT_INLINE int
-__clayered_stable_bind_check_role_change(WT_SESSION_IMPL *session, bool leader)
+static WT_INLINE bool
+__clayered_stable_bind_role_ok(WT_SESSION_IMPL *session, bool leader)
 {
     WT_ASSERT(session, __clayered_stable_bind_check_needed(session));
 
     if (leader == F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER) &&
       __wt_session_gen(session, WT_GEN_DISAGG_ROLE) == __wt_gen(session, WT_GEN_DISAGG_ROLE))
-        return (0);
+        return (true);
 
-    if (F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER) &&
-      __wt_session_gen(session, WT_GEN_DISAGG_ROLE) + 1 == __wt_gen(session, WT_GEN_DISAGG_ROLE))
-        return (0);
+    return (F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER) &&
+      __wt_session_gen(session, WT_GEN_DISAGG_ROLE) + 1 == __wt_gen(session, WT_GEN_DISAGG_ROLE));
+}
 
-    return (__clayered_stable_bind_refuse(session));
+/*
+ * __clayered_stable_bind_check_role_change --
+ *     Fail with WT_ROLLBACK if the session's transactional snapshot cannot consistently observe the
+ *     stable content.
+ */
+static WT_INLINE int
+__clayered_stable_bind_check_role_change(WT_SESSION_IMPL *session, bool leader)
+{
+    return (
+      __clayered_stable_bind_role_ok(session, leader) ? 0 : __clayered_stable_bind_refuse(session));
 }
 
 /*
@@ -1007,11 +1016,11 @@ retry:
      * dispatched on, and the role-change check is repeated after the resolution, refusing a bind
      * that raced a step-up.
      *
-     * The open itself always runs outside the lock: if a pickup lands in between and the named
-     * checkpoint is gone, the open fails and the retry re-runs the check, which then refuses the
-     * moved checkpoint. Only a transactional snapshot without a read timestamp needs the check: any
-     * other reader is consistent at whichever checkpoint the resolution returns, and a mismatched
-     * history store checkpoint fails the open and retries.
+     * The open itself runs outside the lock, so a step-up's forced adoption can complete between
+     * the resolution and the open; the role check is repeated once more after the open. Only a
+     * transactional snapshot without a read timestamp needs the check: any other reader is
+     * consistent at whichever checkpoint the resolution returns, and a mismatched history store
+     * checkpoint fails the open and retries.
      */
     if (__clayered_stable_bind_check_needed(session)) {
         WT_ERR(__clayered_stable_bind_check_role_change(session, false));
@@ -1035,6 +1044,23 @@ retry:
     if (ret == EBUSY) {
         /* Retry to ensure we open the same checkpoint for the HS and the stable table. */
         goto retry;
+    }
+
+    /*
+     * A step-up's forced adoption completing before the open leaves the resolved name gone, or
+     * opens it with the adopted checkpoint's transaction ids reset. The step-up bumps the role
+     * generation before its adoption takes the checkpoint lock, and the open acquires that lock or
+     * a dhandle opened under it, so this check refuses both outcomes. Close the cursor first so the
+     * close cannot disturb the refusal's error information.
+     */
+    if (__clayered_stable_bind_check_needed(session) &&
+      !__clayered_stable_bind_role_ok(session, false)) {
+        if (ret == 0) {
+            ret = clayered->stable_cursor->close(clayered->stable_cursor);
+            clayered->stable_cursor = NULL;
+            WT_ERR(ret);
+        }
+        WT_ERR(__clayered_stable_bind_refuse(session));
     }
 
     WT_ERR(ret);
