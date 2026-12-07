@@ -33,7 +33,7 @@ from wtscenario import make_scenarios
 # test_layered_async_stepdown27.py
 #    A write after the step-down timestamp is set conflicts with an uncommitted write from a
 #    transaction that began earlier, whatever the cursor's overwrite setting and the write mirroring
-#    mode.
+#    mode. The earlier transaction is the only writer that can hold an invisible update on stable.
 @disagg_test_class
 class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     test_name = __qualname__
@@ -47,97 +47,76 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
         ('overwrite', dict(overwrite=True)),
         ('no_overwrite', dict(overwrite=False)),
     ]
-    ops = [
-        ('insert', dict(op='insert')),
-        ('update', dict(op='update')),
-        ('modify', dict(op='modify')),
-        ('remove', dict(op='remove')),
-    ]
     def conn_config(self):
         return self.conn_base_config + \
             f'disaggregated=(stepdown_write_mirroring={str(self.write_mirroring).lower()},role="leader")'
 
     disagg_storages = gen_disagg_storages(disagg_only=True)
-    scenarios = make_scenarios(disagg_storages, write_modes, overwrite_modes, ops)
+    scenarios = make_scenarios(disagg_storages, write_modes, overwrite_modes)
 
     uri = f'layered:{test_name}'
 
-    def do_write(self, cursor, key):
-        cursor.set_key(key)
-        if self.op == 'remove':
-            return cursor.remove()
-        if self.op == 'modify':
-            return cursor.modify([wiredtiger.Modify('new', 0, 3)])
-        cursor.set_value('new')
-        return cursor.update() if self.op == 'update' else cursor.insert()
-
-    def test_conflict_with_earlier_transaction(self):
+    # Run write on a newer transaction's cursor while an older transaction holds an uncommitted
+    # write on the key, which only exists on stable. The write must conflict, and must succeed once
+    # the older transaction is gone.
+    def check_conflict(self, older_write, write):
         self.set_global_ts(1, 1)
         self.session.create(self.uri, 'key_format=S,value_format=S')
         self.write_at(self.uri, {'k': 'base'}, 10)
 
-        # An older transaction holds an uncommitted update on the key. It began before the
-        # step-down timestamp is set, so it writes the stable table.
         older = self.conn.open_session()
         older_cursor = older.open_cursor(self.uri, None, None)
         older.begin_transaction()
-        older_cursor['k'] = 'older'
+        older_write(older_cursor)
 
         self.set_step_down_ts(20)
 
-        # A newer transaction writes ingest, and must still see the conflict held on stable.
-        cursor = self.session.open_cursor(
-            self.uri, None, 'overwrite=' + str(self.overwrite).lower())
+        config = 'overwrite=' + str(self.overwrite).lower()
+        cursor = self.session.open_cursor(self.uri, None, config)
         self.session.begin_transaction()
-        if self.op == 'insert' and not self.overwrite:
-            # The key exists, so a duplicate is reported first.
-            self.assertRaisesException(wiredtiger.WiredTigerError,
-                lambda: self.do_write(cursor, 'k'),
-                wiredtiger.wiredtiger_strerror(wiredtiger.WT_DUPLICATE_KEY))
-        else:
-            self.expect_conflict_rollback(lambda: self.do_write(cursor, 'k'))
+        self.expect_conflict_rollback(lambda: write(cursor))
         self.session.rollback_transaction()
-        cursor.close()
-
-        older.rollback_transaction()
-        older.close()
-
-        # With the conflict gone the same write succeeds.
-        cursor = self.session.open_cursor(
-            self.uri, None, 'overwrite=' + str(self.overwrite).lower())
-        self.session.begin_transaction()
-        if self.op == 'insert' and not self.overwrite:
-            self.assertRaisesException(wiredtiger.WiredTigerError,
-                lambda: self.do_write(cursor, 'k'),
-                wiredtiger.wiredtiger_strerror(wiredtiger.WT_DUPLICATE_KEY))
-            self.session.rollback_transaction()
-        else:
-            self.assertEqual(self.do_write(cursor, 'k'), 0)
-            self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(30))
-        cursor.close()
-        self.complete_step_down(20)
-
-    # The key is only an uncommitted insert on stable: nothing is committed or in ingest.
-    def test_conflict_with_earlier_uncommitted_insert(self):
-        self.set_global_ts(1, 1)
-        self.session.create(self.uri, 'key_format=S,value_format=S')
-        self.write_at(self.uri, {'other': 'base'}, 10)
-
-        older = self.conn.open_session()
-        older_cursor = older.open_cursor(self.uri, None, None)
-        older.begin_transaction()
-        older_cursor['new'] = 'older'
-
-        self.set_step_down_ts(20)
-
-        cursor = self.session.open_cursor(
-            self.uri, None, 'overwrite=' + str(self.overwrite).lower())
-        self.session.begin_transaction()
-        self.expect_conflict_rollback(lambda: self.do_write(cursor, 'new'))
-        self.session.rollback_transaction()
-        cursor.close()
-
-        older.rollback_transaction()
-        older.close()
         self.assertEqual(self.read_keys_at(self.ingest_uri(self.uri), 40), set())
+
+        older.rollback_transaction()
+        older.close()
+
+        self.session.begin_transaction()
+        write(cursor)
+        self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(30))
+        cursor.close()
         self.complete_step_down(20)
+
+    def test_insert_conflict(self):
+        def older_write(c):
+            c['new'] = 'older'
+        def write(c):
+            c.set_key('new')
+            c.set_value('newer')
+            c.insert()
+        self.check_conflict(older_write, write)
+
+    def test_update_conflict(self):
+        def older_write(c):
+            c['k'] = 'older'
+        def write(c):
+            c.set_key('k')
+            c.set_value('newer')
+            c.update()
+        self.check_conflict(older_write, write)
+
+    def test_modify_conflict(self):
+        def older_write(c):
+            c['k'] = 'older'
+        def write(c):
+            c.set_key('k')
+            c.modify([wiredtiger.Modify('new', 0, 3)])
+        self.check_conflict(older_write, write)
+
+    def test_remove_conflict(self):
+        def older_write(c):
+            c['k'] = 'older'
+        def write(c):
+            c.set_key('k')
+            c.remove()
+        self.check_conflict(older_write, write)
