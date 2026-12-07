@@ -2597,8 +2597,10 @@ __wt_txn_rollback(
     __wt_txn_release_snapshot(session);
 
     /*
-     * Record a rollback after the step-down timestamp, or after the step-down itself, so step-up
-     * does not rediscover a preserved prepare.
+     * With preserve_prepared the step-down checkpoint holds the prepared update but not a rollback
+     * made after the step-down timestamp or after the step-down. Record the rollback in ingest so
+     * the step-up drain applies it to the stable table. Without preserve_prepared no checkpoint
+     * holds the update and there is nothing to record.
      */
     is_straddling_rollback = step_down_ts != WT_TS_NONE && !F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET) &&
       F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&

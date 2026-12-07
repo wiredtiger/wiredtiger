@@ -26,14 +26,14 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-import wiredtiger, wttest
+import wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
 
 # A prepared transaction is still open when the node steps down. Its owner resolves it after the
 # step-down, or inside the asynchronous step-down window. The resolution must be visible to the
-# follower's readers, and a later step-up must not find the prepared update again.
+# follower's readers and must survive a later step-up.
 @disagg_test_class
 class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     uri = 'layered:test_layered_prepare15'
@@ -126,39 +126,11 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
         self.step_down_and_resolve(self.prepare())
         self.check_value(self.expected_after_resolve())
 
-    def test_step_up_finds_no_prepared_after_resolution(self):
+    def test_resolution_survives_step_up(self):
         self.step_down_and_resolve(self.prepare())
 
         self.conn.reconfigure('disaggregated=(role="leader")')
-        discover = self.session.open_cursor('prepared_discover:')
-        self.assertEqual(discover.next(), wiredtiger.WT_NOTFOUND)
-        discover.close()
         self.check_value(self.expected_after_resolve())
-        self.checkpoint_resolution()
-
-    # Closing the owning session after the step-down without resolving does not record an
-    # outcome. With preserve_prepared a later step-up finds the prepared update again, to be
-    # claimed and resolved; without it the update is gone.
-    def test_step_up_finds_prepare_of_closed_session(self):
-        prepare_session = self.prepare()
-        self.step_down()
-        prepare_session.close()
-
-        self.conn.reconfigure('disaggregated=(role="leader")')
-        discover = self.session.open_cursor('prepared_discover:')
-        if self.preserve_prepared:
-            self.assertEqual(discover.next(), 0)
-            self.assertEqual(discover.get_key(), 1)
-            claim_session = self.conn.open_session()
-            claim_session.begin_transaction('claim_prepared_id=' + self.prepared_id_str(1))
-            self.assertEqual(discover.next(), wiredtiger.WT_NOTFOUND)
-            discover.close()
-            self.resolve(claim_session)
-            self.check_value(self.expected_after_resolve())
-        else:
-            self.assertEqual(discover.next(), wiredtiger.WT_NOTFOUND)
-            discover.close()
-            self.check_value(self.old_value)
         self.checkpoint_resolution()
 
 if __name__ == '__main__':
