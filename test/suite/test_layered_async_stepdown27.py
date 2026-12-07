@@ -113,6 +113,7 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
             c.modify([wiredtiger.Modify('new', 0, 3)])
         self.check_conflict(older_write, write)
 
+    # FIXME-WT-18976: Add test cases for blind remove under the step-down timestamp.
     def test_remove_conflict(self):
         def older_write(c):
             c['k'] = 'older'
