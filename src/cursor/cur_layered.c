@@ -919,42 +919,17 @@ __clayered_stable_bind_refuse(WT_SESSION_IMPL *session)
 }
 
 /*
- * __clayered_stable_bind_own_checkpoint --
- *     Return true if the stable content is still the last checkpoint this node wrote, i.e. it has
- *     not picked up another node's checkpoint since. Don't wait on the checkpoint lock while
- *     holding the schema lock, the checkpoint lock must be acquired first. Failing to get the lock
- *     returns false.
- */
-static bool
-__clayered_stable_bind_own_checkpoint(WT_SESSION_IMPL *session)
-{
-    WT_CONNECTION_IMPL *conn = S2C(session);
-    WT_DECL_RET;
-    bool picked_up = true;
-
-    if (FLD_ISSET(session->lock_flags, WT_SESSION_LOCKED_SCHEMA))
-        WT_WITH_CHECKPOINT_LOCK_NOWAIT(
-          session, ret, picked_up = conn->disaggregated_storage.last_checkpoint_picked_up);
-    else
-        WT_WITH_CHECKPOINT_LOCK(
-          session, picked_up = conn->disaggregated_storage.last_checkpoint_picked_up);
-    return (ret == 0 && !picked_up);
-}
-
-/*
  * __clayered_stable_bind_check_role_change --
  *     Fail with WT_ROLLBACK if the session's transactional snapshot cannot consistently observe the
  *     stable content. A snapshot observes the role era it was established in. A snapshot
  *     established on a leader also observes the era that one step-down starts: until a newer
  *     checkpoint is adopted, which the snapshot's pin defers, the follower's stable content is the
- *     last checkpoint that leader wrote, with its transaction ids. Such a bind confirms no
- *     checkpoint has been adopted, so a failure of the deferral refuses rather than returning wrong
- *     data. Any other span includes a step-up, which swaps the stable content for an adopted
- *     checkpoint, so no stable binding is consistent. Called only for binds the snapshot
- *     constrains. The role check is lock free: the caller dispatches on the same single role read
- *     it passes in, so a step-up racing the bind fails the role or the generation comparison. A
- *     step-down racing a leader's bind passes here; the live open that follows checks the role
- *     under the schema lock and refuses.
+ *     last checkpoint that leader wrote, with its transaction ids. Any other span includes a
+ *     step-up, which swaps the stable content for an adopted checkpoint, so no stable binding is
+ *     consistent. Called only for binds the snapshot constrains. Lock free: the caller dispatches
+ *     on the same single role read it passes in, so a step-up racing the bind fails the role or the
+ *     generation comparison. A step-down racing a leader's bind passes here; the live open that
+ *     follows checks the role under the schema lock and refuses.
  */
 static WT_INLINE int
 __clayered_stable_bind_check_role_change(WT_SESSION_IMPL *session, bool leader)
@@ -966,8 +941,7 @@ __clayered_stable_bind_check_role_change(WT_SESSION_IMPL *session, bool leader)
         return (0);
 
     if (F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER) &&
-      __wt_session_gen(session, WT_GEN_DISAGG_ROLE) + 1 == __wt_gen(session, WT_GEN_DISAGG_ROLE) &&
-      __clayered_stable_bind_own_checkpoint(session))
+      __wt_session_gen(session, WT_GEN_DISAGG_ROLE) + 1 == __wt_gen(session, WT_GEN_DISAGG_ROLE))
         return (0);
 
     return (__clayered_stable_bind_refuse(session));
@@ -1059,8 +1033,7 @@ retry:
      * first, so a predating snapshot is refused by the role check before it can resolve anything. A
      * snapshot established during a merge pins the pending checkpoint and is consistent with either
      * resolution. The check and the resolution therefore need no atomicity and run without the
-     * checkpoint lock; only a snapshot from before a step-down takes it, to confirm the stable
-     * content is still the node's own.
+     * checkpoint lock.
      *
      * The role check takes no lock either: this function only runs when the caller's single read of
      * the connection's role said follower, so passing follower compares the value the caller
