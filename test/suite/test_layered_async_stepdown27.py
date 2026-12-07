@@ -50,6 +50,7 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
     ops = [
         ('insert', dict(op='insert')),
         ('update', dict(op='update')),
+        ('modify', dict(op='modify')),
         ('remove', dict(op='remove')),
     ]
     def conn_config(self):
@@ -65,6 +66,8 @@ class test_layered_async_stepdown27(LayeredStepdownMixin, wttest.WiredTigerTestC
         cursor.set_key(key)
         if self.op == 'remove':
             return cursor.remove()
+        if self.op == 'modify':
+            return cursor.modify([wiredtiger.Modify('new', 0, 3)])
         cursor.set_value('new')
         return cursor.update() if self.op == 'update' else cursor.insert()
 
