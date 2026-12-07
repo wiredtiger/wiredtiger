@@ -1,0 +1,9 @@
+conn_config="cache_size=2G,statistics=(fast)"
+table_config="type=file"
+icount=2000000
+report_interval=10
+checkpoint_threads=1
+checkpoint_interval=10
+run_time=30
+populate_threads=4
+threads=((count=4,inserts=1),(count=6,reads=1),(count=6,updates=1))

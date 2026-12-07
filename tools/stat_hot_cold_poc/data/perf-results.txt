@@ -1,0 +1,25 @@
+update k100000 rep1 rc=0 read=698905 update=519004 
+update k64 rep1 rc=0 read=1086137 update=693793 
+update k32 rep1 rc=0 read=859923 update=611103 
+evict k100000 rep1 rc=0 read=103064 update=44209 
+evict k64 rep1 rc=0 read=103699 update=44694 
+evict k32 rep1 rc=0 read=104841 update=45017 
+update k100000 rep2 rc=0 read=1123105 update=707310 
+update k64 rep2 rc=0 read=739079 update=549690 
+update k32 rep2 rc=0 read=1165031 update=727686 
+evict k100000 rep2 rc=0 read=103870 update=44543 
+evict k64 rep2 rc=0 read=102312 update=44075 
+evict k32 rep2 rc=0 read=104667 update=44951 
+update k100000 rep3 rc=0 read=1200250 update=747708 
+update k64 rep3 rc=0 read=1141300 update=718021 
+update k32 rep3 rc=0 read=1210184 update=754026 
+evict k100000 rep3 rc=0 read=103329 update=44358 
+evict k64 rep3 rc=0 read=104670 update=45006 
+evict k32 rep3 rc=0 read=104973 update=45063 
+update k100000 rep4 rc=0 read=1142075 update=715687 
+update k64 rep4 rc=0 read=961474 update=649920 
+update k32 rep4 rc=0 read=1181580 update=737316 
+evict k100000 rep4 rc=0 read=102613 update=44178 
+evict k64 rep4 rc=0 read=103272 update=44428 
+evict k32 rep4 rc=0 read=103797 update=44667 
+DONE

@@ -252,32 +252,75 @@ __wt_stats_set_dsrc(void *stats_arg, int slot, int64_t value)
  * XXX We shouldn't have to check if the data-source handle is NULL, but it's necessary until
  * everything is converted to using data-source handles.
  */
+#ifdef WT_DSRC_HITS
+/* PoC instrumentation: count data-source statistic update calls per field, per thread. */
+#define WT_DSRC_HIT_FIELDS 1024
+extern __thread uint64_t *__wt_dsrc_hits_tl;
+extern uint64_t *__wt_dsrc_hits_register(void);
+#define WT_DSRC_HIT(kind, stats, fld)                                                \
+    do {                                                                             \
+        uint64_t *__h =                                                              \
+          __wt_dsrc_hits_tl != NULL ? __wt_dsrc_hits_tl : __wt_dsrc_hits_register(); \
+        ++__h[(kind)*WT_DSRC_HIT_FIELDS + WT_STATS_FIELD_TO_OFFSET(stats, fld)];     \
+    } while (0)
+/* Kind 2: the session's handle has no statistics array. Kind 3: the session has no handle. */
+#define WT_DSRC_HIT_DROP(session, fld)                                               \
+    do {                                                                             \
+        uint64_t *__h =                                                              \
+          __wt_dsrc_hits_tl != NULL ? __wt_dsrc_hits_tl : __wt_dsrc_hits_register(); \
+        ++__h[((session)->dhandle != NULL ? 2u : 3u) * WT_DSRC_HIT_FIELDS +          \
+              offsetof(WT_DSRC_STATS, fld) / sizeof(int64_t)];                       \
+    } while (0)
+#else
+#define WT_DSRC_HIT(kind, stats, fld) (void)0
+#define WT_DSRC_HIT_DROP(session, fld) (void)0
+#endif
+#define WT_DSRC_HIT_KINDS 4
+
+/*
+ * PoC emulation of a hot/cold split: statistics ranked below WT_DSRC_HOT_K keep a copy per
+ * slot, the rest are all updated in slot zero.
+ */
+#include "stat_rank.h"
+#ifndef WT_DSRC_HOT_K
+#define WT_DSRC_HOT_K 100000
+#endif
+#define WT_DSRC_BUCKET(session, fld) \
+    (WT_DSRC_RANK_##fld < WT_DSRC_HOT_K ? (session)->stat_dsrc_bucket : 0)
+
 #define WT_STATP_DSRC_INCRV(session, stats, fld, value)                                \
     do {                                                                               \
-        WT_STAT_INCRV_BASE(session, (stats)[(session)->stat_dsrc_bucket], fld, value); \
+        WT_DSRC_HIT(0, stats, fld); \
+        WT_STAT_INCRV_BASE(session, (stats)[WT_DSRC_BUCKET(session, fld)], fld, value); \
     } while (0)
 #define WT_STATP_DSRC_INCR(session, stats, fld) WT_STATP_DSRC_INCRV(session, stats, fld, 1)
 #define WT_STAT_DSRC_INCRV(session, fld, value)                                   \
     do {                                                                          \
         if ((session)->dhandle != NULL && (session)->dhandle->stat_array != NULL) \
             WT_STATP_DSRC_INCRV(session, (session)->dhandle->stats, fld, value);  \
+        else                                                                      \
+            WT_DSRC_HIT_DROP(session, fld);                                       \
     } while (0)
 #define WT_STAT_DSRC_INCR(session, fld) WT_STAT_DSRC_INCRV(session, fld, 1)
 
 #define WT_STATP_DSRC_DECRV(session, stats, fld, value)                                \
     do {                                                                               \
-        WT_STAT_DECRV_BASE(session, (stats)[(session)->stat_dsrc_bucket], fld, value); \
+        WT_DSRC_HIT(0, stats, fld); \
+        WT_STAT_DECRV_BASE(session, (stats)[WT_DSRC_BUCKET(session, fld)], fld, value); \
     } while (0)
 #define WT_STATP_DSRC_DECR(session, stats, fld) WT_STATP_DSRC_DECRV(session, stats, fld, 1)
 #define WT_STAT_DSRC_DECRV(session, fld, value)                                   \
     do {                                                                          \
         if ((session)->dhandle != NULL && (session)->dhandle->stat_array != NULL) \
             WT_STATP_DSRC_DECRV(session, (session)->dhandle->stats, fld, value);  \
+        else                                                                      \
+            WT_DSRC_HIT_DROP(session, fld);                                       \
     } while (0)
 #define WT_STAT_DSRC_DECR(session, fld) WT_STAT_DSRC_DECRV(session, fld, 1)
 
 #define WT_STATP_DSRC_SET(session, stats, fld, value)                                           \
     do {                                                                                        \
+        WT_DSRC_HIT(1, stats, fld); \
         if (WT_STAT_ENABLED(session))                                                           \
             __wt_stats_set_dsrc(stats, WT_STATS_FIELD_TO_OFFSET(stats, fld), (int64_t)(value)); \
     } while (0)

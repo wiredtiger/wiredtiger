@@ -1,0 +1,6 @@
+conn_config="cache_size=100M,eviction=(threads_max=4),statistics=(fast)"
+table_config="type=file"
+icount=5000000
+report_interval=10
+populate_threads=4
+run_time=0

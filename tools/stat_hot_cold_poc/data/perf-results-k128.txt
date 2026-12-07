@@ -1,0 +1,16 @@
+readonly k100000 rep1 rc=0 read=5205754 update=0 
+readonly k128 rep1 rc=0 read=5238199 update=0 
+evict k100000 rep1 rc=0 read=99439 update=42211 
+evict k128 rep1 rc=0 read=100960 update=42778 
+readonly k100000 rep2 rc=0 read=5255924 update=0 
+readonly k128 rep2 rc=0 read=4936259 update=0 
+evict k100000 rep2 rc=0 read=98533 update=41743 
+evict k128 rep2 rc=0 read=109121 update=46000 
+readonly k100000 rep3 rc=0 read=5250165 update=0 
+readonly k128 rep3 rc=0 read=5241020 update=0 
+evict k100000 rep3 rc=0 read=109673 update=46376 
+evict k128 rep3 rc=0 read=111196 update=47003 
+readonly k100000 rep4 rc=0 read=5193671 update=0 
+readonly k128 rep4 rc=0 read=5377790 update=0 
+evict k100000 rep4 rc=0 read=109625 update=46469 
+evict k128 rep4 rc=0 read=110411 update=46857 

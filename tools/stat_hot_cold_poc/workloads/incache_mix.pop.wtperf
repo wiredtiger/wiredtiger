@@ -1,0 +1,6 @@
+conn_config="cache_size=2G,statistics=(fast)"
+table_config="type=file"
+icount=2000000
+report_interval=10
+populate_threads=4
+run_time=0

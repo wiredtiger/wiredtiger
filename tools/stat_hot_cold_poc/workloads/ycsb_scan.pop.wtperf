@@ -1,0 +1,13 @@
+conn_config="cache_size=1G,log=(enabled=true),statistics=(fast)"
+pareto=20
+scramble=true
+table_config="type=file"
+key_sz=100
+value_sz=1024
+icount=500000
+retry_writes=true
+read_range=100
+read_range_random=true
+populate_threads=8
+report_interval=10
+run_time=0

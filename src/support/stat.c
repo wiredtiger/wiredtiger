@@ -8047,3 +8047,90 @@ __wt_stat_session_clear_single(WT_SESSION_STATS *stats, uint32_t otel_flag)
 
     __stat_session_clear_none(stats);
 }
+
+#ifdef WT_DSRC_HITS
+/* PoC instrumentation: per-thread data-source statistic update-call counters. */
+#define WT_DSRC_HIT_THREADS 4096
+__thread uint64_t *__wt_dsrc_hits_tl;
+static pthread_mutex_t __dsrc_hits_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t __dsrc_hits_once = PTHREAD_ONCE_INIT;
+static pthread_key_t __dsrc_hits_key;
+static uint64_t *__dsrc_hits_live[WT_DSRC_HIT_THREADS];
+static uint64_t __dsrc_hits_total[WT_DSRC_HIT_KINDS * WT_DSRC_HIT_FIELDS];
+static u_int __dsrc_hits_n;
+static bool __dsrc_hits_any;
+
+/* Fold an exiting thread's counts into the totals. */
+static void
+__dsrc_hits_fold(void *arg)
+{
+    uint64_t *h;
+    u_int i;
+
+    h = arg;
+    (void)pthread_mutex_lock(&__dsrc_hits_lock);
+    for (i = 0; i < WT_DSRC_HIT_KINDS * WT_DSRC_HIT_FIELDS; i++)
+        __dsrc_hits_total[i] += h[i];
+    for (i = 0; i < __dsrc_hits_n; i++)
+        if (__dsrc_hits_live[i] == h) {
+            __dsrc_hits_live[i] = __dsrc_hits_live[--__dsrc_hits_n];
+            break;
+        }
+    (void)pthread_mutex_unlock(&__dsrc_hits_lock);
+    free(h);
+}
+
+static void
+__dsrc_hits_key_init(void)
+{
+    if (pthread_key_create(&__dsrc_hits_key, __dsrc_hits_fold) != 0)
+        abort();
+}
+
+uint64_t *
+__wt_dsrc_hits_register(void)
+{
+    uint64_t *h;
+
+    (void)pthread_once(&__dsrc_hits_once, __dsrc_hits_key_init);
+    if ((h = calloc(WT_DSRC_HIT_KINDS * WT_DSRC_HIT_FIELDS, sizeof(uint64_t))) == NULL)
+        abort();
+    (void)pthread_mutex_lock(&__dsrc_hits_lock);
+    if (__dsrc_hits_n >= WT_DSRC_HIT_THREADS)
+        abort();
+    __dsrc_hits_live[__dsrc_hits_n++] = h;
+    __dsrc_hits_any = true;
+    (void)pthread_mutex_unlock(&__dsrc_hits_lock);
+    if (pthread_setspecific(__dsrc_hits_key, h) != 0)
+        abort();
+    __wt_dsrc_hits_tl = h;
+    return (h);
+}
+
+static void __dsrc_hits_dump(void) __attribute__((destructor));
+static void
+__dsrc_hits_dump(void)
+{
+    FILE *fp;
+    uint64_t sum;
+    u_int i, t;
+    const char *dir;
+    char path[1024];
+
+    if ((dir = getenv("WT_DSRC_HITS_DIR")) == NULL || dir[0] == '\0' || !__dsrc_hits_any)
+        return;
+    (void)snprintf(path, sizeof(path), "%s/hits.%d", dir, (int)getpid());
+    if ((fp = fopen(path, "w")) == NULL)
+        return;
+    (void)pthread_mutex_lock(&__dsrc_hits_lock);
+    for (i = 0; i < WT_DSRC_HIT_KINDS * WT_DSRC_HIT_FIELDS; i++) {
+        for (sum = __dsrc_hits_total[i], t = 0; t < __dsrc_hits_n; t++)
+            sum += __dsrc_hits_live[t][i];
+        if (sum != 0)
+            (void)fprintf(fp, "%u %u %" PRIu64 "\n", i / WT_DSRC_HIT_FIELDS,
+              i % WT_DSRC_HIT_FIELDS, sum);
+    }
+    (void)pthread_mutex_unlock(&__dsrc_hits_lock);
+    (void)fclose(fp);
+}
+#endif
