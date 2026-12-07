@@ -158,11 +158,11 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * This is the history store btree. As part of the checkpointing the data store, we will move
      * the older values into the history store without using any transactions, we shouldn't ignore
      * them for consistency, unless the page was first dirtied after the history store pass started
-     * (see below). The caller only enables that for the local history store; the pass generation
-     * stays zero for the shared history store, which is never skipped. Same goes for disaggregated
-     * storage metadata.
+     * (see below). That is only done for the local history store with fuzzy checkpoints; the pass
+     * generation stays zero for the shared history store, which is never skipped. Same goes for
+     * disaggregated storage metadata.
      */
-    if (is_hs && hs_pass_gen == 0)
+    if (is_hs && (F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT) || hs_pass_gen == 0))
         return (false);
     if (WT_IS_DISAGG_META(session->dhandle))
         return (false);
@@ -463,14 +463,17 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
          * this point can be left for the next checkpoint. A new generation is never zero, which is
          * what disables the skip. The shared history store is deliberately left out: the safety of
          * skipping its pages has not been established for disaggregated storage, so do not extend
-         * this condition to it without that analysis.
+         * this condition to it without that analysis. Precise checkpoints are left out too: there,
+         * eviction reconciles under the checkpoint snapshot and the checkpoint reuses those images,
+         * so eviction also inserts history store content the checkpoint needs, which the skip does
+         * not account for.
          *
          * A generation is used rather than a transaction ID because transaction IDs only advance
          * when new transactions start, and they can stay unchanged for seconds while history store
          * content is still being inserted, for example when application threads are busy with
          * eviction. Pages dirtied before and after this point would then record the same ID.
          */
-        if (is_hs && !WT_IS_SHARED_HS(btree))
+        if (is_hs && !WT_IS_SHARED_HS(btree) && !F_ISSET(conn, WT_CONN_PRECISE_CHECKPOINT))
             hs_pass_gen = __wt_atomic_add_uint64_v(&conn->hs_pass_gen, 1);
 
         /* Add in history store reconciliation for standard files. */

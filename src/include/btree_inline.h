@@ -1287,9 +1287,9 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
          * Read the history store pass generation before the increment below, for the same reason as
          * the oldest running ID: a value read after winning the increment could belong to a pass
          * that started after the page became dirty, and that pass would wrongly treat content
-         * inserted before it started as new.
+         * inserted before it started as new. Only fuzzy checkpoints use it.
          */
-        if (WT_IS_HS(session->dhandle))
+        if (WT_IS_HS(session->dhandle) && !F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT))
             hs_pass_gen = __wt_atomic_load_uint64_v_acquire(&S2C(session)->hs_pass_gen);
     }
 
