@@ -492,11 +492,11 @@ wts_verify_mirrored_truncate(TINFO *tinfo)
     range_begin = tinfo->keyno != 0 ? tinfo->keyno : 1;
     range_end = tinfo->last != 0 ? tinfo->last : NTV(g.base_mirror, RUNS_ROWS);
 
-    /* Verify small ranges always, and 10% of the time verify large ranges. */
-    if ((range_end - range_begin) >= 10000 && mmrand(&tinfo->data_rnd, 0, 10) != 1)
-        return;
-
-    wts_verify_mirrors(g.wts_conn, NULL, tinfo);
+    if ((range_end - range_begin) < 10000)
+        wts_verify_mirrors(g.wts_conn, NULL, tinfo);
+    else if (mmrand(&tinfo->data_rnd, 0, 10) == 1)
+        /* 10% of the time verify large ranges. */
+        wts_verify_mirrors(g.wts_conn, NULL, tinfo);
 }
 
 /*
