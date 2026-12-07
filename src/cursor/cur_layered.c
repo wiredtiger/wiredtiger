@@ -432,8 +432,8 @@ __clayered_assert_stable_mode(WTI_CURSOR_LAYERED *clayered)
 #define CLAYERED_ENTER_ITERATION 0x02u             /* Cursor is performing iteration. */
 #define CLAYERED_ENTER_OPEN_INGEST 0x04u           /* Open and route to the ingest constituent. */
 #define CLAYERED_ENTER_SKIP_STABLE 0x08u /* Follower operation not reading stable up front. */
-#define CLAYERED_ENTER_STEP_DOWN 0x10u   /* Role changed leader -> follower since last access. */
-#define CLAYERED_ENTER_STEP_UP 0x20u     /* Role changed follower -> leader since last access. */
+#define CLAYERED_ENTER_STEP_DOWN 0x10u   /* Now follower after a role change since last access. */
+#define CLAYERED_ENTER_STEP_UP 0x20u     /* Now leader after a role change since last access. */
 /* Any role change since the cursor's last access, including a round trip. */
 #define CLAYERED_ENTER_ROLE_CHANGE (CLAYERED_ENTER_STEP_DOWN | CLAYERED_ENTER_STEP_UP)
 
@@ -500,8 +500,11 @@ __clayered_enter_flags(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
     if (__clayered_skip_stable(clayered, mode, role, follower_blind_remove))
         LF_SET(CLAYERED_ENTER_SKIP_STABLE);
 
-    /* The generation catches a round trip back to the same role while the cursor was idle. */
-    if (role != clayered->last_role || role_gen != clayered->last_role_gen)
+    /*
+     * With the role unchanged, two or more generations mean a round trip happened between uses; one
+     * can be a transition that has bumped the generation but not yet published the role.
+     */
+    if (role != clayered->last_role || role_gen - clayered->last_role_gen >= 2)
         LF_SET(
           role == WTI_CLAYERED_ROLE_LEADER ? CLAYERED_ENTER_STEP_UP : CLAYERED_ENTER_STEP_DOWN);
 

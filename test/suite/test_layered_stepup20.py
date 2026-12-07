@@ -30,10 +30,11 @@ import wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from wtscenario import make_scenarios
 
-# Writes through a cursor left idle across a step-down and step-up are visible to other cursors.
+# A cursor reset after a leader write and left idle through a step-down and step-up writes data
+# that other cursors see.
 @disagg_test_class
 class test_layered_stepup20(wttest.WiredTigerTestCase):
-    uri = 'layered:test_layered_stepup20'
+    uri = f'layered:{__qualname__}'
     base_config = 'precise_checkpoint=true,'
     conn_config = base_config + 'disaggregated=(role="leader")'
 
@@ -53,7 +54,7 @@ class test_layered_stepup20(wttest.WiredTigerTestCase):
 
     def test_idle_cursor_across_round_trip(self):
         node, session = self.conn, self.session
-        other = self.wiredtiger_open('follower',self.extensionsConfig() + ',create,' +
+        other = self.wiredtiger_open('follower', self.extensionsConfig() + ',create,' +
             self.base_config + 'disaggregated=(role="follower")')
         other_session = other.open_session()
         for s in (session, other_session):
