@@ -63,6 +63,10 @@ struct __wt_semaphore {
 #if READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_PTHREAD
 struct __wt_rwlock { /* Read/write lock */
     pthread_rwlock_t lock;
+    /* State queries must not introduce synchronization edges. */
+    wt_shared uint32_t readers_active;  /* Count of active readers */
+    wt_shared uint32_t writers_waiting; /* Count of waiting writers */
+    wt_shared bool writer_active;       /* Active writer */
     bool initialized;
 };
 #elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_WIREDTIGER

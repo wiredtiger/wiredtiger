@@ -35,28 +35,76 @@ struct rwlock_test {
 
 } // namespace
 
-TEST_CASE("Read/write lock reports its uncontended acquisition and release state", "[rwlock]")
+TEST_CASE("Read/write lock state queries track acquisition and release", "[rwlock]")
 {
     rwlock_test test;
 
-    CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
-    CHECK(__wt_try_readlock(test.session, &test.lock) == 0);
-    CHECK(__wt_rwlock_islocked(test.session, &test.lock));
-    __wt_readunlock(test.session, &test.lock);
-    CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
+    SECTION("An unlocked lock has no waiting writer")
+    {
+        CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
+        CHECK_FALSE(__wt_rwlock_writer_waiting(&test.lock));
+    }
 
-    CHECK(__wt_try_writelock(test.session, &test.lock) == 0);
-    CHECK(__wt_rwlock_islocked(test.session, &test.lock));
-    __wt_writeunlock(test.session, &test.lock);
-    CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
+    SECTION("A single reader holds the lock until release")
+    {
+        bool try_lock = GENERATE(false, true);
+        INFO("Acquisition uses " << (try_lock ? "try-read" : "blocking read"));
+        if (try_lock)
+            REQUIRE(__wt_try_readlock(test.session, &test.lock) == 0);
+        else
+            __wt_readlock(test.session, &test.lock);
 
-    __wt_readlock(test.session, &test.lock);
-    CHECK(__wt_rwlock_islocked(test.session, &test.lock));
-    __wt_readunlock(test.session, &test.lock);
-    __wt_writelock(test.session, &test.lock);
-    CHECK(__wt_rwlock_islocked(test.session, &test.lock));
-    __wt_writeunlock(test.session, &test.lock);
-    CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
+        CHECK(__wt_rwlock_islocked(test.session, &test.lock));
+        CHECK_FALSE(__wt_rwlock_writer_waiting(&test.lock));
+
+        __wt_readunlock(test.session, &test.lock);
+        CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
+        CHECK_FALSE(__wt_rwlock_writer_waiting(&test.lock));
+    }
+
+    SECTION("Recursive readers keep the lock held until the last release")
+    {
+        /* Both blocking and try-read acquisitions can recurse without a queued writer. */
+        __wt_readlock(test.session, &test.lock);
+        __wt_readlock(test.session, &test.lock);
+        int ret = __wt_try_readlock(test.session, &test.lock);
+        CHECK(ret == 0);
+        CHECK(__wt_rwlock_islocked(test.session, &test.lock));
+        CHECK_FALSE(__wt_rwlock_writer_waiting(&test.lock));
+
+        /* Release the try-read acquisition; two blocking acquisitions remain. */
+        if (ret == 0)
+            __wt_readunlock(test.session, &test.lock);
+        CHECK(__wt_rwlock_islocked(test.session, &test.lock));
+        CHECK_FALSE(__wt_rwlock_writer_waiting(&test.lock));
+
+        /* Release the second acquisition; the original reader still holds the lock. */
+        __wt_readunlock(test.session, &test.lock);
+        CHECK(__wt_rwlock_islocked(test.session, &test.lock));
+        CHECK_FALSE(__wt_rwlock_writer_waiting(&test.lock));
+
+        /* Release the original acquisition; the lock is now unlocked. */
+        __wt_readunlock(test.session, &test.lock);
+        CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
+        CHECK_FALSE(__wt_rwlock_writer_waiting(&test.lock));
+    }
+
+    SECTION("A writer holds the lock until release")
+    {
+        bool try_lock = GENERATE(false, true);
+        INFO("Acquisition uses " << (try_lock ? "try-write" : "blocking write"));
+        if (try_lock)
+            REQUIRE(__wt_try_writelock(test.session, &test.lock) == 0);
+        else
+            __wt_writelock(test.session, &test.lock);
+
+        /* The writer-waiting hint is not defined for callers holding a write lock. */
+        CHECK(__wt_rwlock_islocked(test.session, &test.lock));
+
+        __wt_writeunlock(test.session, &test.lock);
+        CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
+        CHECK_FALSE(__wt_rwlock_writer_waiting(&test.lock));
+    }
 }
 
 TEST_CASE("Read/write lock excludes writers from overlapping critical sections", "[rwlock]")
@@ -130,50 +178,43 @@ TEST_CASE("Read/write lock excludes writers from overlapping critical sections",
     CHECK(value == iterations * (second_writer ? 2 : 1));
 }
 
-TEST_CASE("Read lock admits another reader but rejects an exclusive try lock", "[rwlock]")
+TEST_CASE("Read/write lock try-lock availability depends on the current holder", "[rwlock]")
 {
     rwlock_test test;
     WT_SESSION_IMPL *other = test.connection.create_session();
     int reader_ret = WT_ERROR, writer_ret = WT_ERROR;
 
-    __wt_readlock(test.session, &test.lock);
-    std::thread worker([&] {
+    auto try_locks = [&] {
         reader_ret = __wt_try_readlock(other, &test.lock);
         if (reader_ret == 0)
             __wt_readunlock(other, &test.lock);
         writer_ret = __wt_try_writelock(other, &test.lock);
         if (writer_ret == 0)
             __wt_writeunlock(other, &test.lock);
-    });
-    worker.join();
-    __wt_readunlock(test.session, &test.lock);
+    };
 
-    CHECK(reader_ret == 0);
-    CHECK(writer_ret == EBUSY);
-    CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
-}
+    SECTION("A reader admits another reader but rejects a writer")
+    {
+        __wt_readlock(test.session, &test.lock);
+        std::thread worker(try_locks);
+        worker.join();
+        __wt_readunlock(test.session, &test.lock);
 
-TEST_CASE(
-  "Read/write lock rejects shared and exclusive try locks while a writer holds it", "[rwlock]")
-{
-    rwlock_test test;
-    WT_SESSION_IMPL *other = test.connection.create_session();
-    int reader_ret = WT_ERROR, writer_ret = WT_ERROR;
+        CHECK(reader_ret == 0);
+        CHECK(writer_ret == EBUSY);
+    }
 
-    __wt_writelock(test.session, &test.lock);
-    std::thread worker([&] {
-        reader_ret = __wt_try_readlock(other, &test.lock);
-        if (reader_ret == 0)
-            __wt_readunlock(other, &test.lock);
-        writer_ret = __wt_try_writelock(other, &test.lock);
-        if (writer_ret == 0)
-            __wt_writeunlock(other, &test.lock);
-    });
-    worker.join();
-    __wt_writeunlock(test.session, &test.lock);
+    SECTION("A writer rejects both readers and writers")
+    {
+        __wt_writelock(test.session, &test.lock);
+        std::thread worker(try_locks);
+        worker.join();
+        __wt_writeunlock(test.session, &test.lock);
 
-    CHECK(reader_ret == EBUSY);
-    CHECK(writer_ret == EBUSY);
+        CHECK(reader_ret == EBUSY);
+        CHECK(writer_ret == EBUSY);
+    }
+
     CHECK_FALSE(__wt_rwlock_islocked(test.session, &test.lock));
 }
 
@@ -215,19 +256,30 @@ TEST_CASE("Tracked read/write lock counts uncontended writer acquisitions", "[rw
 }
 #endif
 
-TEST_CASE("Read/write lock destruction consumes the caller's retained write lock", "[rwlock]")
+TEST_CASE("Read/write locks can be initialized again after destruction", "[rwlock]")
 {
     connection_wrapper connection("WT_TEST_RWLOCK_DESTROY", "create");
     WT_SESSION_IMPL *session = connection.create_session();
     WT_RWLOCK lock{};
 
     REQUIRE(__wt_rwlock_init(session, &lock) == 0);
-    __wt_writelock(session, &lock);
-    CHECK(__wt_rwlock_islocked(session, &lock));
+
+    SECTION("Destroy an unlocked lock")
+    {
+        CHECK_FALSE(__wt_rwlock_islocked(session, &lock));
+    }
+
+    SECTION("Destroy a lock retained for writing")
+    {
+        __wt_writelock(session, &lock);
+        CHECK(__wt_rwlock_islocked(session, &lock));
+    }
+
     __wt_rwlock_destroy(session, &lock);
 
+    /* Both destruction paths leave the storage reusable for a fresh lock. */
     REQUIRE(__wt_rwlock_init(session, &lock) == 0);
-    CHECK(__wt_try_writelock(session, &lock) == 0);
+    REQUIRE(__wt_try_writelock(session, &lock) == 0);
     __wt_writeunlock(session, &lock);
     __wt_rwlock_destroy(session, &lock);
 }

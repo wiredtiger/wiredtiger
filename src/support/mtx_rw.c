@@ -90,16 +90,21 @@
 
 #if READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_PTHREAD
 
+#ifndef __GLIBC__
+#error The pthread read/write lock implementation requires glibc
+#endif
+
 /*
  * __rwlock_check --
- *     Report an unexpected pthread read/write lock error.
+ *     Panic and abort on an unexpected pthread read/write lock error.
  */
-static int
+static void
 __rwlock_check(WT_SESSION_IMPL *session, int ret, const char *operation)
 {
-    if (ret != 0)
-        return (__wt_panic(session, ret, "%s", operation));
-    return (0);
+    if (ret != 0) {
+        WT_IGNORE_RET(__wt_panic(session, ret, "%s", operation));
+        __wt_abort(session);
+    }
 }
 
 /*
@@ -109,8 +114,21 @@ __rwlock_check(WT_SESSION_IMPL *session, int ret, const char *operation)
 int
 __wt_rwlock_init(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 {
+    pthread_rwlockattr_t attr;
+
     l->initialized = false;
-    WT_RET(__rwlock_check(session, pthread_rwlock_init(&l->lock, NULL), "pthread_rwlock_init"));
+    __wt_atomic_store_uint32_relaxed(&l->readers_active, 0);
+    __wt_atomic_store_uint32_relaxed(&l->writers_waiting, 0);
+    __wt_atomic_store_bool_relaxed(&l->writer_active, false);
+
+    /* Match the production lock's refusal to admit readers behind a queued writer. */
+    __rwlock_check(session, pthread_rwlockattr_init(&attr), "pthread_rwlockattr_init");
+    __rwlock_check(session,
+      pthread_rwlockattr_setkind_np(&attr, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP),
+      "pthread_rwlockattr_setkind_np");
+    __rwlock_check(session, pthread_rwlock_init(&l->lock, &attr), "pthread_rwlock_init");
+    __rwlock_check(session, pthread_rwlockattr_destroy(&attr), "pthread_rwlockattr_destroy");
+
     l->initialized = true;
     return (0);
 }
@@ -123,11 +141,16 @@ void
 __wt_rwlock_destroy(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 {
     if (l->initialized) {
-        /* Other users must be quiesced; consume any write lock retained by the caller. */
-        if (__wt_rwlock_islocked(session, l))
+
+        /*
+         * FIXME-WT-19329: glibc currently tolerates destruction with outstanding read locks,
+         * although POSIX defines this as undefined behavior. Audit retained read and write
+         * acquisitions at teardown and determine whether to accommodate them here or fix the
+         * callers.
+         */
+        if (__wt_atomic_load_bool_relaxed(&l->writer_active))
             __wt_writeunlock(session, l);
-        WT_IGNORE_RET(
-          __rwlock_check(session, pthread_rwlock_destroy(&l->lock), "pthread_rwlock_destroy"));
+        __rwlock_check(session, pthread_rwlock_destroy(&l->lock), "pthread_rwlock_destroy");
         l->initialized = false;
     }
 }
@@ -143,7 +166,9 @@ __wt_try_readlock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 
     if (ret == EBUSY || ret == EAGAIN)
         return (__wt_set_return(session, EBUSY));
-    return (__rwlock_check(session, ret, "pthread_rwlock_tryrdlock"));
+    __rwlock_check(session, ret, "pthread_rwlock_tryrdlock");
+    __wt_atomic_add_uint32_relaxed(&l->readers_active, 1);
+    return (0);
 }
 
 /*
@@ -153,8 +178,8 @@ __wt_try_readlock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 void
 __wt_readlock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 {
-    WT_IGNORE_RET(
-      __rwlock_check(session, pthread_rwlock_rdlock(&l->lock), "pthread_rwlock_rdlock"));
+    __rwlock_check(session, pthread_rwlock_rdlock(&l->lock), "pthread_rwlock_rdlock");
+    __wt_atomic_add_uint32_relaxed(&l->readers_active, 1);
 }
 
 /*
@@ -164,8 +189,8 @@ __wt_readlock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 void
 __wt_readunlock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 {
-    WT_IGNORE_RET(
-      __rwlock_check(session, pthread_rwlock_unlock(&l->lock), "pthread_rwlock_unlock"));
+    __wt_atomic_sub_uint32_relaxed(&l->readers_active, 1);
+    __rwlock_check(session, pthread_rwlock_unlock(&l->lock), "pthread_rwlock_unlock");
 }
 
 /*
@@ -179,7 +204,9 @@ __wt_try_writelock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 
     if (ret == EBUSY)
         return (__wt_set_return(session, ret));
-    return (__rwlock_check(session, ret, "pthread_rwlock_trywrlock"));
+    __rwlock_check(session, ret, "pthread_rwlock_trywrlock");
+    __wt_atomic_store_bool_relaxed(&l->writer_active, true);
+    return (0);
 }
 
 /*
@@ -189,8 +216,10 @@ __wt_try_writelock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 void
 __wt_writelock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 {
-    WT_IGNORE_RET(
-      __rwlock_check(session, pthread_rwlock_wrlock(&l->lock), "pthread_rwlock_wrlock"));
+    __wt_atomic_add_uint32_relaxed(&l->writers_waiting, 1);
+    __rwlock_check(session, pthread_rwlock_wrlock(&l->lock), "pthread_rwlock_wrlock");
+    __wt_atomic_store_bool_relaxed(&l->writer_active, true);
+    __wt_atomic_sub_uint32_relaxed(&l->writers_waiting, 1);
 }
 
 /*
@@ -200,8 +229,8 @@ __wt_writelock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 void
 __wt_writeunlock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 {
-    WT_IGNORE_RET(
-      __rwlock_check(session, pthread_rwlock_unlock(&l->lock), "pthread_rwlock_unlock"));
+    __wt_atomic_store_bool_relaxed(&l->writer_active, false);
+    __rwlock_check(session, pthread_rwlock_unlock(&l->lock), "pthread_rwlock_unlock");
 }
 
 /*
@@ -211,19 +240,14 @@ __wt_writeunlock(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 bool
 __wt_rwlock_islocked(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 {
-    WT_DECL_RET;
+    WT_UNUSED(session);
 
     if (!l->initialized)
         return (false);
-    ret = pthread_rwlock_trywrlock(&l->lock);
-    if (ret == 0) {
-        WT_IGNORE_RET(
-          __rwlock_check(session, pthread_rwlock_unlock(&l->lock), "pthread_rwlock_unlock"));
-        return (false);
-    }
-    if (ret != EBUSY && ret != EDEADLK)
-        WT_IGNORE_RET(__rwlock_check(session, ret, "pthread_rwlock_trywrlock"));
-    return (true);
+    /* Include waiting writers to match the production implementation's behavior. */
+    return (__wt_atomic_load_uint32_relaxed(&l->readers_active) != 0 ||
+      __wt_atomic_load_uint32_relaxed(&l->writers_waiting) != 0 ||
+      __wt_atomic_load_bool_relaxed(&l->writer_active));
 }
 
 #elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_WIREDTIGER
