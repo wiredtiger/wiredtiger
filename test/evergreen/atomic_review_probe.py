@@ -7,3 +7,4 @@
 # See the file LICENSE for redistribution information.
 
 # __wt_atomic_add32: detect this comment without changing atomic operations.
+# Exercise the outstanding individual review request.
