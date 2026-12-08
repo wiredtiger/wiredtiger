@@ -11,7 +11,7 @@
  * This file unit tests block manager functions relating to packing and unpacking address cookies.
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <iostream>
 #include <vector>
 

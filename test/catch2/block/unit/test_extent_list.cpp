@@ -13,7 +13,7 @@
 
 #include <memory>
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 
 #include "block/utils_extlist.h"
 #include "wt_internal.h"

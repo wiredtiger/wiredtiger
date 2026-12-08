@@ -8,7 +8,7 @@
 
 #include "utils_extlist.h"
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <cstdio>
 #include <iomanip>
 #include <sstream>

@@ -6,7 +6,7 @@
  * See the file LICENSE for redistribution information.
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include "wt_internal.h"
 #include "wrappers/connection_wrapper.h"
 #include "sub_level_error/utils_sub_level_error.h"

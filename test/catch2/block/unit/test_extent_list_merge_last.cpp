@@ -15,7 +15,7 @@
  * is left pointing at an extent owned by the source list, which the caller then frees.
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <memory>
 
 #include "test_util.h"

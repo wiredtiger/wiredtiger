@@ -15,7 +15,7 @@
  * walk it replaces is kept here as the reference the by-size implementation is compared against.
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <memory>
 #include <random>
 #include <vector>

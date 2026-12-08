@@ -7,7 +7,7 @@
  */
 
 /* Unit tests for __rec_upd_select function */
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <vector>
 #include "wrappers/mock_session.h"
 extern "C" {
