@@ -381,18 +381,20 @@ snap_verify(TINFO *tinfo, SNAP_OPS *snap)
     callback.key = key;
     callback.keyno = keyno;
 
+    /*
+     * The search hook fires on every btree search the session does. A file cursor does a single
+     * btree search of its own and that result is final, so verify inside the hook, where the page
+     * is still held for the dump on a mismatch. A layered cursor instead searches its ingest and
+     * stable constituents, and neither search on its own gives the result: a miss in ingest only
+     * means stable is searched next. Verify a layered cursor once its own search returns.
+     */
     if (WT_PREFIX_MATCH(cursor->internal_uri, "file:")) {
-        /* Verify before a failed search can release the page needed for the dump. */
         CUR2S(cursor)->format_private = snap_verify_callback;
         CUR2S(cursor)->format_private_arg = &callback;
         ret = read_op(cursor, SEARCH, NULL);
         CUR2S(cursor)->format_private = NULL;
         CUR2S(cursor)->format_private_arg = NULL;
     } else {
-        /*
-         * The search hook only fires on btree cursors, and a layered cursor's result merges its
-         * constituents, so check the result once the search returns.
-         */
         ret = read_op(cursor, SEARCH, NULL);
         snap_verify_result(&callback, ret);
     }
