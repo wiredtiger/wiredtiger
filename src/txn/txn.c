@@ -2268,11 +2268,11 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
         candidate_durable_timestamp = txn->time_point.commit_timestamp;
 
     /*
-     * Leaving the global table makes the updates visible to new snapshots, and the snapshot
-     * generation advances after that. Announce the transaction across both steps so a snapshot
-     * built in between is rebuilt, see __txn_get_snapshot_int. A prepared transaction left the
-     * table at prepare and made its updates visible as they were resolved above; widen that window
-     * for testing, it is not announced.
+     * Releasing the transaction removes its ID from the global table, which is what makes the
+     * updates visible to new snapshots, and the snapshot generation advances after that. Announce
+     * the transaction across both steps so a snapshot built in between is rebuilt, see
+     * __txn_get_snapshot_int. A prepared transaction left the table at prepare and made its updates
+     * visible as they were resolved above; widen that window for testing, it is not announced.
      */
     tsp.tv_sec = 2;
     tsp.tv_nsec = 0;

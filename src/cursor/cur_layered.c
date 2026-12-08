@@ -1361,9 +1361,13 @@ __clayered_update_state(
      * cursor's cached position and value may be stale. Clear the iteration flags to force a
      * re-search under the new context, including from a retained prepare-blocked key.
      *
-     * A reader ignoring prepared updates also sees a prepared transaction's updates appear as they
-     * are resolved by its commit, which changes no snapshot and advances the generation only once
-     * resolution is complete. Such a reader cannot trust a parked position across any new snapshot.
+     * A prepared transaction's commit makes its updates visible as they are resolved, which changes
+     * no snapshot, the ID left the global table at prepare, and advances the generation only after
+     * resolution. A normal reader never parks past a prepared update: it stalls on the prepare
+     * conflict and rechecks the key. A reader ignoring prepared updates skips the key and parks
+     * beyond it, so it cannot trust a parked position across any new snapshot. The build count is
+     * only used there: autocommit rebuilds the snapshot on every operation, and the generation is
+     * what stays equal across those rebuilds when nothing was published.
      */
     if (clayered->snapshot_gen != snapshot_gen || clayered->read_timestamp != read_timestamp ||
       clayered->txn_mod_count != txn_mod_count ||
