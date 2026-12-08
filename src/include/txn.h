@@ -193,6 +193,13 @@ struct __wt_txn_global {
      */
     wt_shared volatile uint64_t oldest_id;
 
+    /*
+     * Transactions between making their updates visible and advancing the snapshot generation. A
+     * snapshot built while this is non-zero may see the updates under the old generation, so the
+     * build is retried.
+     */
+    wt_shared uint32_t snapshot_publishing;
+
     wt_shared wt_timestamp_t durable_timestamp;
     /*
      * All accesses are relaxed: the value never orders other memory. Writers and the in-engine
@@ -432,6 +439,7 @@ struct __wt_txn {
 
     /* Snapshot data. */
     WT_TXN_SNAPSHOT snapshot_data;
+    uint64_t snapshot_builds; /* Count of snapshots built, to detect a rebuild */
 
     /*
      * When eviction reconciles a page using the published checkpoint snapshot, the page can be

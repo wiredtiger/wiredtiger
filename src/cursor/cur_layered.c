@@ -16,7 +16,7 @@ static int __clayered_lookup(WTI_CLAYERED_OP *, WT_ITEM *);
 static int __clayered_open_ingest(WT_SESSION_IMPL *, WTI_CURSOR_LAYERED *, WT_CURSOR **);
 static int __clayered_reset_cursors(WTI_CURSOR_LAYERED *, bool);
 static int __clayered_search_near(WT_CURSOR *, int *);
-static int __clayered_update_state(WTI_CURSOR_LAYERED *, WTI_CLAYERED_OP_MODE, WTI_CLAYERED_ROLE);
+static void __clayered_update_state(WTI_CURSOR_LAYERED *, WTI_CLAYERED_OP_MODE, WTI_CLAYERED_ROLE);
 
 /* Operations passed to __clayered_put. */
 typedef enum {
@@ -741,7 +741,7 @@ restart:
      */
     __wt_txn_cursor_op(session);
 
-    WT_RET(__clayered_update_state(clayered, mode, role));
+    __clayered_update_state(clayered, mode, role);
     __clayered_assert_stable_mode(clayered);
 
     __clayered_op_init(clayered, op, flags, mode, role);
@@ -1336,51 +1336,18 @@ err:
 }
 
 /*
- * __clayered_snapshot_changed --
- *     Compare the transaction's snapshot with the one recorded on the last access and record the
- *     current one, returning whether they differ.
- */
-static int
-__clayered_snapshot_changed(WTI_CURSOR_LAYERED *clayered, bool *changedp)
-{
-    WT_SESSION_IMPL *const session = CUR2S(clayered);
-    WT_TXN_SNAPSHOT *const last = &clayered->snapshot;
-    const WT_TXN_SNAPSHOT *const snap = &session->txn->snapshot_data;
-    const bool has_snapshot = F_ISSET(session->txn, WT_TXN_HAS_SNAPSHOT);
-    const uint64_t snap_max = has_snapshot ? snap->snap_max : WT_TXN_NONE;
-    const uint64_t snap_min = has_snapshot ? snap->snap_min : WT_TXN_NONE;
-    const uint32_t count = has_snapshot ? snap->snapshot_count : 0;
-    const size_t bytes = count * sizeof(uint64_t);
-
-    *changedp = last->snap_max != snap_max || last->snap_min != snap_min ||
-      last->snapshot_count != count ||
-      (count != 0 && memcmp(last->snapshot, snap->snapshot, bytes) != 0);
-    if (!*changedp)
-        return (0);
-
-    if (count != 0) {
-        WT_RET(__wt_realloc_def(session, &clayered->snapshot_alloc, count, &last->snapshot));
-        memcpy(last->snapshot, snap->snapshot, bytes);
-    }
-    last->snap_max = snap_max;
-    last->snap_min = snap_min;
-    last->snapshot_count = count;
-    return (0);
-}
-
-/*
  * __clayered_update_state --
  *     Validate and update cursor state and refresh the transaction context.
  */
-static int
+static void
 __clayered_update_state(
   WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode, WTI_CLAYERED_ROLE role)
 {
     WT_SESSION_IMPL *const session = CUR2S(clayered);
     const WT_TXN_SHARED *const txn_shared = WT_SESSION_TXN_SHARED(session);
-    bool snapshot_changed;
 
     const uint64_t snapshot_gen = __wt_session_gen(session, WT_GEN_HAS_SNAPSHOT);
+    const uint64_t snapshot_builds = session->txn->snapshot_builds;
     const uint64_t read_timestamp = txn_shared != NULL ? txn_shared->read_timestamp : WT_TS_NONE;
     const uint32_t txn_mod_count = session->txn->mod_count;
 
@@ -1394,21 +1361,20 @@ __clayered_update_state(
      * cursor's cached position and value may be stale. Clear the iteration flags to force a
      * re-search under the new context, including from a retained prepare-blocked key.
      *
-     * The snapshot generation alone cannot identify the snapshot: commit and prepare leave the
-     * global table before advancing the generation, so a snapshot built in between sees their
-     * updates under the old generation. Compare the snapshot contents as well, which decide
-     * visibility by transaction ID. The generation still matters: committing a prepared transaction
-     * changes what an ignore-prepare reader sees without changing any snapshot.
+     * A reader ignoring prepared updates also sees a prepared transaction's updates appear as they
+     * are resolved by its commit, which changes no snapshot and advances the generation only once
+     * resolution is complete. Such a reader cannot trust a parked position across any new snapshot.
      */
-    WT_RET(__clayered_snapshot_changed(clayered, &snapshot_changed));
-    if (snapshot_changed || clayered->snapshot_gen != snapshot_gen ||
-      clayered->read_timestamp != read_timestamp || clayered->txn_mod_count != txn_mod_count)
+    if (clayered->snapshot_gen != snapshot_gen || clayered->read_timestamp != read_timestamp ||
+      clayered->txn_mod_count != txn_mod_count ||
+      (clayered->snapshot_builds != snapshot_builds &&
+        F_ISSET(session->txn, WT_TXN_IGNORE_PREPARE)))
         __clayered_clear_iteration_context(clayered);
 
     clayered->snapshot_gen = snapshot_gen;
+    clayered->snapshot_builds = snapshot_builds;
     clayered->read_timestamp = read_timestamp;
     clayered->last_role = role;
-    return (0);
 }
 
 /*
@@ -4271,7 +4237,6 @@ __clayered_close_int(WT_CURSOR *cursor)
     WT_TRET(__clayered_close_cursors(clayered));
 
     __wt_buf_free(session, &clayered->prepare_blocked_key);
-    __wt_free(session, clayered->snapshot.snapshot);
     __wt_cursor_close(cursor);
 
     if (session->dhandle != NULL) {

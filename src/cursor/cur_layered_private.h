@@ -42,8 +42,7 @@ struct __wti_cursor_layered {
     u_int next_random_sample_size;
     uint32_t txn_mod_count;              /* Transaction modification count after last access */
     uint64_t snapshot_gen;               /* Snapshot generation on last access */
-    WT_TXN_SNAPSHOT snapshot;            /* Transaction snapshot on last access */
-    size_t snapshot_alloc;               /* Bytes allocated for the snapshot copy */
+    uint64_t snapshot_builds;            /* Snapshots built by the session on last access */
     uint64_t read_timestamp;             /* Read timestamp on last access */
     uint64_t stable_checkpoint_meta_lsn; /* Checkpoint LSN stable cursor is on */
     WTI_CLAYERED_ROLE last_role;         /* Last-observed leader/follower role (change-detection) */

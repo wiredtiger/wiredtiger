@@ -29,11 +29,12 @@
 
 from contextlib import closing
 import threading, time, wiredtiger, wttest
+from wiredtiger import stat
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from wtscenario import make_scenarios
 
-# A positioned follower walk notices a commit or prepare whose updates became visible to its new
-# snapshot before the snapshot generation advanced.
+# A positioned follower walk notices a commit, a prepare, or a prepared transaction's commit whose
+# updates became visible to its new snapshot before the snapshot generation advanced.
 @disagg_test_class
 class test_layered_cursor37(wttest.WiredTigerTestCase):
     conn_config = 'disaggregated=(role="leader")'
@@ -44,9 +45,12 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
         ('forward', dict(forward=True, visited=[100, 300, 340], inserted=345)),
         ('backward', dict(forward=False, visited=[600, 400, 360], inserted=355)),
     ]
+    # The racing transaction commits an insert, prepares a remove, or commits an insert it prepared
+    # before the walk started; the last is only visible to a reader ignoring prepared updates.
     resolutions = [
-        ('commit', dict(prepare=False)),
-        ('prepare', dict(prepare=True)),
+        ('commit', dict(prepare=False, prepared_commit=False)),
+        ('prepare', dict(prepare=True, prepared_commit=False)),
+        ('prepared_commit', dict(prepare=False, prepared_commit=True)),
     ]
     scenarios = make_scenarios(disagg_storages, directions, resolutions)
 
@@ -56,10 +60,21 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
                 for key in keys:
                     cursor[key] = 'value'
 
-    # The racing transaction either commits an insert or prepares a remove. With the timing stress
-    # enabled it leaves the global table, then waits before advancing the snapshot generation.
+    def prepare_insert(self, session):
+        with closing(session.open_cursor(self.uri)) as cursor:
+            session.begin_transaction()
+            cursor[self.inserted] = 'value'
+        session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(30) +
+                                    ',prepared_id=' + self.prepared_id_str(1))
+
+    # Resolve the racing transaction. With the timing stress enabled its updates become visible,
+    # then it waits before advancing the snapshot generation.
     def race(self, session):
         try:
+            if self.prepared_commit:
+                session.commit_transaction('commit_timestamp=' + self.timestamp_str(30) +
+                                           ',durable_timestamp=' + self.timestamp_str(30))
+                return
             with closing(session.open_cursor(self.uri)) as cursor:
                 session.begin_transaction()
                 if self.prepare:
@@ -76,7 +91,7 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
     # Search for the racing transaction's update with a fresh snapshot: a prepare conflict or a hit
     # means it has become visible.
     def race_visible(self, session, cursor):
-        session.begin_transaction()
+        session.begin_transaction(self.txn_config)
         try:
             cursor.set_key(350 if self.prepare else self.inserted)
             try:
@@ -111,16 +126,21 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
         race_session = conn_follow.open_session()
         probe_session = conn_follow.open_session()
         self.race_error = None
+        self.txn_config = 'ignore_prepare=true' if self.prepared_commit else None
+        if self.prepared_commit:
+            self.prepare_insert(race_session)
         with closing(session_follow.open_cursor(self.uri)) as cursor:
             step = cursor.next if self.forward else cursor.prev
-            session_follow.begin_transaction()
+            session_follow.begin_transaction(self.txn_config)
             for key in self.visited:
                 self.assertEqual(step(), 0)
                 self.assertEqual(cursor.get_key(), key)
 
             # A read-only commit leaves the cursor positioned, and the next step builds a new
-            # snapshot.
+            # snapshot, either for the autocommit step or for a new transaction.
             session_follow.commit_transaction()
+            if self.prepared_commit:
+                session_follow.begin_transaction(self.txn_config)
 
             conn_follow.reconfigure('timing_stress_for_test=[txn_snapshot_gen_delay]')
             racer = threading.Thread(target=self.race, args=(race_session,))
@@ -140,7 +160,16 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
             conn_follow.reconfigure('timing_stress_for_test=[]')
             self.assertIsNone(self.race_error)
 
+            # A snapshot built while the racing transaction was between making its updates visible
+            # and advancing the snapshot generation is rebuilt. A prepared transaction's commit
+            # makes its updates visible earlier, outside that window.
+            if not self.prepared_commit:
+                with closing(session_follow.open_cursor('statistics:')) as stat_cursor:
+                    self.assertGreater(stat_cursor[stat.conn.txn_snapshot_publish_retry][2], 0)
+
             if self.prepare:
                 race_session.rollback_transaction()
             self.assertEqual(step(), 0)
             self.assertEqual(cursor.get_key(), 350)
+            if self.prepared_commit:
+                session_follow.rollback_transaction()
