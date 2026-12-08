@@ -284,16 +284,24 @@ done:
 }
 
 /*
+ * timestamp_should_sync_on_shutdown --
+ *     Return whether shutdown will reset the workers' commit timestamps.
+ */
+static bool
+timestamp_should_sync_on_shutdown(void)
+{
+    return (g.transaction_timestamps_config && !GV(RUNS_PREDICTABLE_REPLAY) &&
+      F_ISSET((WT_CONNECTION_IMPL *)g.wts_conn, WT_CONN_PRECISE_CHECKPOINT));
+}
+
+/*
  * timestamp_advance_stable_for_shutdown --
  *     Advance stable for eviction after the workers and timestamp thread stop.
  */
 static void
 timestamp_advance_stable_for_shutdown(WT_SESSION *session)
 {
-    const bool precise_checkpoint =
-      F_ISSET((WT_CONNECTION_IMPL *)g.wts_conn, WT_CONN_PRECISE_CHECKPOINT);
-
-    if (!g.transaction_timestamps_config || GV(RUNS_PREDICTABLE_REPLAY) || !precise_checkpoint)
+    if (!timestamp_should_sync_on_shutdown())
         return;
 
     timestamp_sync_threads_commit_ts();
@@ -1871,6 +1879,13 @@ loop_exit:
         testutil_check(session->close(session, NULL));
     tinfo->session = NULL;
     memset(tinfo->cursors, 0, WT_MAX(ntables, 1) * sizeof(tinfo->cursors[0]));
+
+    /*
+     * This worker can no longer commit. Use the maximum timestamp so its last commit cannot pin
+     * stable while other workers finish. Shutdown resets all slots before the next run.
+     */
+    if (timestamp_should_sync_on_shutdown())
+        __wt_atomic_store_uint64_release(&tinfo->commit_ts, WT_TS_MAX);
 
     tinfo->state = TINFO_COMPLETE;
     return (WT_THREAD_RET_VALUE);
