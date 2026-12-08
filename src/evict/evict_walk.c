@@ -989,8 +989,8 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
      */
 #define WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD \
     0.9 /* Cache usage below 90% of the eviction trigger threshold is considered low pressure */
-    if (__wt_conn_is_disagg(session) && !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) &&
-      !__wt_btree_is_outdated_disagg(session) && !F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) &&
+    if (__wt_conn_is_disagg(session) && !F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) &&
+      !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) && !__wt_btree_is_outdated_disagg(session) &&
       __wt_atomic_load_uint32_relaxed(&page->modify->page_state) < WT_EVICT_MODIFY_COUNT_MIN) {
         double pct_dirty = 0.0, pct_updates = 0.0;
         bool high_pressure = false;
