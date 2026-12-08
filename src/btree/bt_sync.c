@@ -206,7 +206,7 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * dirtied, means the page is written.
      */
     if (is_hs) {
-        if (__wt_atomic_load_uint64_relaxed(&mod->first_dirty_hs_pass_gen) == hs_pass_gen) {
+        if (__wt_atomic_load_uint64_relaxed(&mod->first_dirty.hs_pass_gen) == hs_pass_gen) {
             WT_STAT_CONN_INCR(session, checkpoint_hs_pages_skipped_new_dirty);
             return (true);
         }
@@ -217,7 +217,7 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * If the checkpoint's snapshot does not include the first dirty update on the page, there is no
      * content for this checkpoint to write and we can skip it.
      */
-    if (txn->snapshot_data.snap_max < __wt_tsan_suppress_load_uint64(&mod->first_dirty_txn))
+    if (txn->snapshot_data.snap_max < __wt_tsan_suppress_load_uint64(&mod->first_dirty.txn))
         return (true);
 
     /*

@@ -387,15 +387,16 @@ struct __wt_ovfl_track {
  *	When a page is modified, there's additional information to maintain.
  */
 struct __wt_page_modify {
-    /* The first unwritten transaction ID (approximate). */
-    wt_shared uint64_t first_dirty_txn;
-
     /*
-     * The history store pass generation when the page last went from clean to dirty. Only set for
-     * history store pages; zero, also set by a split, is never a pass generation, so such a page is
-     * always written.
+     * When the page last went from clean to dirty. A tree only ever uses one of the fields: history
+     * store pages record the history store pass generation, where zero, also set by a split, is
+     * never a pass generation, so such a page is always written. All other pages record the first
+     * unwritten transaction ID (approximate).
      */
-    wt_shared uint64_t first_dirty_hs_pass_gen;
+    union {
+        wt_shared uint64_t txn;
+        wt_shared uint64_t hs_pass_gen;
+    } first_dirty;
 
     /* The transaction state as of the last eviction attempt, successful or not. */
     uint64_t rec_evict_attempt_pass_gen;
