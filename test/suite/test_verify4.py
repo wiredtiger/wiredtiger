@@ -31,9 +31,10 @@ from wiredtiger import stat
 
 # test_verify4.py
 #    Opening a non-disaggregated connection with verify_metadata=true must verify the
-#    history store.
+#    history store, and the history store can be verified directly after a checkpoint.
 class test_verify4(wttest.WiredTigerTestCase):
     conn_config = 'statistics=(all)'
+    hs_uri = 'file:WiredTigerHS.wt'
     uri = 'table:verify_metadata_hs'
 
     def test_verify_metadata_checks_history_store(self):
@@ -65,3 +66,9 @@ class test_verify4(wttest.WiredTigerTestCase):
         # verification must check the table against it.
         self.reopen_conn(config=self.conn_config + ',verify_metadata=true')
         self.assertStatGreaterSoon(stat.conn.session_hs_verify_btrees_checked, 0)
+
+    @wttest.skip_for_hook("disagg", "We cannot access shared tables data directly")
+    def test_verify_history_store_after_checkpoint(self):
+        self.assertEqual(self.session.verify(self.hs_uri), 0)
+        self.session.checkpoint('force=true')
+        self.assertEqual(self.session.verify(self.hs_uri), 0)
