@@ -410,7 +410,10 @@ table_verify_mirror(
         if (last_failures == failures && (base->type == ROW || table->type == ROW))
             last_match = base_keyno;
 
-        /* Count compared rows rather than key numbers, which can skip deleted rows. */
+        /*
+         * Periodic advances are a performance optimization to reduce how long a large scan holds
+         * back the stable timestamp.
+         */
         if (advance_commit_ts && ++rows_checked == WT_THOUSAND) {
             verify_advance_commit_ts(tinfo);
             rows_checked = 0;
