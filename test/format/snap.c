@@ -179,11 +179,9 @@ snap_track(TINFO *tinfo, thread_op op)
 
     switch (op) {
     case READ:
-        /* Record the returned version's durable timestamp on runs that roll back to stable. */
-        if (tinfo->repeatable_reads && !g.disagg_storage_config && !GV(PRECISE_CHECKPOINT)) {
-            testutil_assert(WT_PREFIX_MATCH(tinfo->cursor->internal_uri, "file:"));
+        /* Only a file cursor exposes the durable timestamp of the version it returned. */
+        if (WT_PREFIX_MATCH(tinfo->cursor->internal_uri, "file:"))
             snap->durable_ts = ((WT_CURSOR_BTREE *)tinfo->cursor)->upd_value->tw.durable_start_ts;
-        }
         testutil_check(__wt_buf_set(NULL, &snap->value, tinfo->value->data, tinfo->value->size));
         break;
     case INSERT:
@@ -218,6 +216,7 @@ snap_track(TINFO *tinfo, thread_op op)
 typedef struct {
     SNAP_OPS *snap;
     TABLE *table;
+    TINFO *tinfo;
     WT_CURSOR *cursor;
     WT_ITEM *key;
     uint64_t keyno;
@@ -232,8 +231,9 @@ snap_verify_result(SEARCH_CALLBACK *callback, int ret)
 {
     SNAP_OPS *snap;
     TABLE *table;
+    TINFO *tinfo;
     WT_CURSOR *cursor;
-    WT_ITEM *key, value;
+    WT_ITEM *key, *value;
     uint64_t keyno;
     bool file_cursor;
 
@@ -243,16 +243,18 @@ snap_verify_result(SEARCH_CALLBACK *callback, int ret)
 
     snap = callback->snap;
     table = callback->table;
+    tinfo = callback->tinfo;
     cursor = callback->cursor;
     key = callback->key;
     keyno = callback->keyno;
 
+    value = tinfo->value;
+
     /* Get the value and check for matches. */
-    WT_CLEAR(value);
     if (ret == 0) {
-        testutil_check(cursor->get_value(cursor, &value));
-        if (snap->op != REMOVE && value.size == snap->value.size &&
-          (value.size == 0 || memcmp(value.data, snap->value.data, snap->value.size) == 0))
+        testutil_check(cursor->get_value(cursor, value));
+        if (snap->op != REMOVE && value->size == snap->value.size &&
+          (value->size == 0 || memcmp(value->data, snap->value.data, snap->value.size) == 0))
             return;
     }
 
@@ -278,7 +280,7 @@ snap_verify_result(SEARCH_CALLBACK *callback, int ret)
         if (ret == WT_NOTFOUND)
             fprintf(stderr, "   found {deleted}\n");
         else
-            fprintf(stderr, "   found {%.*s}\n", (int)value.size, (const char *)value.data);
+            fprintf(stderr, "   found {%.*s}\n", (int)value->size, (char *)value->data);
         break;
     case VAR:
         fprintf(stderr, "snapshot-isolation %" PRIu64 " search mismatch\n", keyno);
@@ -290,7 +292,7 @@ snap_verify_result(SEARCH_CALLBACK *callback, int ret)
         if (ret == WT_NOTFOUND)
             fprintf(stderr, "   found {deleted}\n");
         else
-            fprintf(stderr, "   found {%.*s}\n", (int)value.size, (const char *)value.data);
+            fprintf(stderr, "   found {%.*s}\n", (int)value->size, (char *)value->data);
         break;
     }
     fflush(stderr);
@@ -310,6 +312,11 @@ snap_verify_callback(WT_CURSOR *cursor, int ret, void *arg)
     SEARCH_CALLBACK *callback;
 
     callback = arg;
+
+    /*
+     * It's possible that our cursor operation triggered another internal cursor operation (on the
+     * history store or metadata). Make sure it's the cursor we started with.
+     */
     if (cursor == callback->cursor)
         snap_verify_result(callback, ret);
 }
@@ -369,6 +376,7 @@ snap_verify(TINFO *tinfo, SNAP_OPS *snap)
 
     callback.snap = snap;
     callback.table = table;
+    callback.tinfo = tinfo;
     callback.cursor = cursor;
     callback.key = key;
     callback.keyno = keyno;
@@ -381,7 +389,10 @@ snap_verify(TINFO *tinfo, SNAP_OPS *snap)
         CUR2S(cursor)->format_private = NULL;
         CUR2S(cursor)->format_private_arg = NULL;
     } else {
-        /* A constituent search may not reflect the layered cursor's final result. */
+        /*
+         * The search hook only fires on btree cursors, and a layered cursor's result merges its
+         * constituents, so check the result once the search returns.
+         */
         ret = read_op(cursor, SEARCH, NULL);
         snap_verify_result(&callback, ret);
     }
