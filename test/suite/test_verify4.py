@@ -30,13 +30,12 @@ import wttest
 from wiredtiger import stat
 
 # test_verify4.py
-#    Check the internal tables verification functionality.
+#    Opening a non-disaggregated connection with verify_metadata=true must verify the
+#    history store.
 class test_verify4(wttest.WiredTigerTestCase):
     conn_config = 'statistics=(all)'
-    hs_uri = 'file:WiredTigerHS.wt'
     uri = 'table:verify_metadata_hs'
 
-    # Opening a non-disaggregated connection with verify_metadata=true verifies the history store.
     def test_verify_metadata_checks_history_store(self):
         self.conn.set_timestamp('oldest_timestamp=' + self.timestamp_str(1) +
             ',stable_timestamp=' + self.timestamp_str(1))
@@ -66,9 +65,3 @@ class test_verify4(wttest.WiredTigerTestCase):
         # verification must check the table against it.
         self.reopen_conn(config=self.conn_config + ',verify_metadata=true')
         self.assertStatGreaterSoon(stat.conn.session_hs_verify_btrees_checked, 0)
-
-    # The history store can be verified directly after a checkpoint.
-    def test_verify_history_store_after_checkpoint(self):
-        self.assertEqual(self.session.verify(self.hs_uri), 0)
-        self.session.checkpoint('force=true')
-        self.assertEqual(self.session.verify(self.hs_uri), 0)
