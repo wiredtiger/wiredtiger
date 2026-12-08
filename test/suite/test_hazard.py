@@ -43,7 +43,10 @@ class test_hazard(wttest.WiredTigerTestCase):
         ds = SimpleDataSet(self, uri, 1000)
         ds.populate()
 
-        # Limit simultaneous cursors under TSan to stay within its read-lock tracing capacity.
+        # Each open cursor holds a read lock on the table's dhandle. TSan traces every held
+        # acquisition, even with deadlock detection disabled, and cannot track 10,000 read locks
+        # held at once by one thread. Opening 1,000 cursors under TSan still grows the hazard
+        # pointer array more than once.
         ncursors = 1000 if os.environ.get("TESTUTIL_TSAN") == "1" else 10000
 
         # Open cursors and pin a page to set a hazard pointer.
