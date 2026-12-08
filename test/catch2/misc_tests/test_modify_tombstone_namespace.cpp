@@ -13,7 +13,7 @@
  * it may over-report; vectors are checked accordingly.
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 
 #include <algorithm>
 #include <random>

@@ -19,7 +19,7 @@
  *   - lock discipline: read lock is always released
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include "wrappers/mock_session.h"
 
 #include "wt_internal.h"

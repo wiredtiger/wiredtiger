@@ -6,7 +6,7 @@
  * See the file LICENSE for redistribution information.
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>

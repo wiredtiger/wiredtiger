@@ -14,7 +14,7 @@
 #include <thread>
 
 #include "wt_internal.h"
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 
 using namespace std;
 using namespace std::placeholders;

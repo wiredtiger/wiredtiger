@@ -7,7 +7,7 @@
  */
 
 #include <list>
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include "wt_internal.h"
 
 template <class T> struct tailq_entry {

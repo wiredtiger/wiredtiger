@@ -6,7 +6,7 @@
  * See the file LICENSE for redistribution information.
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 
 #include "wt_internal.h"
 
@@ -47,7 +47,7 @@ TEST_CASE(
 
         INFO("pct_clean " << c.pct_clean << " pct_dirty " << c.pct_dirty << " pct_updates "
                           << c.pct_updates);
-        REQUIRE(pct_full == Approx(c.expected_pct));
+        REQUIRE(pct_full == Catch::Approx(c.expected_pct));
 
         bool over = c.pct_clean > clean_trigger || c.pct_dirty > dirty_trigger ||
           c.pct_updates > updates_trigger;

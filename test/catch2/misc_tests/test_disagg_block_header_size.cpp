@@ -12,7 +12,7 @@
  * itself. These tests pin that contract at the level of the offset arithmetic, so a header one
  * release older or newer than this build still resolves to the right first data byte.
  */
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <cstring>
 #include <vector>
 

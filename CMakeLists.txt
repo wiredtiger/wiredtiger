@@ -135,23 +135,6 @@ if(ENABLE_STRICT)
     endif()
 endif()
 
-if(HAVE_UNITTEST)
-    find_package(Catch2 CONFIG QUIET)
-
-    if(NOT Catch2_FOUND)
-        include(FetchContent)
-
-        FetchContent_Declare(
-            Catch2
-            GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-            GIT_TAG        v2.13.10
-            GIT_SHALLOW    TRUE
-        )
-
-        FetchContent_MakeAvailable(Catch2)
-    endif()
-endif()
-
 # Enable CTest. Subsequent targets may additionally define their own ctest definitions.
 enable_testing()
 include(test/ctest_helpers.cmake)

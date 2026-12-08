@@ -14,7 +14,7 @@
  * The file aims to test the management of the block manager session.
  */
 #include "wt_internal.h"
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include "block/util_block.h"
 #include "wrappers/mock_session.h"
 

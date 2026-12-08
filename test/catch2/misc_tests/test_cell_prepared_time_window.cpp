@@ -7,7 +7,7 @@
  */
 
 /* Unit tests for cell packing/unpacking of prepared time windows */
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <vector>
 #include "wrappers/mock_session.h"
 #include "wt_internal.h"

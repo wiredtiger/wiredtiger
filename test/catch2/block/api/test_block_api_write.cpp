@@ -11,7 +11,7 @@
  * The block manager writes to files in discrete chunks known as blocks. This set of test validates
  * the write(), read() and write_size() APIs
  */
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <array>
 #include <iostream>
 #include <filesystem>
