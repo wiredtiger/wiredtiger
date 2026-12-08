@@ -141,12 +141,13 @@ void
 __wt_rwlock_destroy(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 {
     if (l->initialized) {
+        /* POSIX leaves destroying a lock with outstanding readers undefined. */
+        WT_ASSERT_ALWAYS(session, __wt_atomic_load_uint32_relaxed(&l->readers_active) == 0,
+          "read/write lock destroyed with outstanding readers");
 
         /*
-         * FIXME-WT-19329: glibc currently tolerates destruction with outstanding read locks,
-         * although POSIX defines this as undefined behavior. Audit retained read and write
-         * acquisitions at teardown and determine whether to accommodate them here or fix the
-         * callers.
+         * FIXME-WT-19329: Audit write acquisitions retained at teardown and determine whether to
+         * accommodate them here or fix the callers.
          */
         if (__wt_atomic_load_bool_relaxed(&l->writer_active))
             __wt_writeunlock(session, l);
