@@ -9,6 +9,7 @@
 #include "wt_internal.h"
 #include "reconcile_private.h"
 #include "reconcile_inline.h"
+
 /*
  * __rec_child_deleted_discard --
  *     Discard the disk blocks of a deleted child whose truncate is globally visible, counting the
