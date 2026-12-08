@@ -33,7 +33,8 @@ from wtscenario import make_scenarios
 # test_verify_disagg04.py
 #    Run WT_SESSION::verify against a populated shared history store on a disaggregated
 #    follower. This drives __wt_hs_verify_one, which must read the history store at the
-#    checkpoint pinned by the stable btree rather than through a live handle.
+#    checkpoint pinned by the stable btree rather than through a live handle. Also verify both
+#    history stores directly on the leader after a checkpoint.
 
 @disagg_test_class
 class test_verify_disagg04(wttest.WiredTigerTestCase):
@@ -43,6 +44,7 @@ class test_verify_disagg04(wttest.WiredTigerTestCase):
 
     conn_config = 'disaggregated=(role="leader")'
     conn_config_follower = 'disaggregated=(role="follower")'
+    hs_uris = ['file:WiredTigerHS.wt', 'file:WiredTigerSharedHS.wt_stable']
 
     table_cfg = 'key_format=S,value_format=S,block_manager=disagg'
     uri = f'layered:{test_name}'
@@ -88,3 +90,10 @@ class test_verify_disagg04(wttest.WiredTigerTestCase):
 
         session_follow.close()
         conn_follow.close()
+
+    def test_verify_leader_history_stores_after_checkpoint(self):
+        for hs_uri in self.hs_uris:
+            self.assertEqual(self.session.verify(hs_uri), 0)
+        self.session.checkpoint('force=true')
+        for hs_uri in self.hs_uris:
+            self.assertEqual(self.session.verify(hs_uri), 0)
