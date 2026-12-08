@@ -136,3 +136,5 @@ deadlock:__disagg_step_up
 race:__wt_txn_stats_update
 deadlock:__wt_disagg_shared_metadata_queue_process
 deadlock:__wt_checkpoint_parallel_thread_destroy
+deadlock:__txn_search_prepared_op
+deadlock:__alter_table
