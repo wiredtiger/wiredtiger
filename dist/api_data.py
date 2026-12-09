@@ -115,8 +115,7 @@ connection_page_delta_config_common = [
         is 20 bytes, and the size of the full page image is 100 bytes, reconciliation
         can emit a delta for the page (if various other preconditions are met).
         Conversely, if the delta came to 21 bytes, reconciliation would not emit a
-        delta. Deltas larger than full pages are permitted for measurement and testing
-        reasons, and may be disallowed in future.''', min='1', max='1000', type='int', undoc=True),
+        delta.''', min='1', max='100', type='int', undoc=True),
     Config('delta_pct_of_target_page_size', 'true', r'''
         When enabled, the \c delta_pct threshold is evaluated against the configured
         maximum page size for the page type rather than the size of the full page image
@@ -729,11 +728,6 @@ connection_runtime_config = [
             instead of the optimized range delete. Intended for debugging the disaggregated
             slow/fast truncate split; leader always uses fast truncate.''',
             type='boolean', undoc=True),
-        # FIXME-WT-18723: Remove once the remaining fixtures no longer need the bypass.
-        Config('disagg_stepdown_prepare', 'false', r'''
-            !!! FOR INTERNAL TESTING ONLY. Bypass the late-prepare check and the diagnostic check
-            for active writes during step-down.''',
-            type='boolean', undoc=True),
         Config('eviction', 'false', r'''
             if true, modify internal algorithms to change skew to force history store eviction
             to happen more aggressively. This includes but is not limited to not skewing newest,
@@ -1095,6 +1089,7 @@ connection_runtime_config = [
         'failpoint_disagg_checkpoint_queue_drain', 'failpoint_eviction_split',
         'failpoint_history_store_delete_key_from_ts',
         'failpoint_page_log_handle_put', 'failpoint_rec_before_wrapup', 'failpoint_rec_split_write',
+        'failpoint_reverse_split_alloc',
         'history_store_checkpoint_delay', 'history_store_search',
         'history_store_sweep_race', 'live_restore_clean_up', 'log_newfile_slow', 'open_index_slow',
         'prefetch_1', 'prefetch_2', 'prefetch_3', 'prefix_compare', 'prepare_checkpoint_delay',
@@ -1890,6 +1885,15 @@ methods = {
     Config('next_random_seed', '0', r'''
         configure the cursor to set an initial random seed when using \c next_random configuration.
         This is used for testing purposes only. See @ref cursor_random for details'''),
+    Config('prefetch', '', r'''
+        configure pre-fetching of pages from disk into the cache for this cursor''',
+        type='category', subconfig=[
+        Config('enabled', '', r'''
+            whether pre-fetch is enabled for this cursor. If not set, the cursor uses the
+            session's \c prefetch setting. Pre-fetching cannot be enabled on the session or
+            a cursor if it is configured as unavailable on the connection''',
+            type='boolean'),
+        ]),
     Config('raw', 'false', r'''
         ignore the encodings for the key and value, manage data as if the formats were \c "u".
         See @ref cursor_raw for details''',

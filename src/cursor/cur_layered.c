@@ -454,6 +454,10 @@ __clayered_skip_stable(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
     if (mode == WTI_CLAYERED_MODE_SEARCH)
         return (true);
 
+    /* A write under the step-down timestamp always checks stable for write conflicts. */
+    if (WTI_CLAYERED_MODE_IS_WRITE(mode) && F_ISSET(session->txn, WT_TXN_STEPDOWN_TS_SET))
+        return (false);
+
     /* A follower blind remove never reads stable. */
     if (follower_blind_remove)
         return (true);
@@ -489,10 +493,12 @@ __clayered_enter_flags(
 
     /*
      * A slow follower truncate only removes keys its cursor is positioned on, so it never looks up
-     * a key and the blind path gains nothing.
+     * a key and the blind path gains nothing. A transaction with the step-down timestamp set
+     * ignores the blind setting so the remove is checked against stable for write conflicts.
      */
     bool follower_blind_remove = mode == WTI_CLAYERED_MODE_REMOVE &&
-      role == WTI_CLAYERED_ROLE_FOLLOWER && F_ISSET(&clayered->iface, WT_CURSTD_BLIND_REMOVE);
+      role == WTI_CLAYERED_ROLE_FOLLOWER && F_ISSET(&clayered->iface, WT_CURSTD_BLIND_REMOVE) &&
+      !F_ISSET(session->txn, WT_TXN_STEPDOWN_TS_SET);
     if (follower_blind_remove)
         LF_SET(CLAYERED_ENTER_FOLLOWER_BLIND_REMOVE);
 
@@ -761,6 +767,7 @@ __clayered_leave(WTI_CURSOR_LAYERED *clayered)
     session = CUR2S(clayered);
 
     if (F_ISSET(clayered, WTI_CLAYERED_ACTIVE)) {
+        clayered->txn_mod_count = session->txn->mod_count;
         __cursor_leave(session);
         F_CLR(clayered, WTI_CLAYERED_ACTIVE);
     }
@@ -825,6 +832,26 @@ __clayered_seed_random(
 }
 
 /*
+ * __wti_clayered_config_prefetch --
+ *     Set a layered cursor's pre-fetch flags from its configuration; the stable cursor picks them
+ *     up when it is next opened. A NULL configuration only clears them.
+ */
+int
+__wti_clayered_config_prefetch(WT_SESSION_IMPL *session, WT_CURSOR *cursor, const char *cfg[])
+{
+    WTI_CURSOR_LAYERED *clayered = (WTI_CURSOR_LAYERED *)cursor;
+    bool enabled, set;
+
+    F_CLR(clayered, WTI_CLAYERED_PREFETCH_DISABLED | WTI_CLAYERED_PREFETCH_ENABLED);
+    if (cfg == NULL)
+        return (0);
+    WT_RET(__wti_cursor_config_prefetch(session, cfg, &set, &enabled));
+    if (set)
+        F_SET(clayered, enabled ? WTI_CLAYERED_PREFETCH_ENABLED : WTI_CLAYERED_PREFETCH_DISABLED);
+    return (0);
+}
+
+/*
  * __clayered_open_stable_int --
  *     Open the stable cursor for the given URI.
  */
@@ -832,7 +859,9 @@ static int
 __clayered_open_stable_int(WTI_CURSOR_LAYERED *clayered, const char *stable_uri)
 {
     WT_SESSION_IMPL *session = CUR2S(clayered);
-    const char *cfg[3] = {WT_CONFIG_BASE(CUR2S(clayered), WT_SESSION_open_cursor), NULL, NULL};
+    const char *cfg[4] = {
+      WT_CONFIG_BASE(CUR2S(clayered), WT_SESSION_open_cursor), NULL, NULL, NULL};
+    u_int cfg_cnt = 1;
 
     /*
      * Forward the size summary to the active btree cursor. The file-cursor open path then sets the
@@ -842,7 +871,17 @@ __clayered_open_stable_int(WTI_CURSOR_LAYERED *clayered, const char *stable_uri)
      * cursor). Leaders do not reopen the active btree mid-scan.
      */
     if (F_ISSET(clayered, WTI_CLAYERED_SIZE_STAT))
-        cfg[1] = "debug=(size_stats=true)";
+        cfg[cfg_cnt++] = "debug=(size_stats=true)";
+
+    /*
+     * Forward the pre-fetch setting to the stable cursor, which is the one that reads from disk. An
+     * unset cursor forwards nothing, so the stable cursor inherits the session's setting rather
+     * than being disabled.
+     */
+    if (F_ISSET(clayered, WTI_CLAYERED_PREFETCH_ENABLED))
+        cfg[cfg_cnt++] = "prefetch=(enabled=true)";
+    else if (F_ISSET(clayered, WTI_CLAYERED_PREFETCH_DISABLED))
+        cfg[cfg_cnt++] = "prefetch=(enabled=false)";
 
     WT_RET(__wt_open_cursor(session, stable_uri, &clayered->iface, cfg, &clayered->stable_cursor));
     if (F_ISSET((WT_CURSOR *)clayered, WT_CURSTD_OVERWRITE))
@@ -1333,7 +1372,6 @@ __clayered_update_state(
 
     clayered->snapshot_gen = snapshot_gen;
     clayered->read_timestamp = read_timestamp;
-    clayered->txn_mod_count = txn_mod_count;
     clayered->last_role = role;
 }
 
@@ -3654,9 +3692,13 @@ __clayered_remove_from_ingest(WTI_CLAYERED_OP *op, const WT_ITEM *key, bool posi
 
     WT_RET(__clayered_modify_check(op, key));
 
-    /* The cached value can be stale once VALUE_INT is cleared (localized at a txn boundary). */
-    bool hold_value =
-      clayered->current_cursor != NULL && F_ISSET(clayered->current_cursor, WT_CURSTD_VALUE_INT);
+    /*
+     * The cached value can be stale once VALUE_INT is cleared (localized at a txn boundary), or
+     * once the transaction has written through another cursor since this cursor's last operation.
+     */
+    bool hold_value = clayered->current_cursor != NULL &&
+      F_ISSET(clayered->current_cursor, WT_CURSTD_VALUE_INT) &&
+      clayered->txn_mod_count == session->txn->mod_count;
 
     bool removed_local = false;
     if (!positioned || !hold_value) {
@@ -4734,6 +4776,9 @@ __wt_clayered_open(WT_SESSION_IMPL *session, const char *uri, WT_CURSOR *owner, 
         F_SET(clayered, WTI_CLAYERED_SIZE_STAT);
         cacheable = false;
     }
+
+    /* Remember the pre-fetch setting for the stable cursor. Cache reuse re-parses it. */
+    WT_ERR(__wti_clayered_config_prefetch(session, cursor, cfg));
 
     /* Set the cache flag before finding a cursor handle. */
     if (cacheable)

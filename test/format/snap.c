@@ -702,8 +702,9 @@ snap_repeat_stable(WT_SESSION *session, TINFO **tinfo_array, size_t tinfo_count)
     SNAP_OPS *snap;
     SNAP_STATE *state;
     TINFO *tinfo, **tinfop;
+    WT_CURSOR *cursor;
     uint32_t count;
-    size_t i, statenum;
+    size_t cursor_index, i, statenum;
     char buf[64];
 
     count = 0;
@@ -736,6 +737,16 @@ snap_repeat_stable(WT_SESSION *session, TINFO **tinfo_array, size_t tinfo_count)
                 snap_clear_one(snap);
             }
         }
+
+        /*
+         * Close each history's cursors before reusing the shared session. Not closing cursors here
+         * can lead to acquiring too many locks by one thread (>64) which is a TSAN limitation.
+         */
+        for (cursor_index = 0; cursor_index < WT_MAX(ntables, 1); ++cursor_index)
+            if ((cursor = tinfo->cursors[cursor_index]) != NULL) {
+                testutil_check(cursor->close(cursor));
+                tinfo->cursors[cursor_index] = NULL;
+            }
 
         tinfo->session = NULL;
     }

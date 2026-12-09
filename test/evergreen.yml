@@ -441,16 +441,18 @@ functions:
             /bin/bash test/evergreen/tcmalloc_install_or_build.sh ${build_variant}
           fi
 
-          # Use cmake preset on Linux, defaulting to GCC. Versioned compilers (gcc-9, clang-14, etc.)
-          # clear CMAKE_PRESET to "" to fall through to CC/CXX; non-Linux platforms always use CC/CXX.
-          # The file check guards branches that predate CMakePresets.json (e.g. compile-develop).
-          CMAKE_PRESET_FLAG=""
-          if [[ "$(uname -s)" == "Linux" && -n "${CMAKE_PRESET|linux-gcc}" && -f CMakePresets.json ]]; then
-            CMAKE_PRESET_FLAG="--preset ${CMAKE_PRESET|linux-gcc}"
+          # Use CMAKE_PRESET when provided; otherwise use linux-gcc on Linux and default elsewhere.
+          # Pass through CC and CXX when supplied. CMake compiler selection rules still apply:
+          # don't set CC or CXX with a preset that already selects a compiler.
+          if [[ -n "${CMAKE_PRESET}" ]]; then
+            CMAKE_PRESET_FLAG="--preset=${CMAKE_PRESET}"
+          elif [[ "$(uname -s)" == "Linux" ]]; then
+            CMAKE_PRESET_FLAG="--preset=linux-gcc"
           else
-            export CC=${CC|gcc}
-            export CXX=${CXX|g++}
+            CMAKE_PRESET_FLAG="--preset=default"
           fi
+          [ -z "${CC|}" ] || export CC="${CC}"
+          [ -z "${CXX|}" ] || export CXX="${CXX}"
 
           # Compiling with CMake.
           echo "Find CMake"
@@ -1224,7 +1226,7 @@ functions:
         ${additional_san_vars}
         # The full mode matrix in short runs: single node, lone follower, role switches, kills,
         # and both two-node topologies.
-        bash ./smoke.sh
+        bash ./smoke.sh ${schema_smoke_args|}
   "upload artifact":
     - command: archive.targz_pack
       type: setup
@@ -1418,6 +1420,7 @@ functions:
         script: |
           set -o errexit
           set -o verbose
+          export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
           test/compatibility/compatibility_test_for_releases.sh ${compat_test_args}
 
   "run-perf-test":
@@ -2026,6 +2029,11 @@ tasks:
     tags: ["pull_request", "pull_request_compilers"]
     depends_on: *s-all-dep
     commands:
+      - command: expansions.update
+        params:
+          updates:
+          - key: CMAKE_PRESET
+            value: linux-gcc
       - func: "get project"
       - func: "compile wiredtiger"
         vars:
@@ -2036,18 +2044,22 @@ tasks:
           CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=Debug
       - func: "compile wiredtiger"
         vars:
+          CMAKE_PRESET: default
           CC: gcc-7
           CXX: g++
       - func: "compile wiredtiger"
         vars:
+          CMAKE_PRESET: default
           CC: gcc-8
           CXX: g++-8
       - func: "compile wiredtiger"
         vars:
+          CMAKE_PRESET: default
           CC: gcc-9
           CXX: g++-9
       - func: "compile wiredtiger"
         vars:
+          CMAKE_PRESET: default
           CC: gcc-11
           CXX: g++-11
 
@@ -2070,37 +2082,37 @@ tasks:
           CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=Debug
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-7
           CXX: clang++-7
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-8
           CXX: clang++-8
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-9
           CXX: clang++-9
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-10
           CXX: clang++-10
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-11
           CXX: clang++-12
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-13
           CXX: clang++-13
       - func: "compile wiredtiger"
         vars:
-          CMAKE_PRESET: ""
+          CMAKE_PRESET: default
           CC: clang-14
           CXX: clang++-14
 
@@ -4209,6 +4221,7 @@ tasks:
           script: |
             set -o errexit
             set -o verbose
+            export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
             test/compatibility/compatibility_test_for_releases.sh -p
 
   - name: compatibility-test-suite-daily
@@ -4225,6 +4238,7 @@ tasks:
             set -o errexit
             set -o verbose
             ${PREPARE_TEST_ENV}
+            export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
             ${python_binary|python3} test/compatibility/suite/compatibility_test.py ${compat_suite_args|-v 2} 2>&1
 
   - name: compatibility-test-against-develop
@@ -4281,6 +4295,7 @@ tasks:
           script: |
             set -o errexit
             set -o verbose
+            export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
             test/compatibility/compatibility_test_for_releases.sh -i
 
   - name: generate-datafile-little-endian
@@ -7477,6 +7492,8 @@ buildvariants:
     REQUIRE_MDB_TOOLCHAIN: "1"
     CMAKE_PRESET: linux-clang
     CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=TSan
+    # Limit the schema smoke pool to fit the TSan distinct-lock tracking capacity.
+    schema_smoke_args: -u 8
     ENABLE_TCMALLOC: 0
     additional_env_vars: |
       export TSAN_OPTIONS="$COMMON_SAN_OPTIONS:history_size=7:print_suppressions=0:suppressions=$(git rev-parse --show-toplevel)/test/evergreen/tsan_warnings.supp"
@@ -8300,6 +8317,8 @@ buildvariants:
     REQUIRE_MDB_TOOLCHAIN: "1"
     CMAKE_PRESET: linux-clang
     CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=TSan
+    # Limit the schema smoke pool to fit the TSan distinct-lock tracking capacity.
+    schema_smoke_args: -u 8
     ENABLE_TCMALLOC: 0
     additional_env_vars: |
       export TSAN_OPTIONS="$COMMON_SAN_OPTIONS:history_size=7:print_suppressions=0:suppressions=$(git rev-parse --show-toplevel)/test/evergreen/tsan_warnings.supp"

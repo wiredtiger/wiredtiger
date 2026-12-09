@@ -45,7 +45,13 @@ timestamp_minimum_committed(void)
     ts = __wt_atomic_load_uint64_acquire(&g.timestamp);
     if (tinfo_list != NULL)
         for (tlp = tinfo_list; *tlp != NULL; ++tlp) {
-            commit_ts = (*tlp)->commit_ts;
+            /*
+             * Mirror verification can publish a timestamp greater than the worker's last commit,
+             * allowing stable to advance past that commit. When this acquire load observes the
+             * verifier's release store, it orders the completed commit before the stable timestamp
+             * update based on that value.
+             */
+            commit_ts = __wt_atomic_load_uint64_acquire(&(*tlp)->commit_ts);
             /*
              * We can't calculate a useful minimum in-use timestamp if a thread hasn't yet set its
              * last-used commit timestamp, that thread might be about to use a commit timestamp in
