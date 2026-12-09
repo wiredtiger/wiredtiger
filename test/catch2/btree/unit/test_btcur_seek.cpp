@@ -8,23 +8,25 @@
 
 #include <catch2/catch.hpp>
 
-#include <algorithm>
 #include <memory>
 #include <string>
 
 #include "wt_internal.h"
-#include "../../utils.h"
-#include "../../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 
 static const std::string HOME = "WT_TEST.btcur_seek";
 static const char *URI = "file:btcur_seek.wt";
 
-/* The table holds keys k10 through k50 in steps of 10. */
+/*
+ * key --
+ *     Build the key for a rank, zero-padded so keys sort in rank order. The table holds ranks 10
+ *     through 50 in steps of 10; other ranks are seek start keys between or outside them.
+ */
 static std::string
 key(int rank)
 {
-    std::string k = std::to_string(rank);
-    return ("k" + std::string(2 - std::min<size_t>(2, k.size()), '0') + k);
+    return ((rank < 10 ? "0" : "") + std::to_string(rank));
 }
 
 /*
@@ -33,7 +35,7 @@ key(int rank)
  *     reopen, on disk pages.
  */
 static std::unique_ptr<connection_wrapper>
-open_with_data(bool on_page)
+open_with_data(bool on_disk)
 {
     utils::wiredtiger_cleanup(HOME);
     {
@@ -55,7 +57,7 @@ open_with_data(bool on_page)
         REQUIRE(session->commit_transaction(session, "commit_timestamp=a") == 0);
         REQUIRE(cursor->close(cursor) == 0);
 
-        if (!on_page)
+        if (!on_disk)
             return (conn);
         REQUIRE(wt_conn->set_timestamp(wt_conn, "stable_timestamp=a") == 0);
         REQUIRE(session->checkpoint(session, nullptr) == 0);
@@ -82,8 +84,8 @@ prepare(connection_wrapper &conn, std::initializer_list<int> ranks)
         cursor->set_value(cursor, "prepared");
         REQUIRE(cursor->update(cursor) == 0);
     }
-    REQUIRE(cursor->close(cursor) == 0);
     REQUIRE(session->prepare_transaction(session, "prepare_timestamp=14") == 0);
+    REQUIRE(cursor->close(cursor) == 0);
     return (session);
 }
 
@@ -135,13 +137,13 @@ step(WT_CURSOR *cursor, bool next)
 
 TEST_CASE("Seek keeps its position on a prepared record and retries it", "[btcur_seek]")
 {
-    const bool on_page = GENERATE(false, true);
+    const bool on_disk = GENERATE(false, true);
     const bool next = GENERATE(true, false);
     /* Seek from the prepared key itself, or from just before it. */
     const bool exact = GENERATE(true, false);
     const int rank = exact ? 30 : (next ? 25 : 35);
 
-    auto conn = open_with_data(on_page);
+    auto conn = open_with_data(on_disk);
     WT_SESSION *prepared = prepare(*conn, {30});
     WT_CURSOR *cursor = reader(*conn);
 
@@ -157,8 +159,8 @@ TEST_CASE("Seek keeps its position on a prepared record and retries it", "[btcur
 
 TEST_CASE("Seek never reads a record on the other side of the key", "[btcur_seek]")
 {
-    const bool on_page = GENERATE(false, true);
-    auto conn = open_with_data(on_page);
+    const bool on_disk = GENERATE(false, true);
+    auto conn = open_with_data(on_disk);
     WT_SESSION *prepared = prepare(*conn, {10, 30, 50});
     WT_CURSOR *cursor = reader(*conn);
 
