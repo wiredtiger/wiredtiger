@@ -5,7 +5,7 @@
 .vscode/
 .cache/
 .ccls-cache/
-/.vcpkg/
+.vcpkg/
 CMakeUserPresets.json
 compile_commands.json
 cscope.in.out
