@@ -1284,7 +1284,10 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
         return (0);
     }
 
-    /* Otherwise step past it; stepping keeps its position on a conflict. */
+    /*
+     * The landed record is excluded or not visible, so step from it. A prepare conflict while
+     * stepping leaves the cursor on the blocked record, so no retry setup is needed here.
+     */
     return (next ? __wt_btcur_next(cbt, false) : __wt_btcur_prev(cbt, false));
 
 err:
