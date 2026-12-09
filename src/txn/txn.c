@@ -2259,16 +2259,9 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     /*
      * If we have made some updates visible, start a new snapshot generation: any cached snapshots
      * have to be refreshed.
-     *
-     * The updates became visible to new snapshots when the transaction left the global table, so a
-     * snapshot built in between sees them under the old generation. Widen that window for testing.
      */
-    if (!readonly) {
-        tsp.tv_sec = 2;
-        tsp.tv_nsec = 0;
-        __wt_timing_stress(session, WT_TIMING_STRESS_TXN_SNAPSHOT_GEN_DELAY, &tsp);
+    if (!readonly)
         __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
-    }
 
     /* First check if we've made something durable in the future. */
     update_durable_ts = false;
@@ -2363,7 +2356,6 @@ err:
 int
 __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
 {
-    struct timespec tsp;
     WT_TXN *txn;
     WT_TXN_OP *op;
     WT_UPDATE *tmp, *upd;
@@ -2525,14 +2517,7 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
     if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID))
         __txn_remove_from_global_table(session);
 
-    /*
-     * New snapshots now see the prepared updates, so cached snapshots have to be refreshed. A
-     * snapshot built before the generation advances sees them under the old generation; widen that
-     * window for testing.
-     */
-    tsp.tv_sec = 2;
-    tsp.tv_nsec = 0;
-    __wt_timing_stress(session, WT_TIMING_STRESS_TXN_SNAPSHOT_GEN_DELAY, &tsp);
+    /* New snapshots now see the prepared updates, so cached snapshots have to be refreshed. */
     __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
 
     /*

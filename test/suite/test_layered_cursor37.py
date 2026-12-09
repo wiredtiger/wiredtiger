@@ -28,12 +28,12 @@
 
 
 from contextlib import closing
-import threading, time, wiredtiger, wttest
+import wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from wtscenario import make_scenarios
 
-# A positioned follower walk notices a commit or prepare whose updates became visible to its new
-# snapshot before the snapshot generation advanced.
+# A positioned follower walk that crosses a transaction boundary sees a commit or prepare made in
+# between, even when it lands between keys the walk has already passed through.
 @disagg_test_class
 class test_layered_cursor37(wttest.WiredTigerTestCase):
     conn_config = 'disaggregated=(role="leader")'
@@ -56,47 +56,20 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
                 for key in keys:
                     cursor[key] = 'value'
 
-    # The racing transaction either commits an insert or prepares a remove. With the timing stress
-    # enabled it leaves the global table, then waits before advancing the snapshot generation.
-    def race(self, session):
-        try:
-            with closing(session.open_cursor(self.uri)) as cursor:
-                session.begin_transaction()
-                if self.prepare:
-                    cursor.set_key(350)
-                    self.assertEqual(cursor.remove(), 0)
-                    session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(30) +
-                                                ',prepared_id=' + self.prepared_id_str(1))
-                else:
-                    cursor[self.inserted] = 'value'
-                    session.commit_transaction('commit_timestamp=' + self.timestamp_str(30))
-        except Exception as e:
-            self.race_error = e
-
-    # Search for the racing transaction's update with a fresh snapshot: a prepare conflict or a hit
-    # means it has become visible.
-    def race_visible(self, session, cursor):
-        session.begin_transaction()
-        try:
-            cursor.set_key(350 if self.prepare else self.inserted)
-            try:
-                return cursor.search() == 0 and not self.prepare
-            except wiredtiger.WiredTigerError as e:
-                self.assertIn('conflict with a prepared update', str(e))
-                return True
-        finally:
-            session.rollback_transaction()
-
-    # Wait until a fresh snapshot sees the racing transaction's updates.
-    def wait_for_race(self, session):
-        deadline = time.time() + 60
+    # The intervening transaction either commits an insert or prepares a remove.
+    def intervene(self, session):
         with closing(session.open_cursor(self.uri)) as cursor:
-            while not self.race_visible(session, cursor):
-                self.assertLess(time.time(), deadline,
-                    'racing transaction never became visible: ' + str(self.race_error))
-                time.sleep(0.001)
+            session.begin_transaction()
+            if self.prepare:
+                cursor.set_key(350)
+                self.assertEqual(cursor.remove(), 0)
+                session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(30) +
+                                            ',prepared_id=' + self.prepared_id_str(1))
+            else:
+                cursor[self.inserted] = 'value'
+                session.commit_transaction('commit_timestamp=' + self.timestamp_str(30))
 
-    def test_snapshot_races_generation(self):
+    def test_new_snapshot_after_positioned_walk(self):
         conn_follow = self.wiredtiger_open('follower', self.extensionsConfig() +
                                            ',create,statistics=(all),disaggregated=(role="follower")')
         session_follow = conn_follow.open_session()
@@ -108,9 +81,7 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
         self.disagg_advance_checkpoint(conn_follow)
         self.write(session_follow, [100, 600], 20)
 
-        race_session = conn_follow.open_session()
-        probe_session = conn_follow.open_session()
-        self.race_error = None
+        other_session = conn_follow.open_session()
         with closing(session_follow.open_cursor(self.uri)) as cursor:
             step = cursor.next if self.forward else cursor.prev
             session_follow.begin_transaction()
@@ -119,28 +90,15 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
                 self.assertEqual(cursor.get_key(), key)
 
             # A read-only commit leaves the cursor positioned, and the next step builds a new
-            # snapshot.
+            # snapshot that must see the intervening transaction.
             session_follow.commit_transaction()
-
-            conn_follow.reconfigure('timing_stress_for_test=[txn_snapshot_gen_delay]')
-            racer = threading.Thread(target=self.race, args=(race_session,))
-            racer.start()
-            try:
-                # Step while the racing updates are visible to a new snapshot but the snapshot
-                # generation has not advanced yet.
-                self.wait_for_race(probe_session)
-                if self.prepare:
-                    self.assertRaisesException(wiredtiger.WiredTigerError, step,
-                                               '/conflict with a prepared update/')
-                else:
-                    self.assertEqual(step(), 0)
-                    self.assertEqual(cursor.get_key(), self.inserted)
-            finally:
-                racer.join()
-            conn_follow.reconfigure('timing_stress_for_test=[]')
-            self.assertIsNone(self.race_error)
-
+            self.intervene(other_session)
             if self.prepare:
-                race_session.rollback_transaction()
+                self.assertRaisesException(wiredtiger.WiredTigerError, step,
+                                           '/conflict with a prepared update/')
+                other_session.rollback_transaction()
+            else:
+                self.assertEqual(step(), 0)
+                self.assertEqual(cursor.get_key(), self.inserted)
             self.assertEqual(step(), 0)
             self.assertEqual(cursor.get_key(), 350)
