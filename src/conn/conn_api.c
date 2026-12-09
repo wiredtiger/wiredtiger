@@ -1994,9 +1994,11 @@ __conn_hash_config(WT_SESSION_IMPL *session, const char *cfg[])
 
     /* Hash bucket arrays. */
     WT_RET(__wt_calloc_def(session, conn->hash_size, &conn->blockhash));
+    WT_RET(__wt_calloc_def(session, conn->hash_size, &conn->block_disagg_hash));
     WT_RET(__wt_calloc_def(session, conn->hash_size, &conn->fhhash));
     for (i = 0; i < conn->hash_size; ++i) {
         TAILQ_INIT(&conn->blockhash[i]);
+        TAILQ_INIT(&conn->block_disagg_hash[i]);
         TAILQ_INIT(&conn->fhhash[i]);
     }
     WT_RET(__wt_calloc_def(session, conn->dh_hash_size, &conn->dh_bucket_count));
