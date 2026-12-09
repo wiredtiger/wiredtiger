@@ -192,6 +192,48 @@ class test_layered_cursor37(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
             session.rollback_transaction()
         self.assertEqual(actual, [6])
 
+    # The cursor is positioned on an ingest key while stable is only the alternate, parked on a key
+    # the adopted checkpoint removes.
+    def test_stable_alternate_parked_key_removed(self):
+        self.setup_follower([2, 6])
+        self.write_both([(1, 'ingest')], 20)
+        session = self.session_follow
+        with closing(session.open_cursor(self.uri)) as cursor:
+            session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
+            self.assertEqual(self.step(cursor), 0)
+            self.assertEqual(self.rank(cursor.get_key()), 1)
+            session.commit_transaction()
+
+            self.write_both([(2, None)], 35)
+            self.adopt_leader_checkpoint(35)
+
+            session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
+            actual = self.drain(lambda: self.step(cursor), cursor)
+            session.rollback_transaction()
+        self.assertEqual(actual, [6])
+
+    # The later transaction reads at an earlier timestamp, at which the key the cursor is parked on
+    # is not yet visible in the adopted checkpoint.
+    def test_positioned_stable_key_invisible_at_earlier_read(self):
+        self.setup_follower([2])
+        self.write(self.session, [(6, 'late')], 30)
+        self.adopt_leader_checkpoint(30)
+        session = self.session_follow
+        with closing(session.open_cursor(self.uri)) as cursor:
+            session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
+            for rank in (2, 6):
+                self.assertEqual(self.step(cursor), 0)
+                self.assertEqual(self.rank(cursor.get_key()), rank)
+            session.commit_transaction()
+
+            self.write(self.session, [(9, 'newer')], 45)
+            self.adopt_leader_checkpoint(45)
+
+            session.begin_transaction('read_timestamp=' + self.timestamp_str(20))
+            actual = self.drain(lambda: self.step(cursor), cursor)
+            session.rollback_transaction()
+        self.assertEqual(actual, [])
+
     # The same, but the removal is not visible to the later read timestamp: the walk continues from
     # the key it was parked on.
     def test_positioned_stable_key_kept_across_transactions(self):
