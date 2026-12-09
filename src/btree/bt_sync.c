@@ -162,7 +162,8 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * generation stays zero for the shared history store, which is never skipped. Same goes for
      * disaggregated storage metadata.
      */
-    if (is_hs && (F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT) || hs_pass_gen == 0))
+    if (is_hs &&
+      (F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT) || hs_pass_gen == WT_HS_GEN_NONE))
         return (false);
     if (WT_IS_DISAGG_META(session->dhandle))
         return (false);
@@ -330,7 +331,7 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
     prev = walk = NULL;
     txn = session->txn;
     tried_eviction = false;
-    hs_pass_gen = 0;
+    hs_pass_gen = WT_HS_GEN_NONE;
 
     /* Don't bump page read generations. */
     flags = WT_READ_INTERNAL_OP;

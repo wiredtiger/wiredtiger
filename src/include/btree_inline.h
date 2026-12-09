@@ -1228,14 +1228,14 @@ __wt_page_modify_init(WT_SESSION_IMPL *session, WT_PAGE *page)
 }
 
 /*
- * __wt_page_modify_first_dirty_reset --
+ * __wt_page_modify_first_dirty_init --
  *     Set the page's first dirty information to a value that checkpoint never skips.
  */
 static WT_INLINE void
-__wt_page_modify_first_dirty_reset(WT_SESSION_IMPL *session, WT_PAGE_MODIFY *mod)
+__wt_page_modify_first_dirty_init(WT_SESSION_IMPL *session, WT_PAGE_MODIFY *mod)
 {
     if (WT_IS_HS(session->dhandle))
-        mod->first_dirty.hs_pass_gen = 0;
+        mod->first_dirty.hs_pass_gen = WT_HS_GEN_NONE;
     else
         mod->first_dirty.txn = WT_TXN_FIRST;
 }
@@ -1296,7 +1296,7 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
      */
     uint32_t page_state = __wt_atomic_load_uint32_acquire(&page->modify->page_state);
     uint64_t last_running = WT_TXN_NONE;
-    uint64_t hs_pass_gen = 0;
+    uint64_t hs_pass_gen = WT_HS_GEN_NONE;
     if (page_state == WT_PAGE_CLEAN) {
         /*
          * Read the history store pass generation before the increment below, for the same reason as
@@ -1357,7 +1357,7 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
          */
         if (last_running != WT_TXN_NONE)
             __wt_tsan_suppress_store_uint64(&page->modify->first_dirty.txn, last_running);
-        else if (hs_pass_gen != 0)
+        else if (hs_pass_gen != WT_HS_GEN_NONE)
             __wt_atomic_store_uint64_relaxed(&page->modify->first_dirty.hs_pass_gen, hs_pass_gen);
     } else if (increase_dirty_size_first)
         __wt_cache_dirty_decr_size(session, page_memory_footprint, false);

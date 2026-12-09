@@ -266,6 +266,8 @@ struct __wt_ovfl_reuse {
 #define WT_HS_CONFIG_LOCAL WT_HS_CONFIG_COMMON
 #define WT_HS_CONFIG_SHARED WT_HS_CONFIG_COMMON ",block_manager=disagg"
 
+#define WT_HS_GEN_NONE 0 /* No history store checkpoint pass generation */
+
 /*
  * WT_SAVE_UPD --
  *	Unresolved updates found during reconciliation.
