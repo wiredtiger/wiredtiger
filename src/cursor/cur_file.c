@@ -413,10 +413,10 @@ err:
 
 /*
  * __wti_curfile_seek --
- *     WT_CURSOR wrapper for __wt_btcur_seek.
+ *     Directional seek method for the btree cursor type.
  */
 int
-__wti_curfile_seek(WT_CURSOR *cursor, const WT_ITEM *key, bool next, bool inclusive)
+__wti_curfile_seek(WT_CURSOR *cursor, bool next, bool inclusive)
 {
     WT_CURSOR_BTREE *cbt;
     WT_DECL_RET;
@@ -426,9 +426,10 @@ __wti_curfile_seek(WT_CURSOR *cursor, const WT_ITEM *key, bool next, bool inclus
     CURSOR_API_CALL(cursor, session, ret, search_near, cbt->dhandle);
 
     WT_ERR(__cursor_copy_release(cursor));
+    WT_ERR(__cursor_checkkey(cursor));
     WT_ERR(__curfile_check_cbt_txn(session, cbt));
 
-    WT_WITH_CHECKPOINT(session, cbt, ret = __wt_btcur_seek(cbt, key, next, inclusive));
+    WT_WITH_CHECKPOINT(session, cbt, ret = __wt_btcur_seek(cbt, next, inclusive));
     WT_ERR(ret);
 
     WT_ASSERT(session,

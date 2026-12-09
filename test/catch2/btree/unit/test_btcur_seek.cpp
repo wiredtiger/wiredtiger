@@ -110,12 +110,9 @@ static std::pair<int, std::string>
 seek(WT_CURSOR *cursor, int rank, bool next, bool inclusive)
 {
     std::string k = key(rank);
-    WT_ITEM item;
 
-    WT_CLEAR(item);
-    item.data = k.c_str();
-    item.size = k.size() + 1;
-    int ret = __wti_curfile_seek(cursor, &item, next, inclusive);
+    cursor->set_key(cursor, k.c_str());
+    int ret = __wti_curfile_seek(cursor, next, inclusive);
     if (ret != 0 && ret != WT_PREPARE_CONFLICT)
         return {ret, ""};
     return {ret, std::string(static_cast<const char *>(cursor->key.data))};

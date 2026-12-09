@@ -1964,7 +1964,8 @@ __clayered_position_constituent_at(
     else
         op->stable_refreshed = true;
 
-    ret = __wti_curfile_seek(constituent, key, forward, inclusive);
+    constituent->set_key(constituent, key);
+    ret = __wti_curfile_seek(constituent, forward, inclusive);
 
     /*
      * With read-uncommitted isolation a concurrent insert can appear on the wrong side of the key:
