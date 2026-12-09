@@ -277,6 +277,22 @@ __wti_evict_page(WT_SESSION_IMPL *session, bool is_server)
 }
 
 /*
+ * __evict_check_user_interrupt --
+ *     Ask if the application operation should abort at an eviction checkpoint.
+ */
+static bool
+__evict_check_user_interrupt(WT_SESSION_IMPL *session)
+{
+    if (F_ISSET(session, WT_SESSION_INTERNAL | WT_SESSION_PREFETCH_THREAD))
+        return (false);
+
+    WT_EVENT_HANDLER *event_handler = session->event_handler;
+    return (event_handler->handle_general != NULL &&
+      event_handler->handle_general(event_handler, &S2C(session)->iface, &session->iface,
+        WT_EVENT_INTERRUPT_EVICTION, NULL) != 0);
+}
+
+/*
  * __wti_evict_app_assist_worker --
  *     Worker function for __wt_evict_app_assist_worker_check: evict pages if the cache crosses
  *     eviction trigger thresholds.
@@ -375,6 +391,10 @@ __wti_evict_app_assist_worker(
         /* See if eviction is still needed. */
         if (!__wt_evict_needed(session, busy, readonly, true, NULL))
             break;
+
+        /* Check at page boundaries so interruption stops assistance before another eviction. */
+        if (__evict_check_user_interrupt(session))
+            WT_ERR(WT_ROLLBACK);
 
         if (!__evict_check_user_ok_with_eviction(session, interruptible))
             break;
