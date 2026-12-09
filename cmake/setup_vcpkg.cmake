@@ -8,9 +8,11 @@ endif()
 
 # Look for an existing vcpkg installation.
 set(_search_paths "$ENV{VCPKG_ROOT}" "${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg")
+set(_toolchain_subpath "scripts/buildsystems/vcpkg.cmake")
+
 foreach(_dir IN LISTS _search_paths)
-    if(IS_DIRECTORY "${_dir}")
-        set(CMAKE_TOOLCHAIN_FILE "${_dir}/scripts/buildsystems/vcpkg.cmake")
+    if(NOT "${_dir}" STREQUAL "" AND EXISTS "${_dir}/${_toolchain_subpath}")
+        set(CMAKE_TOOLCHAIN_FILE "${_dir}/${_toolchain_subpath}")
         return()
     endif()
 endforeach()
@@ -38,4 +40,4 @@ endif()
 execute_process(COMMAND "${_vcpkg_bootstrap}" -disableMetrics
                         COMMAND_ERROR_IS_FATAL ANY)
 
-set(CMAKE_TOOLCHAIN_FILE "${vcpkg_SOURCE_DIR}/scripts/buildsystems/vcpkg.cmake")
+set(CMAKE_TOOLCHAIN_FILE "${vcpkg_SOURCE_DIR}/${_toolchain_subpath}")
