@@ -1265,7 +1265,8 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
     F_CLR(cursor, WT_CURSTD_KEY_SET);
 
     /* Read the landed record only if it is on the requested side of the key. */
-    if (cbt->compare == 0 ? inclusive : (next ? cbt->compare > 0 : cbt->compare < 0)) {
+    if ((cbt->compare == 0 && inclusive) || (next && cbt->compare > 0) ||
+      (!next && cbt->compare < 0)) {
         ret = __wti_cursor_valid(cbt, &valid, true);
         if (ret == WT_PREPARE_CONFLICT) {
             WT_ERR(__btcur_seek_retain(cbt, next));
