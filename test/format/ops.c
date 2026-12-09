@@ -740,9 +740,6 @@ commit_transaction(TINFO *tinfo, bool prepared)
 
     ts = 0; /* -Wconditional-uninitialized */
     if (g.transaction_timestamps_config) {
-        if (prepared)
-            lock_readlock(session, &g.prepare_commit_lock);
-
         if (GV(RUNS_PREDICTABLE_REPLAY))
             ts = replay_commit_ts(tinfo);
         else {
@@ -755,8 +752,6 @@ commit_transaction(TINFO *tinfo, bool prepared)
               session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_DURABLE, ts));
 
         ret = session->commit_transaction(session, NULL);
-        if (prepared)
-            lock_readunlock(session, &g.prepare_commit_lock);
     } else
         ret = session->commit_transaction(session, NULL);
 

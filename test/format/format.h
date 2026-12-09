@@ -309,13 +309,6 @@ typedef struct {
     uint32_t operation_timeout_ms; /* Requested limit to complete operations in transaction */
 
     /*
-     * Lock to prevent the stable timestamp from moving during the commit of prepared transactions.
-     * Otherwise, it may panic if the stable timestamp is moved to greater than or equal to the
-     * prepared transaction's durable timestamp when it is committing.
-     */
-    RWLOCK prepare_commit_lock;
-
-    /*
      * Lock to freeze the timestamp counter during asynchronous step-down notification. Read lock:
      * held briefly in commit_transaction() while incrementing g.timestamp. Write lock: held
      * exclusively during notification to capture step_down_ts and advance g.timestamp past it,
