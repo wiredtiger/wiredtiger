@@ -3,6 +3,8 @@
 
 if(CMAKE_TOOLCHAIN_FILE)
     # The user has provided their own toolchain. Use as-is.
+    message(STATUS "Using toolchain specified by CMAKE_TOOLCHAIN_FILE: "
+                   "${CMAKE_TOOLCHAIN_FILE}")
     return()
 endif()
 
@@ -13,6 +15,8 @@ set(_toolchain_subpath "scripts/buildsystems/vcpkg.cmake")
 foreach(_dir IN LISTS _search_paths)
     if(NOT "${_dir}" STREQUAL "" AND EXISTS "${_dir}/${_toolchain_subpath}")
         set(CMAKE_TOOLCHAIN_FILE "${_dir}/${_toolchain_subpath}")
+        message(STATUS "Using toolchain from an existing vcpkg installation: "
+                       "${CMAKE_TOOLCHAIN_FILE}")
         return()
     endif()
 endforeach()
@@ -41,3 +45,5 @@ execute_process(COMMAND "${_vcpkg_bootstrap}" -disableMetrics
                         COMMAND_ERROR_IS_FATAL ANY)
 
 set(CMAKE_TOOLCHAIN_FILE "${vcpkg_SOURCE_DIR}/${_toolchain_subpath}")
+message(STATUS "Using toolchain from a newly bootstrapped vcpkg installation: "
+               "${CMAKE_TOOLCHAIN_FILE}")
