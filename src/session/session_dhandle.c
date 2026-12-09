@@ -75,7 +75,7 @@ __wt_session_dhandle_writeunlock(WT_SESSION_IMPL *session)
     /* Hold a reference so that sweep can't destroy the handle between the unlock and the signal. */
     WT_DHANDLE_ACQUIRE(session->dhandle);
     __wt_writeunlock(session, &session->dhandle->rwlock);
-    __wt_cond_signal(session, session->dhandle->lock_cond);
+    __wt_cond_signal(session, session->dhandle->write_lock_retry_cond);
     WT_DHANDLE_RELEASE(session->dhandle);
 }
 
@@ -344,7 +344,7 @@ __wt_session_lock_dhandle(WT_SESSION_IMPL *session, uint32_t flags, bool *is_dea
         if (++yield_count < WT_THOUSAND)
             __wt_yield();
         else
-            __wt_cond_wait(session, dhandle->lock_cond, WT_THOUSAND, NULL);
+            __wt_cond_wait(session, dhandle->write_lock_retry_cond, WT_THOUSAND, NULL);
 #endif
     }
 }
