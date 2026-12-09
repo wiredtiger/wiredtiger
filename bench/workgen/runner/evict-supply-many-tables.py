@@ -80,7 +80,7 @@ READ_TABLE_CONFIG = (
 # must not fall and "lower" for one that must not rise; only a move in the bad direction by more
 # than the tolerance fails, an improvement never does. The mean of four runs on develop
 # (867f5c53a8) with the default shape and a Release build (gcc 14.2, no diagnostic mode) on this
-# hardware. The runs differed by at most 1.4% (updates per second), 0.6% (evicted pages per page
+# hardware. The runs differed by at most 1.4% (updates per second), 0.6% (queued pages per page
 # seen), 0.5% (queue empty) and 1.1% (cache fill), so the default tolerance of 3% is more than
 # twice the noise:
 #   AWS m8g.8xlarge (Graviton4, aarch64), 32 vCPUs, 125 GB memory, RHEL 8.8, spawned from the
@@ -93,7 +93,7 @@ READ_TABLE_CONFIG = (
 # the eviction efficiency.
 BASELINE = {
     "Updates per second": (60490, "higher"),
-    "Evicted pages per page seen": (0.3649, "higher"),
+    "Queued pages per page seen": (0.4103, "higher"),
     "Queue empty at refill (%)": (78.42, "lower"),
     "Cache fill (%)": (81.37, "lower"),
 }
@@ -308,11 +308,10 @@ def report(home, window_start):
     print("%-45s %12s %12s" % ("Metric", "Measured", "Reference"))
     for name, value, ref in metrics:
         print("%-45s %12.4g %12s" % (name, value, "" if ref is None else "%.4g" % ref))
-    evicted = (delta("modified pages evicted") + delta("unmodified pages evicted"))
     values = {name: value for name, value, _ in metrics}
     return {
         "Updates per second": delta("cursor update calls") / secs,
-        "Evicted pages per page seen": evicted / seen,
+        "Queued pages per page seen": queued / seen,
         "Queue empty at refill (%)": values["Queue empty at refill (%)"],
         "Cache fill (%)": values["Cache fill (%)"],
     }
