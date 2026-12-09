@@ -76,7 +76,7 @@ TABLE_CONFIG = (
 READ_TABLE_CONFIG = (
     "key_format=S,value_format=S,allocation_size=4kb,internal_page_max=16kb,"
     "leaf_page_max=32kb,split_pct=100,type=file,log=(enabled=false)")
-# Baseline for --check: metric -> (value, direction). The direction is "higher" for a metric that
+# Baseline for the check: metric -> (value, direction). The direction is "higher" for a metric that
 # must not fall and "lower" for one that must not rise; only a move in the bad direction by more
 # than the tolerance fails, an improvement never does. The mean of four runs on develop
 # (867f5c53a8) with the default shape and a Release build (gcc 14.2, no diagnostic mode) on this
@@ -87,10 +87,10 @@ READ_TABLE_CONFIG = (
 #   Evergreen distro rhel8.8-arm64-m8g-8xlarge, data on its local 750 GB NVMe volume (about 70 GB
 #   used by the run).
 # The updates-per-second value depends on the hardware, so re-measure the baseline on a different
-# host before using --check there. The eviction empty score is not gated because it sits at its
-# maximum of 100 on this workload, so it cannot get worse; the queue empty percentage is gated in
-# its place. The dirty percentage is not gated either: the dirty trigger pins it near 21% whatever
-# the eviction efficiency.
+# host before using it there, or pass --no-check. The eviction empty score is not gated because
+# it sits at its maximum of 100 on this workload, so it cannot get worse; the queue empty
+# percentage is gated in its place. The dirty percentage is not gated either: the dirty trigger
+# pins it near 21% whatever the eviction efficiency.
 BASELINE = {
     "Updates per second": (60490, "higher"),
     "Queued pages per page seen": (0.4103, "higher"),
@@ -116,9 +116,9 @@ def make_parser():
     p.add_argument("--window-start", type=int, default=120,
                    help="seconds after the first update at which the metrics window starts")
     p.add_argument("--report", metavar="HOME", help="print the metrics of an earlier run and exit")
-    p.add_argument("--check", action="store_true",
-                   help="fail if a gated metric is worse than its baseline by more than the "
-                   "tolerance")
+    p.add_argument("--no-check", dest="check", action="store_false",
+                   help="only print the metrics; by default the run fails if a gated metric is "
+                   "worse than its baseline by more than the tolerance")
     p.add_argument("--tolerance", type=float, default=3.0,
                    help="allowed regression against the baseline, in percent")
     return p
