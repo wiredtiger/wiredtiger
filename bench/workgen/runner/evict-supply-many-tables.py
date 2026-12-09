@@ -76,6 +76,27 @@ TABLE_CONFIG = (
 READ_TABLE_CONFIG = (
     "key_format=S,value_format=S,allocation_size=4kb,internal_page_max=16kb,"
     "leaf_page_max=32kb,split_pct=100,type=file,log=(enabled=false)")
+# Baseline for --check: metric -> (value, direction). The direction is "higher" for a metric that
+# must not fall and "lower" for one that must not rise; only a move in the bad direction by more
+# than the tolerance fails, an improvement never does. The mean of four runs on develop
+# (867f5c53a8) with the default shape and a Release build (gcc 14.2, no diagnostic mode) on this
+# hardware. The runs differed by at most 1.4% (updates per second), 0.6% (evicted pages per page
+# seen), 0.5% (queue empty) and 1.1% (cache fill), so the default tolerance of 3% is more than
+# twice the noise:
+#   AWS m8g.8xlarge (Graviton4, aarch64), 32 vCPUs, 125 GB memory, RHEL 8.8, spawned from the
+#   Evergreen distro rhel8.8-arm64-m8g-8xlarge, data on its local 750 GB NVMe volume (about 70 GB
+#   used by the run).
+# The updates-per-second value depends on the hardware, so re-measure the baseline on a different
+# host before using --check there. The eviction empty score is not gated because it sits at its
+# maximum of 100 on this workload, so it cannot get worse; the queue empty percentage is gated in
+# its place. The dirty percentage is not gated either: the dirty trigger pins it near 21% whatever
+# the eviction efficiency.
+BASELINE = {
+    "Updates per second": (60490, "higher"),
+    "Evicted pages per page seen": (0.3649, "higher"),
+    "Queue empty at refill (%)": (78.42, "lower"),
+    "Cache fill (%)": (81.37, "lower"),
+}
 # Open handles needed beyond one per table: the history store, the metadata, and slack.
 EXTRA_FILES = 1000
 
@@ -95,6 +116,11 @@ def make_parser():
     p.add_argument("--window-start", type=int, default=120,
                    help="seconds after the first update at which the metrics window starts")
     p.add_argument("--report", metavar="HOME", help="print the metrics of an earlier run and exit")
+    p.add_argument("--check", action="store_true",
+                   help="fail if a gated metric is worse than its baseline by more than the "
+                   "tolerance")
+    p.add_argument("--tolerance", type=float, default=3.0,
+                   help="allowed regression against the baseline, in percent")
     return p
 
 
@@ -271,6 +297,7 @@ def report(home, window_start):
         ("Dirty bytes (%)", 100 * median(rows, "tracked dirty bytes in the cache") / max_bytes,
          23.2),
         ("Cache fill (%)", 100 * median(rows, "bytes currently in the cache") / max_bytes, 86),
+        ("Update bytes (%)", 100 * median(rows, "bytes allocated for updates") / max_bytes, None),
         ("Dirty hard set (% of samples)",
          100 * sum(1 for s in states if s & 0x8) / len(states), 93),
         ("Pages queued per second", queued / secs, None),
@@ -281,14 +308,44 @@ def report(home, window_start):
     print("%-45s %12s %12s" % ("Metric", "Measured", "Reference"))
     for name, value, ref in metrics:
         print("%-45s %12.4g %12s" % (name, value, "" if ref is None else "%.4g" % ref))
-    return metrics
+    evicted = (delta("modified pages evicted") + delta("unmodified pages evicted"))
+    values = {name: value for name, value, _ in metrics}
+    return {
+        "Updates per second": delta("cursor update calls") / secs,
+        "Evicted pages per page seen": evicted / seen,
+        "Queue empty at refill (%)": values["Queue empty at refill (%)"],
+        "Cache fill (%)": values["Cache fill (%)"],
+    }
+
+
+def check(measured, tolerance):
+    """Compare the gated metrics with the baseline; return the list of regressions."""
+    failures = []
+    print("\nRegression check, tolerance %.1f%%" % tolerance)
+    print("%-30s %10s %10s %10s %10s  %s" % ("Metric", "Measured", "Baseline", "Low", "High",
+                                             "Result"))
+    tol = tolerance / 100
+    for name, (baseline, direction) in BASELINE.items():
+        value = measured[name]
+        # A metric that is better when higher has no upper limit, and the reverse.
+        low = None if direction == "lower" else baseline * (1 - tol)
+        high = None if direction == "higher" else baseline * (1 + tol)
+        ok = (low is None or value >= low) and (high is None or value <= high)
+        print("%-30s %10.4g %10.4g %10s %10s  %s" % (
+            name, value, baseline, "-" if low is None else "%.4g" % low,
+            "-" if high is None else "%.4g" % high, "ok" if ok else "REGRESSION"))
+        if not ok:
+            failures.append(name)
+    return failures
 
 
 def main():
     parser = make_parser()
     args, rest = parser.parse_known_args()
     if args.report:
-        report(args.report, args.window_start)
+        measured = report(args.report, args.window_start)
+        if args.check and measured is not None and check(measured, args.tolerance):
+            sys.exit(1)
         return
     write_tables = args.write_tables if args.write_tables is not None else args.tables // 4
     if write_tables < WRITERS:
@@ -301,7 +358,13 @@ def main():
     populate(context, args.tables, args.rows, "test", TABLE_CONFIG)
     populate(context, READ_TABLES, args.read_rows, "read", READ_TABLE_CONFIG)
     run(context, args, write_tables)
-    report(context.args.home, args.window_start)
+    measured = report(context.args.home, args.window_start)
+    if args.check:
+        if measured is None:
+            sys.exit("no steady update window to check")
+        failures = check(measured, args.tolerance)
+        if failures:
+            sys.exit("regression in: " + ", ".join(failures))
 
 
 if __name__ == "__main__":
