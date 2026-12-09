@@ -41,6 +41,8 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     new_value = 'new-value'
     prepare_ts = 20
     step_down_ts = 25
+    # A step-down timestamp the prepared transactions begin after.
+    window_ts = 15
     # Each prepared transaction writes these (table, key number) pairs and resolves at its own
     # timestamp. No transaction writes key 2.
     txn_writes = [[(0, 1), (0, 3), (1, 1)], [(0, 4), (1, 3), (1, 4)]]
@@ -68,12 +70,18 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
         ('insert', dict(operation='insert')),
         ('modify', dict(operation='modify')),
     ]
-    scenarios = make_scenarios(disagg_storages, step_downs, resolutions, preserve, operations)
+    mirroring = [
+        ('mirroring', dict(write_mirroring=True)),
+        ('no_mirroring', dict(write_mirroring=False)),
+    ]
+    scenarios = make_scenarios(
+        disagg_storages, step_downs, resolutions, preserve, operations, mirroring)
 
     def conn_config(self):
         return 'statistics=(all),precise_checkpoint=true,' + \
             f'preserve_prepared={str(self.preserve_prepared).lower()},' + \
-            'disaggregated=(role="leader")'
+            'disaggregated=(role="leader",' + \
+            f'stepdown_write_mirroring={str(self.write_mirroring).lower()})'
 
     def initial(self):
         return {f'key{n}': self.old_value for n in range(1, 6)}
@@ -109,14 +117,17 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
             cursor[key] = 'intermediate'
             cursor[key] = self.new_value
 
-    # Leave the prepared transactions open in the returned sessions.
-    def prepare(self):
+    # Leave the prepared transactions open in the returned sessions. Given a step-down timestamp,
+    # set it before they begin.
+    def prepare(self, window_ts=None):
         self.set_global_ts(1, 1)
         for uri in self.uris:
             self.session.create(uri, 'key_format=S,value_format=S')
             self.write_at(uri, self.initial(), 10)
         self.set_global_ts(10, 10)
         self.session.checkpoint()
+        if window_ts is not None:
+            self.set_step_down_ts(window_ts)
 
         sessions = []
         for txn, writes in enumerate(self.txn_writes):
@@ -279,6 +290,29 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
         self.check_conflicts([1])
         self.resolve(sessions, 1)
 
+        self.check_tables(min(self.resolve_ts) - 1, self.expected([]))
+        self.check_tables(max(self.resolve_ts) + 10, self.expected([0, 1]))
+        self.checkpoint_resolutions()
+
+    # Transactions that begin after a step-down timestamp is set stay prepared across that
+    # step-down, a step-up and a second step-down.
+    def test_window_transactions_span_role_round_trip(self):
+        sessions = self.prepare(self.window_ts)
+        self.complete_step_down(self.window_ts)
+        self.check_conflicts([0, 1])
+
+        self.conn.reconfigure('disaggregated=(role="leader")')
+        self.check_conflicts([0, 1])
+        self.step_down()
+        self.check_conflicts([0, 1])
+
+        self.resolve(sessions, 0)
+        self.check_resolved(0)
+        self.check_conflicts([1])
+        self.resolve(sessions, 1)
+        self.check_resolved(1)
+
+        self.conn.reconfigure('disaggregated=(role="leader")')
         self.check_tables(min(self.resolve_ts) - 1, self.expected([]))
         self.check_tables(max(self.resolve_ts) + 10, self.expected([0, 1]))
         self.checkpoint_resolutions()

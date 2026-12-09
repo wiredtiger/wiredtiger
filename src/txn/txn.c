@@ -1679,7 +1679,8 @@ __txn_check_if_stable_has_moved_ahead_commit_ts(WT_SESSION_IMPL *session)
 
 /*
  * __txn_stepdown_clone_update --
- *     Insert a copy of a prepared update into ingest with the original prepare identity.
+ *     Insert a copy of a prepared update into ingest with the original prepare identity, unless
+ *     ingest already holds the transaction's prepared update for the key.
  */
 static int
 __txn_stepdown_clone_update(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *stable_cbt,
@@ -1688,7 +1689,7 @@ __txn_stepdown_clone_update(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *stable_cb
     WT_DECL_ITEM(tmp);
     WT_DECL_RET;
     WT_ITEM ingest_value, value;
-    WT_UPDATE *clone;
+    WT_UPDATE *clone, *existing;
     uint64_t sleep_usecs, yield_count;
 
     clone = NULL;
@@ -1719,26 +1720,35 @@ retry:
     WT_WITH_PAGE_INDEX(session, ret = __wt_row_search(ingest_cbt, key, true, NULL, false, NULL));
     WT_ERR(ret);
 
-#ifdef HAVE_DIAGNOSTIC
-    /*
-     * The write went to stable only, so ingest should have no value for the key: at most a
-     * tombstone visible to this transaction, in memory or on disk. Earlier rolled back writes can
-     * remain on the update chain.
-     */
+    existing = NULL;
     if (ingest_cbt->compare == 0) {
-        WT_UPDATE *existing;
-
         if (ingest_cbt->ins != NULL)
             existing = ingest_cbt->ins->upd;
         else if (ingest_cbt->ref->page->modify != NULL &&
           ingest_cbt->ref->page->modify->mod_row_update != NULL)
             existing = ingest_cbt->ref->page->modify->mod_row_update[ingest_cbt->slot];
-        else
-            existing = NULL;
 
+        /* Earlier rolled back writes can remain on the update chain. */
         while (existing != NULL && existing->txnid == WT_TXN_ABORTED)
             existing = existing->next;
+    }
 
+    /*
+     * Only a transaction that began with the step-down timestamp set and write mirroring enabled
+     * wrote the key to both tables. It already has its prepared update in ingest and resolves it
+     * itself.
+     */
+    if (existing != NULL && existing->prepare_state == WT_PREPARE_INPROGRESS) {
+        WT_ASSERT(session, existing->prepared_id == orig->prepared_id);
+        goto err;
+    }
+
+#ifdef HAVE_DIAGNOSTIC
+    /*
+     * Otherwise only stable holds the write, so ingest should have no value for the key: at most a
+     * visible tombstone, in memory or on disk.
+     */
+    if (ingest_cbt->compare == 0) {
         if (existing != NULL)
             WT_ASSERT(session,
               existing->type == WT_UPDATE_TOMBSTONE && __wt_txn_upd_visible(session, existing));
@@ -1840,8 +1850,7 @@ __wt_txn_stepdown_copy_prepared(WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_s
     ingest_cursor = stable_cursor = NULL;
     ingest_cursor_stable_id = 0;
 
-    /* A transaction that began after the step-down timestamp was set already wrote to ingest. */
-    if (!F_ISSET(txn, WT_TXN_PREPARE) || F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET))
+    if (!F_ISSET(txn, WT_TXN_PREPARE))
         return (0);
 
     WT_RET(__wt_scr_alloc(session, 0, &ingest_uri));
@@ -1899,7 +1908,9 @@ __wt_txn_stepdown_copy_prepared(WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_s
         WT_ERR(stable_cursor->reset(stable_cursor));
         __wt_buf_free(session, &stable_cursor->key);
 
-        WT_ERR(__txn_stepdown_add_ingest_op(session, txn, i, ingest_btree, clone));
+        /* Nothing was copied if the transaction already has the key in ingest. */
+        if (clone != NULL)
+            WT_ERR(__txn_stepdown_add_ingest_op(session, txn, i, ingest_btree, clone));
     }
 
 err:
