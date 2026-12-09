@@ -213,26 +213,26 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
             return (true);
         }
         return (false);
+    } else {
+        /*
+         * If the checkpoint's snapshot does not include the first dirty update on the page, there
+         * is no content for this checkpoint to write and we can skip it.
+         */
+        if (txn->snapshot_data.snap_max < __wt_tsan_suppress_load_uint64(&mod->first_dirty.txn))
+            return (true);
+
+        /*
+         * Otherwise there is content to write, unless eviction already reconciled the page under
+         * this same checkpoint snapshot and pinned stable timestamp; in that case the on-disk image
+         * is identical to what checkpoint would produce and we can skip re-reconciliation.
+         */
+        if (__sync_evict_reconciled_under_ckpt_snapshot(session, ref)) {
+            WT_STAT_CONN_INCR(session, checkpoint_pages_reconciliation_skipped_evict_snapshot);
+            return (true);
+        }
+
+        return (false);
     }
-
-    /*
-     * If the checkpoint's snapshot does not include the first dirty update on the page, there is no
-     * content for this checkpoint to write and we can skip it.
-     */
-    if (txn->snapshot_data.snap_max < __wt_tsan_suppress_load_uint64(&mod->first_dirty.txn))
-        return (true);
-
-    /*
-     * Otherwise there is content to write, unless eviction already reconciled the page under this
-     * same checkpoint snapshot and pinned stable timestamp; in that case the on-disk image is
-     * identical to what checkpoint would produce and we can skip re-reconciliation.
-     */
-    if (__sync_evict_reconciled_under_ckpt_snapshot(session, ref)) {
-        WT_STAT_CONN_INCR(session, checkpoint_pages_reconciliation_skipped_evict_snapshot);
-        return (true);
-    }
-
-    return (false);
 }
 
 /*
