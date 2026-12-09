@@ -204,8 +204,7 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * let the pass chase concurrent history store inserts, keeping the tree pinned in cache. A page
      * records the pass generation it read before going from clean to dirty, and this pass's
      * generation did not exist before the pass started, so a page that records it was dirtied after
-     * that point. Any other value, including one left by a race from an earlier time the page was
-     * dirtied, means the page is written.
+     * that point.
      */
     if (is_hs) {
         if (__wt_atomic_load_uint64_relaxed(&mod->first_dirty.hs_pass_gen) == hs_pass_gen) {
