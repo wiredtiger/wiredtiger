@@ -501,8 +501,12 @@ __clayered_enter_flags(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
         LF_SET(CLAYERED_ENTER_SKIP_STABLE);
 
     /*
-     * With the role unchanged, two or more generations mean a round trip happened between uses; one
-     * can be a transition that has bumped the generation but not yet published the role.
+     * A step-down bumps the role generation once and a step-up bumps it twice, always before the
+     * new role is published. A leader whose role looks unchanged sees at most one bump from a
+     * step-down that has not published yet, so two or more mean it stepped down and back up since
+     * its last access. A follower can see two bumps without a role change, during a step-up or
+     * after failed step-ups. This flags a false-positive step-down, which only reopens its
+     * checkpoint.
      */
     if (role != clayered->last_role || role_gen - clayered->last_role_gen >= 2)
         LF_SET(
