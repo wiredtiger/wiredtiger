@@ -1151,7 +1151,8 @@ __txn_search_prepared_op(WT_SESSION_IMPL *session, WT_BTREE *btree, WT_ITEM *key
     txn = session->txn;
 
     cursor = *cursorp;
-    if (cursor == NULL || CUR2BT(cursor)->id != btree->id) {
+    /* An outdated handle and its live replacement share a btree id, so compare the handles. */
+    if (cursor == NULL || CUR2BT(cursor) != btree) {
         *cursorp = NULL;
         if (cursor != NULL)
             WT_RET(cursor->close(cursor));
