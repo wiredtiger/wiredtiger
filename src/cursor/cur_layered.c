@@ -734,10 +734,10 @@ restart:
     WT_RET(__clayered_update_ingest(clayered, flags));
 
     /*
-     * Establish the read snapshot before sampling its generation, otherwise an autocommit operation
-     * records the generation of no snapshot at all and a context change goes unnoticed. This must
-     * follow the stable open: the follower refuses to bind a snapshot that predates a checkpoint
-     * adoption.
+     * Establish the read snapshot before sampling the count of snapshot builds, so the recorded
+     * count describes the snapshot this operation reads under rather than the one before it. This
+     * must follow the stable open: the follower refuses to bind a snapshot that predates a
+     * checkpoint adoption.
      */
     __wt_txn_cursor_op(session);
 
