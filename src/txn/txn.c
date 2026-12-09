@@ -303,7 +303,7 @@ __txn_get_snapshot_int(WT_SESSION_IMPL *session, bool update_shared_state)
     WT_TXN_GLOBAL *txn_global;
     WT_TXN_SHARED *s, *txn_shared;
     uint64_t current_id, id, pinned_id, prev_oldest_id, snapshot_gen;
-    uint32_t i, n, publishing, session_cnt;
+    uint32_t i, n, session_cnt;
     bool record_disagg;
 
     conn = S2C(session);
@@ -435,26 +435,6 @@ done:
     if (update_shared_state)
         __wt_atomic_store_uint64_v_relaxed(&txn_shared->pinned_id, pinned_id);
     __wt_readunlock(session, &txn_global->rwlock);
-
-    /*
-     * A committing or preparing transaction makes its updates visible before advancing the snapshot
-     * generation, so a snapshot built in between would see them under the generation recorded
-     * before the build. Such a transaction announces itself around both steps: if one is in flight,
-     * or the generation moved during the build, rebuild under a new generation. Read the count
-     * before the generation, so a transaction that finished before the count was read has already
-     * advanced the generation we compare against.
-     */
-    publishing = __wt_atomic_load_uint32_acquire(&txn_global->snapshot_publishing);
-    if (publishing != 0 ||
-      __wt_gen(session, WT_GEN_HAS_SNAPSHOT) != __wt_session_gen(session, WT_GEN_HAS_SNAPSHOT)) {
-        WT_STAT_CONN_INCR(session, txn_snapshot_publish_retry);
-        __wt_session_gen_leave(session, WT_GEN_HAS_SNAPSHOT);
-        if (record_disagg)
-            __txn_snapshot_leave_disagg(session);
-        __wt_yield();
-        __wt_session_gen_enter(session, WT_GEN_HAS_SNAPSHOT);
-        goto retry;
-    }
     __txn_sort_snapshot(session, n, current_id);
 
     if (record_disagg) {
@@ -2267,20 +2247,6 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     else if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_COMMIT))
         candidate_durable_timestamp = txn->time_point.commit_timestamp;
 
-    /*
-     * Releasing the transaction removes its ID from the global table, which is what makes the
-     * updates visible to new snapshots, and the snapshot generation advances after that. Announce
-     * the transaction across both steps so a snapshot built in between is rebuilt, see
-     * __txn_get_snapshot_int. A prepared transaction left the table at prepare and made its updates
-     * visible as they were resolved above; widen that window for testing, it is not announced.
-     */
-    tsp.tv_sec = 2;
-    tsp.tv_nsec = 0;
-    if (prepare)
-        __wt_timing_stress(session, WT_TIMING_STRESS_TXN_SNAPSHOT_GEN_DELAY, &tsp);
-    if (!readonly)
-        (void)__wt_atomic_add_uint32(&txn_global->snapshot_publishing, 1);
-
     __txn_release(session);
 
     /* Leave the commit generation after snapshot is released. */
@@ -2292,14 +2258,16 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
 
     /*
      * If we have made some updates visible, start a new snapshot generation: any cached snapshots
-     * have to be refreshed. Widen the window between the updates becoming visible and the
-     * generation advancing for testing.
+     * have to be refreshed.
+     *
+     * The updates became visible to new snapshots when the transaction left the global table, so a
+     * snapshot built in between sees them under the old generation. Widen that window for testing.
      */
     if (!readonly) {
-        if (!prepare)
-            __wt_timing_stress(session, WT_TIMING_STRESS_TXN_SNAPSHOT_GEN_DELAY, &tsp);
+        tsp.tv_sec = 2;
+        tsp.tv_nsec = 0;
+        __wt_timing_stress(session, WT_TIMING_STRESS_TXN_SNAPSHOT_GEN_DELAY, &tsp);
         __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
-        (void)__wt_atomic_sub_uint32(&txn_global->snapshot_publishing, 1);
     }
 
     /* First check if we've made something durable in the future. */
@@ -2552,19 +2520,20 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
 
     /*
      * Clear the transaction's ID from the global table, to facilitate prepared data visibility, but
-     * not from local transaction structure. That makes the prepared updates visible to new
-     * snapshots, and the snapshot generation advances after it. Announce the transaction across
-     * both steps so a snapshot built in between is rebuilt, see __txn_get_snapshot_int. Widen the
-     * window for testing.
+     * not from local transaction structure.
      */
-    (void)__wt_atomic_add_uint32(&S2C(session)->txn_global.snapshot_publishing, 1);
     if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID))
         __txn_remove_from_global_table(session);
+
+    /*
+     * New snapshots now see the prepared updates, so cached snapshots have to be refreshed. A
+     * snapshot built before the generation advances sees them under the old generation; widen that
+     * window for testing.
+     */
     tsp.tv_sec = 2;
     tsp.tv_nsec = 0;
     __wt_timing_stress(session, WT_TIMING_STRESS_TXN_SNAPSHOT_GEN_DELAY, &tsp);
     __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
-    (void)__wt_atomic_sub_uint32(&S2C(session)->txn_global.snapshot_publishing, 1);
 
     /*
      * Resolving prepared updates is expensive. Sort prepared modifications so all updates for each

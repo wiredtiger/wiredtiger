@@ -1227,7 +1227,7 @@ __clayered_can_advance_stable(
          * violate that.
          */
         if (!F_ISSET(session->txn, WT_TXN_HAS_SNAPSHOT) ||
-          (__wt_session_gen(session, WT_GEN_HAS_SNAPSHOT) != clayered->snapshot_gen))
+          session->txn->snapshot_builds != clayered->snapshot_builds)
             return (true);
     }
 
@@ -1346,7 +1346,6 @@ __clayered_update_state(
     WT_SESSION_IMPL *const session = CUR2S(clayered);
     const WT_TXN_SHARED *const txn_shared = WT_SESSION_TXN_SHARED(session);
 
-    const uint64_t snapshot_gen = __wt_session_gen(session, WT_GEN_HAS_SNAPSHOT);
     const uint64_t snapshot_builds = session->txn->snapshot_builds;
     const uint64_t read_timestamp = txn_shared != NULL ? txn_shared->read_timestamp : WT_TS_NONE;
     const uint32_t txn_mod_count = session->txn->mod_count;
@@ -1361,21 +1360,16 @@ __clayered_update_state(
      * cursor's cached position and value may be stale. Clear the iteration flags to force a
      * re-search under the new context, including from a retained prepare-blocked key.
      *
-     * A prepared transaction's commit makes its updates visible as they are resolved, which changes
-     * no snapshot, the ID left the global table at prepare, and advances the generation only after
-     * resolution. A normal reader never parks past a prepared update: it stalls on the prepare
-     * conflict and rechecks the key. A reader ignoring prepared updates skips the key and parks
-     * beyond it, so it cannot trust a parked position across any new snapshot. The build count is
-     * only used there: autocommit rebuilds the snapshot on every operation, and the generation is
-     * what stays equal across those rebuilds when nothing was published.
+     * A new snapshot is detected by the session's count of snapshot builds, not by the snapshot
+     * generation: commit and prepare make their updates visible before advancing the generation, so
+     * a snapshot built in between sees them under the old generation. A positioned walk keeps its
+     * snapshot, so a rebuild only happens where the position is given up or a transaction boundary
+     * is crossed.
      */
-    if (clayered->snapshot_gen != snapshot_gen || clayered->read_timestamp != read_timestamp ||
-      clayered->txn_mod_count != txn_mod_count ||
-      (clayered->snapshot_builds != snapshot_builds &&
-        F_ISSET(session->txn, WT_TXN_IGNORE_PREPARE)))
+    if (clayered->snapshot_builds != snapshot_builds ||
+      clayered->read_timestamp != read_timestamp || clayered->txn_mod_count != txn_mod_count)
         __clayered_clear_iteration_context(clayered);
 
-    clayered->snapshot_gen = snapshot_gen;
     clayered->snapshot_builds = snapshot_builds;
     clayered->read_timestamp = read_timestamp;
     clayered->last_role = role;
