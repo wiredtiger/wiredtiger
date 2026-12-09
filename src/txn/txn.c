@@ -1682,7 +1682,7 @@ __txn_check_if_stable_has_moved_ahead_commit_ts(WT_SESSION_IMPL *session)
  */
 static int
 __txn_stepdown_clone_update(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *stable_cbt,
-  WT_CURSOR_BTREE *ingest_cbt, WT_ITEM *key, WT_UPDATE *orig)
+  WT_CURSOR_BTREE *ingest_cbt, WT_ITEM *key, WT_UPDATE *orig, WT_UPDATE **clonep)
 {
     WT_DECL_ITEM(tmp);
     WT_DECL_RET;
@@ -1692,6 +1692,8 @@ __txn_stepdown_clone_update(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *stable_cb
 
     clone = NULL;
     sleep_usecs = yield_count = 0;
+    if (clonep != NULL)
+        *clonep = NULL;
 
     /* Ingest records a delete as a standard update holding the tombstone marker value. */
     if (orig->type == WT_UPDATE_TOMBSTONE)
@@ -1766,11 +1768,147 @@ retry:
         goto retry;
     }
     WT_ERR(ret);
+    if (clonep != NULL)
+        *clonep = clone;
     clone = NULL;
 
 err:
     __wt_free(session, clone);
     __wt_scr_free(session, &tmp);
+    return (ret);
+}
+
+/*
+ * __txn_stepdown_add_ingest_op --
+ *     Append an operation for an ingest copy of a prepared update to its transaction, taking the
+ *     key from the stable operation it copies.
+ */
+static int
+__txn_stepdown_add_ingest_op(WT_SESSION_IMPL *session, WT_TXN *txn, u_int stable_slot,
+  WT_BTREE *ingest_btree, WT_UPDATE *clone)
+{
+    WT_ITEM *stable_key;
+    WT_TXN_OP *op;
+
+    /* Growing the array can move it, so look up the stable operation afterwards. */
+    WT_RET(__wt_realloc_def(session, &txn->mod_alloc, txn->mod_count + 1, &txn->mod));
+    stable_key = &txn->mod[stable_slot].u.op_row.key;
+
+    op = &txn->mod[txn->mod_count];
+    WT_CLEAR(*op);
+    WT_RET(__wt_buf_set(session, &op->u.op_row.key, stable_key->data, stable_key->size));
+    op->btree = ingest_btree;
+    op->type = WT_TXN_OP_BASIC_ROW;
+    op->u.op_upd = clone;
+
+    /* Freeing the operation releases this reference, as for any transaction operation. */
+    (void)__wt_atomic_add_int32(&ingest_btree->dhandle->session_inuse, 1);
+
+    ++txn->mod_count;
+#ifdef HAVE_DIAGNOSTIC
+    ++txn->prepare_count;
+#endif
+    return (0);
+}
+
+/*
+ * __wt_txn_stepdown_copy_prepared --
+ *     Copy a prepared transaction's stable updates to ingest ahead of a step-down, adding an
+ *     operation for each copy so the transaction resolves both. Follower readers and writers then
+ *     conflict with the prepare until it is resolved. The transaction belongs to another session,
+ *     which must not use it concurrently.
+ */
+int
+__wt_txn_stepdown_copy_prepared(WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_session)
+{
+    WT_BTREE *ingest_btree, *stable_btree;
+    WT_CURSOR *ingest_cursor, *stable_cursor;
+    WT_DATA_HANDLE *saved_dhandle;
+    WT_DECL_ITEM(ingest_uri);
+    WT_DECL_RET;
+    WT_ITEM *key;
+    WT_TXN *txn;
+    WT_TXN_OP *op;
+    WT_UPDATE *clone, *orig;
+    uint32_t ingest_cursor_stable_id;
+    u_int i, mod_count;
+
+    txn = txn_session->txn;
+    saved_dhandle = session->dhandle;
+    ingest_btree = NULL;
+    ingest_cursor = stable_cursor = NULL;
+    ingest_cursor_stable_id = 0;
+
+    /* A transaction that began after the step-down timestamp was set already wrote to ingest. */
+    if (!F_ISSET(txn, WT_TXN_PREPARE) || F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET))
+        return (0);
+
+    WT_RET(__wt_scr_alloc(session, 0, &ingest_uri));
+
+    /* The copies are appended to the array being walked, stop at the original operations. */
+    mod_count = txn->mod_count;
+    for (i = 0; i < mod_count; i++) {
+        op = &txn->mod[i];
+        if (op->type == WT_TXN_OP_NONE)
+            continue;
+
+        /* An earlier step-down already copied the operations on a tree it made outdated. */
+        stable_btree = op->btree;
+        if (!WT_URI_IS_STABLE(stable_btree->dhandle->name) ||
+          __wt_btree_dhandle_is_outdated_disagg(stable_btree->dhandle, stable_btree))
+            continue;
+
+        if (op->type != WT_TXN_OP_BASIC_ROW)
+            WT_ERR_MSG(session, ENOTSUP,
+              "a prepared transaction open at step-down modified \"%s\" with an operation that "
+              "cannot be copied to ingest",
+              stable_btree->dhandle->name);
+
+        /* The first operation on a key copies the newest update, which stands for all of them. */
+        if (F_ISSET(op, WT_TXN_OP_KEY_REPEATED))
+            continue;
+        key = &op->u.op_row.key;
+
+        /* Look up the update rather than use the saved pointer: eviction may have replaced it. */
+        WT_ERR(__txn_search_prepared_op(
+          session, stable_btree, key, WT_RECNO_OOB, &stable_cursor, &orig));
+        WT_ASSERT_ALWAYS(session, orig != NULL && orig->prepare_state == WT_PREPARE_INPROGRESS,
+          "no prepared update found for a prepared operation at step-down");
+
+        if (ingest_cursor == NULL || ingest_cursor_stable_id != stable_btree->id) {
+            if (ingest_cursor != NULL) {
+                WT_ERR(ingest_cursor->close(ingest_cursor));
+                ingest_cursor = NULL;
+            }
+            WT_ERR(
+              __wt_layered_derive_ingest_uri(session, stable_btree->dhandle->name, ingest_uri));
+            WT_ERR(__wt_open_cursor(session, ingest_uri->data, NULL, NULL, &ingest_cursor));
+            ingest_cursor_stable_id = stable_btree->id;
+            ingest_btree = CUR2BT(ingest_cursor);
+        }
+
+        /* Make ingest the active tree so the insert is charged to it. */
+        WT_WITH_BTREE(session, ingest_btree,
+          ret = __txn_stepdown_clone_update(session, (WT_CURSOR_BTREE *)stable_cursor,
+            (WT_CURSOR_BTREE *)ingest_cursor, key, orig, &clone));
+        WT_ERR(ret);
+
+        /* Drop the cursors' references to the key before the operation array can move. */
+        WT_ERR(ingest_cursor->reset(ingest_cursor));
+        WT_ERR(stable_cursor->reset(stable_cursor));
+        __wt_buf_free(session, &stable_cursor->key);
+
+        WT_ERR(__txn_stepdown_add_ingest_op(session, txn, i, ingest_btree, clone));
+    }
+
+err:
+    if (ingest_cursor != NULL)
+        WT_TRET(ingest_cursor->close(ingest_cursor));
+    if (stable_cursor != NULL)
+        WT_TRET(stable_cursor->close(stable_cursor));
+    /* Searching for a prepared update leaves its tree as the session's handle. */
+    session->dhandle = saved_dhandle;
+    __wt_scr_free(session, &ingest_uri);
     return (ret);
 }
 
@@ -1822,8 +1960,8 @@ __txn_stepdown_resolve_straddler(WT_SESSION_IMPL *session, WT_TXN_OP *op, WT_ITE
     cbt = (WT_CURSOR_BTREE *)ingest_cursor;
     ingest_btree = CUR2BT(cbt);
     WT_WITH_BTREE(session, ingest_btree,
-      ret =
-        __txn_stepdown_clone_update(session, (WT_CURSOR_BTREE *)*stable_cursorp, cbt, key, orig));
+      ret = __txn_stepdown_clone_update(
+        session, (WT_CURSOR_BTREE *)*stable_cursorp, cbt, key, orig, NULL));
     WT_ERR(ret);
 
     /* Release the page pinned by the insert: resolution searches again and needs none pinned. */
