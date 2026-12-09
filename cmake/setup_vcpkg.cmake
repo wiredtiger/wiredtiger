@@ -16,12 +16,15 @@ foreach(_dir IN LISTS _search_paths)
 endforeach()
 
 # Fetch the vcpkg registry.
+find_package(Git REQUIRED)
 include(FetchContent)
 set(_vcpkg_release "2026.10.16")
+
 FetchContent_Populate(
     vcpkg
-    GIT_REPOSITORY https://github.com/microsoft/vcpkg.git
-    GIT_TAG "${_vcpkg_release}"
+    DOWNLOAD_COMMAND
+        "${GIT_EXECUTABLE}" clone --depth 1 --filter=blob:none --branch
+        "${_vcpkg_release}" https://github.com/microsoft/vcpkg.git <SOURCE_DIR>
     SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg")
 
 # Bootstrap vcpkg. This script downloads a pre-built binary if available,
