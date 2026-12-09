@@ -12,14 +12,13 @@
 #include <thread>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 /*
  * A thread holding a read/write lock for reading can ask whether a writer is queued behind it, so
  * it can step aside. Check the answer with no writer, with a writer queued, and after the writer is
  * done.
  */
-
 namespace {
 
 WT_SESSION_IMPL *
