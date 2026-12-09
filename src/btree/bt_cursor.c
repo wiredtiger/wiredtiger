@@ -1223,11 +1223,11 @@ __btcur_seek_retain(WT_CURSOR_BTREE *cbt, bool next)
 /*
  * __wt_btcur_seek --
  *     Position a row-store cursor on the first visible record within the cursor's bounds at or past
- *     a key in a direction, never reading records on the other side. On a prepare conflict the
- *     cursor stays on the blocked record. The key must not point into the cursor's own memory.
+ *     the cursor's key in a direction, never reading records on the other side. On a prepare
+ *     conflict the cursor stays on the blocked record.
  */
 int
-__wt_btcur_seek(WT_CURSOR_BTREE *cbt, const WT_ITEM *key, bool next, bool inclusive)
+__wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
 {
     WT_CURSOR *cursor;
     WT_DECL_RET;
@@ -1240,12 +1240,12 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, const WT_ITEM *key, bool next, bool inclus
 
     WT_ASSERT(session, CUR2BT(cbt)->type == BTREE_ROW);
 
-    F_CLR(cursor, WT_CURSTD_KEY_SET | WT_CURSTD_VALUE_SET);
-
     WT_RET(__wt_txn_search_check(session));
-    WT_ERR(__wt_cursor_func_init(cbt, true));
 
-    WT_ITEM_SET(cursor->key, *key);
+    /* The reset releases the pinned page, so copy a key that points into it. */
+    WT_ERR(__wt_cursor_localkey(cursor));
+    __cursor_novalue(cursor);
+    WT_ERR(__wt_cursor_func_init(cbt, true));
 
     /*
      * Stepping only checks the bound ahead of it, so start a key before the bounds from the near
