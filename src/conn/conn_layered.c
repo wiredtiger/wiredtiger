@@ -2488,6 +2488,10 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
     __wt_verbose_debug1(
       session, WT_VERB_DISAGGREGATED_STORAGE, "%s", "Stepping down to the follower mode");
 
+    tsp.tv_sec = 1;
+    tsp.tv_nsec = 0;
+    __wt_timing_stress(session, WT_TIMING_STRESS_DISAGG_ROLE_TRANSITION, &tsp);
+
     /*
      * WT_TXN structures are allocated and freed as sessions are activated and closed. Lock the
      * session open/close to ensure we don't race.
@@ -2503,10 +2507,6 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
      * sees ingest without them.
      */
     WT_ERR(__disagg_step_down_copy_prepared(session));
-
-    tsp.tv_sec = 1;
-    tsp.tv_nsec = 0;
-    __wt_timing_stress(session, WT_TIMING_STRESS_DISAGG_ROLE_TRANSITION, &tsp);
 
     /*
      * Mark disaggregated btrees outdated before switching role to follower so eviction discards
