@@ -211,7 +211,6 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
             WT_STAT_CONN_INCR(session, checkpoint_hs_pages_skipped_new_dirty);
             return (true);
         }
-        return (false);
     } else {
         /*
          * If the checkpoint's snapshot does not include the first dirty update on the page, there
@@ -229,9 +228,9 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
             WT_STAT_CONN_INCR(session, checkpoint_pages_reconciliation_skipped_evict_snapshot);
             return (true);
         }
-
-        return (false);
     }
+
+    return (false);
 }
 
 /*
