@@ -2248,12 +2248,13 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     else if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_COMMIT))
         candidate_durable_timestamp = txn->time_point.commit_timestamp;
 
+    __wt_timing_stress(session, WT_TIMING_STRESS_SNAPSHOT_RELEASE_DELAY, NULL);
+
     /* Cached snapshots are not current from the ID removal until the generation advances. */
     if (!readonly)
         (void)__wt_atomic_add_uint32(&txn_global->snapshot_releasing, 1);
 
     __txn_release(session);
-    __wt_timing_stress(session, WT_TIMING_STRESS_SNAPSHOT_RELEASE_DELAY, NULL);
 
     /* Leave the commit generation after snapshot is released. */
     if (!prepare)
@@ -2261,6 +2262,8 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
 
     if (locked)
         __wt_readunlock(session, &txn_global->visibility_rwlock);
+
+    __wt_timing_stress(session, WT_TIMING_STRESS_SNAPSHOT_RELEASE_DELAY, NULL);
 
     /*
      * If we have made some updates visible, start a new snapshot generation: any cached snapshots
