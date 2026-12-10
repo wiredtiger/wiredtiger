@@ -46,14 +46,17 @@ class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestC
     # Ahead: the prepared key follows the other constituent's next key. Behind: it precedes the
     # search key and is never reached. A stable prepare can only roll back, so commit uses ingest.
     cases = [
-        ('write', dict(stable_blocked=True, entry='write', ahead=True, commit=False)),
-        ('search', dict(stable_blocked=True, entry='search', ahead=True, commit=False)),
-        ('search_near', dict(stable_blocked=True, entry='search_near', ahead=True, commit=False)),
-        ('search_behind', dict(stable_blocked=True, entry='search', ahead=False, commit=False)),
-        ('write_while_blocked', dict(stable_blocked=True, entry='write', ahead=True,
-            commit=False, write_while_blocked=True)),
-        ('ingest_commit', dict(stable_blocked=False, entry='write', ahead=True, commit=True)),
+        ('write', dict()),
+        ('search', dict(entry='search')),
+        ('search_near', dict(entry='search_near')),
+        ('search_behind', dict(entry='search', ahead=False)),
+        ('write_while_blocked', dict(write_while_blocked=True)),
+        ('ingest_commit', dict(stable_blocked=False, commit=True)),
     ]
+    stable_blocked = True
+    entry = 'write'
+    ahead = True
+    commit = False
     write_while_blocked = False
     scenarios = make_scenarios(gen_disagg_storages(disagg_only=True), directions, cases)
 
