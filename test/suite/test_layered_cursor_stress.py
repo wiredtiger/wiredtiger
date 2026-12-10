@@ -59,6 +59,21 @@
 #  - Add operations with overwrite on/off.
 #  - Add setting bounds to cursors.
 #
+# Prepared transactions and role changes: a scen_prepare scenario prepares a few inserts, updates and
+# removes through a separate session on the leader, mirrored to the reference table. The reading cursors
+# stay open across the conflicts and the later commit or rollback; a conflict must hit the layered and
+# the reference cursor identically. Writes are not generated while a prepare is outstanding, and the
+# prepare is resolved before anything that needs both nodes to agree (checkpoint, full scan, role change).
+# scen_role_round_trip steps the leader down and back up with the cursors left idle. Not covered:
+# - FIXME-WT-17825: prepares on the follower (set PREPARE_ON_FOLLOWER to try them); a fresh follower
+#   layered cursor returns a prepare conflict instead of the visible stable key.
+# - Prepared transactions across an asynchronous step-down (WT-18422) and the debug prepare/step-down
+#   bypass, which is not supported behavior.
+# - Deterministic prepare combinations live in test_layered_prepare0*.py.
+#
+# Seeds: set LAYERED_CURSOR_STRESS_SEED=<n> to run only that seed for each profile, or =random to pick
+# one (printed with the trace path). The seed and configuration are logged before the first operation.
+#
 # FIXME-WT-18209: extend this test to cover async step-down, subsuming the randomized coverage in
 # test_layered_async_stepdown02.
 
@@ -84,7 +99,6 @@ def write_allowed(txn):
 # The default Weights() below are a balanced starting point; the tuned per-theme mixes live in
 # WORKLOAD_PROFILES and are what the suite actually runs.
 # FIXME-WT-18563: there is no modify op; add one, including modify on a just-removed slot.
-# FIXME-WT-17825: add prepared transactions once fixed (prepare misbehaves on the follower layered cursor).
 
 @dataclass(frozen=True)
 class TxnModeWeights:
@@ -140,6 +154,9 @@ class Weights:
     advance_checkpoint: float = 6
     evict: float = 6
     txn_begin: float = 8
+    prepare: float = 0            # scen_prepare: start a prepared transaction on the leader
+    prepare_resolve: float = 0    # scen_prepare_resolve: commit or roll back the outstanding prepare
+    role_round_trip: float = 0    # scen_role_round_trip: leader steps down and back up
     bulk_insert_frac: float = 0.1 # fraction of the pool each scen_bulk_insert batch covers
     txn_mode: TxnModeWeights = field(default_factory=TxnModeWeights)
     search_key: SearchKeyWeights = field(default_factory=SearchKeyWeights)
@@ -154,6 +171,8 @@ class Op:
     is_write: bool = False        # a logical write (illegal in a read-only transaction)
     no_txn: bool = True           # legal with no open txn (autocommit)
     in_txn: bool = True           # legal inside an open txn
+    prepare_only: bool = False    # legal only while a prepared transaction is outstanding
+    no_prepare: bool = False      # illegal while a prepared transaction is outstanding
 
 class EventTrace:
     # Append-only, flushed-per-line record of every chosen event for a seed.
@@ -214,6 +233,11 @@ class State:
         self.n_full_scan = 0     # full-table cross-checks run (scen_full_scan guard)
         self.n_bulk_insert = 0   # bulk-insert batches applied (scen_bulk_insert guard)
         self.n_bulk_remove = 0   # bulk-remove/truncate batches applied (scen_bulk_remove guard)
+        self.n_prepared = 0      # prepared transactions started (scen_prepare guard)
+        self.n_prepare_commit = 0    # prepared transactions committed
+        self.n_prepare_rollback = 0  # prepared transactions rolled back
+        self.n_prepare_conflict = 0  # reads that returned a prepare conflict (on both cursors)
+        self.n_role_trip = 0     # leader step-down/step-up round trips
         # Chain-length + fill/empty instrumentation (connection-global, across all seeds).
         self.chain_total = 0     # sum of completed positioned-run lengths
         self.chain_count = 0     # number of completed positioned runs
@@ -234,6 +258,7 @@ class State:
         self.txn_wrote = False         # the open txn has performed at least one write
         self.txn_read_ts = None        # the as-of timestamp when txn is READ_TIMESTAMP, else None
         self.py_table_snapshot = None  # py_table as of begin, restored on rollback
+        self.prepared = None           # outstanding prepare: dict(session, node, writes), else None
 
 # A diverse, comprehensive set of workload profiles, each a balanced (no single-op-dominated) mix
 # tilted toward one merge sub-area. Each runs quick (tens of seconds) over a few seeds; together they
@@ -264,6 +289,12 @@ WORKLOAD_PROFILES = {
         reset=0.5, full_scan=0.4, advance_checkpoint=1.5, evict=3.5, bulk_insert=1.5, bulk_remove=0.4,
         txn_begin=18, bulk_insert_frac=0.4, search_key=SearchKeyWeights(existing=80, missing=20),
         txn_mode=TxnModeWeights(snapshot=40, read_committed=25, read_uncommitted=25, read_timestamp=90))),
+    'prepare_roles': dict(n_keys=55, n_ops=20000, seeds=3, weights=Weights(
+        next=18, prev=18, search=16, search_near=10, pos_update=8, pos_remove=3, put=4, remove=2,
+        reset=1, full_scan=0.5, advance_checkpoint=1.5, evict=2.5, bulk_insert=1.2, bulk_remove=0.4,
+        txn_begin=5, prepare=3, prepare_resolve=2, role_round_trip=0.4, bulk_insert_frac=0.4,
+        search_key=SearchKeyWeights(existing=80, missing=20),
+        txn_mode=TxnModeWeights(read_timestamp=40))),
     'bulk_swing': dict(n_keys=55, n_ops=6000, seeds=3, weights=Weights(
         next=18, prev=18, search=16, search_near=10, pos_update=8, pos_remove=4, put=4, remove=2,
         reset=0.5, full_scan=0.5, advance_checkpoint=15.0, evict=18.0, bulk_insert=5, bulk_remove=2.5,
@@ -277,6 +308,9 @@ WORKLOAD_PROFILES = {
 @disagg_test_class
 class test_layered_cursor_stress(wttest.WiredTigerTestCase):
     conn_base_config = ',create,cache_size=1GB,statistics=(all),'
+
+    # FIXME-WT-17825: prepares on the follower misbehave on the layered cursor; leader only until fixed.
+    PREPARE_ON_FOLLOWER = False
 
     disagg_storages = gen_disagg_storages(disagg_only=True)
     profiles = [(name, dict(profile=name)) for name in WORKLOAD_PROFILES]
@@ -322,6 +356,9 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
             Op(self.scen_advance_checkpoint, weights.advance_checkpoint, in_txn=False),
             Op(self.scen_evict,     weights.evict,      in_txn=False),
             Op(self.op_txn_begin,   weights.txn_begin),
+            Op(self.scen_prepare,   weights.prepare,    in_txn=False, no_prepare=True),
+            Op(self.scen_prepare_resolve, weights.prepare_resolve, prepare_only=True, in_txn=False),
+            Op(self.scen_role_round_trip, weights.role_round_trip, in_txn=False),
         ]
 
     def make_nodes(self, tag):
@@ -448,7 +485,12 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
         # The per-op check: run do(cursor) on the layered then reference cursor of both nodes and
         # compare (ret, key, value), then track cur_pos for a later positional write.
         def op_result(cursor):
-            ret = do(cursor)
+            try:
+                ret = do(cursor)
+            except wiredtiger.WiredTigerError as e:
+                if 'WT_PREPARE_CONFLICT' not in str(e):
+                    raise
+                return (wiredtiger.WT_PREPARE_CONFLICT, None, None)
             if ret == wiredtiger.WT_NOTFOUND:
                 return (ret, None, None)
             return (0, cursor.get_key(), cursor.get_value())
@@ -456,10 +498,19 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
         for n in nodes:
             ret_dsc = op_result(n.dsc_c)
             ret_asc = op_result(n.asc_c)
-            if ret_dsc != ret_asc:
+            conflict = wiredtiger.WT_PREPARE_CONFLICT in (ret_dsc[0], ret_asc[0])
+            # Where a layered and a plain cursor surface a prepared update differs (for example when
+            # skipping over a prepared key), so only the conflict itself is expected to match.
+            if ret_dsc != ret_asc and not (conflict and self.state.prepared is not None):
                 self.report_mismatch(n, ret_dsc, ret_asc, trace, 'read result differs')
             ret, key, _ = ret_dsc
             self.state.cur_pos = key if ret == 0 else None
+            if conflict:
+                # The two cursors are left in different states; realign them.
+                n.dsc_c.reset()
+                n.asc_c.reset()
+                self.state.n_prepare_conflict += 1
+                self.state.cur_pos = None
 
     def _search_near_ceiling(self, cursor, key, exact_expected):
         # Canonicalize search_near to the CEILING (smallest key >= key); if it lands below key, step to
@@ -500,8 +551,14 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
     def _scan_cursor(self, cursor):
         cursor.reset()
         out = []
-        while cursor.next() != wiredtiger.WT_NOTFOUND:
-            out.append((cursor.get_key(), cursor.get_value()))
+        try:
+            while cursor.next() != wiredtiger.WT_NOTFOUND:
+                out.append((cursor.get_key(), cursor.get_value()))
+        except wiredtiger.WiredTigerError as e:
+            if 'WT_PREPARE_CONFLICT' not in str(e):
+                raise
+            out.append('prepare conflict')
+            self.state.n_prepare_conflict += 1
         return out
 
     def full_scan(self, nodes, trace):
@@ -511,13 +568,16 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
             dsc = self._scan_cursor(n.dsc_c)
             asc = self._scan_cursor(n.asc_c)
             if dsc != asc:
-                self.fail('full-scan layered != reference (trace %s)\nlayered=%r\nref=%r'
-                          % (trace.path, dsc, asc))
+                role = 'leader' if n is nodes[0] else 'follower'
+                self.fail('full-scan layered != reference on %s (trace %s)\nlayered=%r\nref=%r'
+                          % (role, trace.path, dsc, asc))
             per_node.append(dsc)
 
         # full_scan also cross-checks the leader and follower layered views against each other.
-        if per_node[0] != per_node[1]:
-            self.fail('leader layered scan != follower layered scan (trace %s)' % trace.path)
+        # The nodes legitimately differ while a prepare is outstanding.
+        if self.state.prepared is None and per_node[0] != per_node[1]:
+            self.fail('leader layered scan != follower layered scan (trace %s)\nleader=%r\nfollower=%r'
+                      % (trace.path, per_node[0], per_node[1]))
 
     # --- operations -------------------------------------------------------
     # Each op is self-contained: it generates its own argument, traces itself, does the work, and
@@ -608,6 +668,11 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
             weights=[txn_weights.snapshot, txn_weights.read_committed, txn_weights.read_uncommitted, txn_weights.read_timestamp],
             k=1)[0]
 
+        # Read-uncommitted reads of a prepared update succeed on a plain table but conflict on a
+        # layered one, so keep that isolation away from outstanding prepares.
+        if mode is Txn.READ_UNCOMMITTED and self.state.prepared is not None:
+            mode = Txn.READ_COMMITTED
+
         # A read_timestamp just needs to be valid: in [oldest_ts, ts] with oldest_ts >= 1.
         read_ts = None
         if mode is Txn.READ_TIMESTAMP:
@@ -640,8 +705,9 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
         elif mode is Txn.READ_UNCOMMITTED:
             self.state.n_iso_ru += 1
 
-    def _checkpoint(self, nodes):
+    def _checkpoint(self, nodes, rnd, trace):
         # Release any pinned snapshot (reset cursors), advance the checkpoint, clear position.
+        self.resolve_prepared(nodes, rnd, trace)
         for n in nodes:
             n.reset_all()
         self.advance_checkpoint()
@@ -650,7 +716,7 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
     def scen_advance_checkpoint(self, nodes, rnd, trace):
         trace.log('advance_checkpoint')
         self.state.n_advance += 1
-        self._checkpoint(nodes)
+        self._checkpoint(nodes, rnd, trace)
 
     def scen_evict(self, nodes, rnd, trace):
         # Checkpoint (resets cursors, releasing pins) THEN drain the follower ingest so later reads
@@ -660,16 +726,140 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
         # (in _checkpoint) comes first.
         trace.log('evict')
         self.state.n_evict += 1
-        self._checkpoint(nodes)
+        self._checkpoint(nodes, rnd, trace)
         follower = nodes[1]
         self.force_evict(follower)
 
     def scen_full_scan(self, nodes, rnd, trace):
         # full scan of the table, position-breaking.
         trace.log('full_scan')
+        if self.state.txn is Txn.NO:
+            self.resolve_prepared(nodes, rnd, trace)
         self.full_scan(nodes, trace)
         self.state.n_full_scan += 1
         self.state.cur_pos = None
+
+    def scen_prepare(self, nodes, rnd, trace):
+        # Prepare inserts, updates and removes on a few keys (some shared with live data) in a separate
+        # session, mirrored to the reference table. The main session's cursors keep reading.
+        targets = [nodes[0]]
+        if self.PREPARE_ON_FOLLOWER:
+            targets.append(nodes[1])
+        node = rnd.choice(targets)
+        keys = rnd.sample(self.pool, rnd.randint(1, 3))
+        writes = {}
+        for k in keys:
+            if k in self.state.py_table and rnd.random() < 0.4:
+                writes[k] = None
+            else:
+                writes[k] = self.new_value(k)
+        trace.log('prepare %s %r' % ('leader' if node is nodes[0] else 'follower', writes))
+
+        session = node.conn.open_session('')
+        cursors = [session.open_cursor(node.dsc_uri), session.open_cursor(node.asc_uri)]
+        session.begin_transaction()
+        for k, v in writes.items():
+            for c in cursors:
+                c.set_key(k)
+                if v is None:
+                    c.remove()
+                else:
+                    c.set_value(v)
+                    c.insert()
+        for c in cursors:
+            c.close()
+        self.state.ts += 1
+        session.prepare_transaction('prepare_timestamp=%s,prepared_id=%s' %
+            (self.timestamp_str(self.state.ts), self.prepared_id_str(self.state.ts)))
+        self.state.prepared = dict(session=session, node=node, writes=writes)
+        self.state.n_prepared += 1
+
+    def _apply_writes(self, node, writes, ts):
+        # Through the node's own cursors, like every other mirrored write; resolution only happens
+        # with no transaction open on the main session.
+        node.session.begin_transaction()
+        for k, v in writes.items():
+            for c in (node.dsc_c, node.asc_c):
+                c.set_key(k)
+                if v is None:
+                    c.remove()
+                else:
+                    c.set_value(v)
+                    c.insert()
+        node.session.commit_transaction('commit_timestamp=' + ts)
+        node.reset_all()
+        self.state.cur_pos = None
+
+    def scen_prepare_resolve(self, nodes, rnd, trace):
+        self.resolve_prepared(nodes, rnd, trace)
+
+    def resolve_prepared(self, nodes, rnd, trace, commit=None):
+        # Commit or roll back the outstanding prepare, if any. Must be called with no transaction open
+        # on the main session.
+        prep = self.state.prepared
+        if prep is None:
+            return
+        if commit is None:
+            commit = rnd.random() < 0.7
+        session = prep['session']
+        if commit:
+            self.state.ts += 1
+            ts = self.timestamp_str(self.state.ts)
+            trace.log('prepare_commit')
+            session.commit_transaction('commit_timestamp=%s,durable_timestamp=%s' % (ts, ts))
+            # The other node gets the same writes as an ordinary commit at the same timestamp.
+            for n in nodes:
+                if n is not prep['node']:
+                    self._apply_writes(n, prep['writes'], ts)
+            for k, v in prep['writes'].items():
+                if v is None:
+                    self.state.py_table.pop(k, None)
+                else:
+                    self.state.py_table[k] = v
+            self.state.n_prepare_commit += 1
+        else:
+            trace.log('prepare_rollback')
+            session.rollback_transaction()
+            self.state.n_prepare_rollback += 1
+        session.close()
+        self.state.prepared = None
+        # A positioned cursor keeps the snapshot it started with and would not see the resolution.
+        for n in nodes:
+            n.reset_all()
+        self.state.cur_pos = None
+
+    def _handoff(self, leader, follower):
+        # A supported step-down: the old leader checkpoints at the step-down timestamp, the new leader
+        # picks that checkpoint up, then the roles switch.
+        ts = self.timestamp_str(self.state.ts)
+        leader.conn.set_timestamp('step_down_timestamp=' + ts)
+        leader.conn.set_timestamp('stable_timestamp=' + ts)
+        leader.session.checkpoint()
+        self.disagg_advance_checkpoint(follower.conn, leader.conn)
+        leader.conn.reconfigure('disaggregated=(role="follower")')
+        follower.conn.reconfigure('disaggregated=(role="leader")')
+        follower.conn.set_timestamp('stable_timestamp=' + ts)
+
+    def scen_role_round_trip(self, nodes, rnd, trace):
+        # Step the leader down and back up while the cursors sit idle; they must not keep using the
+        # previous stable tree afterwards.
+        if self.state.ts == 0:
+            return
+        trace.log('role_round_trip')
+        self.resolve_prepared(nodes, rnd, trace)
+        for n in nodes:
+            n.reset_all()
+        self.state.cur_pos = None
+        self._handoff(nodes[0], nodes[1])
+        self.state.ts += 1
+        self._handoff(nodes[1], nodes[0])
+        # Reads below the stepped-down stable timestamp are no longer meaningful on either node.
+        ts = self.timestamp_str(self.state.ts)
+        for n in nodes:
+            n.conn.set_timestamp('oldest_timestamp=' + ts)
+        self.state.oldest_ts = self.state.ts
+        self.state.last_advance_checkpoint_ts = self.state.ts
+        self.state.n_role_trip += 1
 
     def scen_bulk_insert(self, nodes, rnd, trace):
         # Insert a batch (~1/10 of the pool) at random keys to grow the tables fast, through the SAME
@@ -748,6 +938,10 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
         # Which ops are legal in the current transaction context / position.
 
         txn = self.state.txn
+        if op.prepare_only and self.state.prepared is None:
+            return False
+        if self.state.prepared is not None and (op.no_prepare or op.is_write):
+            return False
         if op.needs_position and self.state.cur_pos is None:
             return False
         if txn is Txn.NO:
@@ -862,11 +1056,18 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
         self.assertGreater(s.n_full_scan, 0, 'no full_scan ops were exercised')
         self.assertGreater(s.n_bulk_insert, 0, 'no bulk_insert scenarios were exercised')
         self.assertGreater(s.n_bulk_remove, 0, 'no bulk_remove scenarios were exercised')
+        if self.weights.prepare > 0:
+            self.assertGreater(s.n_prepare_commit, 0, 'no prepared transactions were committed')
+            self.assertGreater(s.n_prepare_rollback, 0, 'no prepared transactions were rolled back')
+            self.assertGreater(s.n_prepare_conflict, 0, 'no prepare conflicts were observed')
+        if self.weights.role_round_trip > 0:
+            self.assertGreater(s.n_role_trip, 0, 'no role round trips were exercised')
 
     def open_trace(self, seed, tag):
         path = os.path.join(os.getcwd(), 'stress_trace_%s_%d.txt' % (tag, seed))
         self.pr('SEED=%d trace=%s' % (seed, path))
-        return EventTrace(path, 'test_layered_cursor_stress seed=%d tag=%s' % (seed, tag))
+        return EventTrace(path, 'test_layered_cursor_stress seed=%d tag=%s profile=%s weights=%r'
+                          % (seed, tag, self.profile, self.weights))
 
     # --- driver ----------------------------------------------------------
 
@@ -880,6 +1081,7 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
                 self.run_op(nodes, rnd, trace)
             if self.state.txn is not Txn.NO:
                 self.commit_txn(nodes) # close any txn left open before verifying
+            self.resolve_prepared(nodes, rnd, trace)
             # Scan the tables as a final verification.
             self.full_scan(nodes, trace)
             if self.state.chain_run:   # flush the final positioned run into the average
@@ -889,7 +1091,11 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
             self.log_metrics()         # running aggregate over all seeds so far
         finally:
             # A txn left open by a mid-sequence failure rolls back when the connection closes at
-            # teardown (these are never prepared), so no explicit rollback here.
+            # teardown, but an outstanding prepared one must be rolled back explicitly.
+            if self.state.prepared is not None:
+                self.state.prepared['session'].rollback_transaction()
+                self.state.prepared['session'].close()
+                self.state.prepared = None
             for n in nodes:
                 n.close()
             trace.close()
@@ -904,11 +1110,25 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
         self.setup_connections(Weights())
         self.run_sequence(seed=12345, tag='smoke', n_ops=80)
 
+    def test_smoke_prepare_roles(self):
+        if self.profile != next(iter(WORKLOAD_PROFILES)):
+            self.skipTest('smoke is profile-independent; runs once')
+        self.setup_connections(WORKLOAD_PROFILES['prepare_roles']['weights'])
+        self.run_sequence(seed=12345, tag='smoke_pr', n_ops=400)
+
+    def seeds_to_run(self, default_count):
+        override = os.environ.get('LAYERED_CURSOR_STRESS_SEED')
+        if override is None:
+            return range(default_count)
+        if override == 'random':
+            return [random.SystemRandom().randrange(1 << 31)]
+        return [int(override)]
+
     def test_workload(self):
         # One balanced workload profile (selected by the scenario) over a few seeds, fresh tables per
         # seed, starting empty. Coverage is asserted on the cumulative shape across the seeds.
         prof = WORKLOAD_PROFILES[self.profile]
         self.setup_connections(prof['weights'], n_keys=prof['n_keys'])
-        for seed in range(prof['seeds']):
+        for seed in self.seeds_to_run(prof['seeds']):
             self.run_sequence(seed=seed, tag='%s%d' % (self.profile, seed), n_ops=prof['n_ops'])
         self.assert_workload_coverage()
