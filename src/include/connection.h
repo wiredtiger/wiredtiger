@@ -1227,7 +1227,7 @@ struct __wt_connection_impl {
      * history store pages read it. It starts at zero and is only incremented, so a started pass
      * never has a zero generation.
      */
-    wt_shared volatile uint64_t hs_pass_gen;
+    wt_shared uint64_t hs_pass_gen;
 
     wt_off_t data_extend_len; /* file_extend data length */
 

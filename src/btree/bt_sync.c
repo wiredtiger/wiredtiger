@@ -207,7 +207,7 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
      * that point.
      */
     if (is_hs) {
-        if (__wt_atomic_load_uint64_relaxed(&mod->first_dirty.hs_pass_gen) == hs_pass_gen) {
+        if (__wt_atomic_load_uint64_relaxed(&mod->first_dirty.hs_pass_gen) >= hs_pass_gen) {
             WT_STAT_CONN_INCR(session, checkpoint_hs_pages_skipped_new_dirty);
             return (true);
         }
@@ -460,17 +460,12 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
         is_hs = WT_IS_HS(btree->dhandle);
 
         /*
-         * Start a new history store pass generation, so history store pages first dirtied after
-         * this point can be left for the next checkpoint. A new generation is never zero, which is
-         * what disables the skip. The shared history store is deliberately left out: the safety of
-         * skipping its pages has not been established for disaggregated storage, so do not extend
-         * this condition to it without that analysis. Precise checkpoints are left out too: there,
-         * eviction reconciles under the checkpoint snapshot and the checkpoint reuses those images,
-         * so eviction also inserts history store content the checkpoint needs, which the skip does
-         * not account for.
+         * Start a new history store pass generation so pages first dirtied during this pass can be
+         * skipped. This optimization has only been validated for local history store pages under
+         * fuzzy checkpoints.
          */
         if (is_hs && !WT_IS_SHARED_HS(btree) && !F_ISSET(conn, WT_CONN_PRECISE_CHECKPOINT))
-            hs_pass_gen = __wt_atomic_add_uint64_v(&conn->hs_pass_gen, 1);
+            hs_pass_gen = __wt_atomic_add_uint64(&conn->hs_pass_gen, 1);
 
         /* Add in history store reconciliation for standard files. */
         rec_flags = WT_REC_CHECKPOINT;

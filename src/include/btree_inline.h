@@ -1308,7 +1308,7 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
             last_running =
               __wt_atomic_load_uint64_v_relaxed(&S2C(session)->txn_global.last_running);
         else if (!F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT))
-            hs_pass_gen = __wt_atomic_load_uint64_v_acquire(&S2C(session)->hs_pass_gen);
+            hs_pass_gen = __wt_atomic_load_uint64_relaxed(&S2C(session)->hs_pass_gen);
     }
 
     bool increase_dirty_size_first = false;
