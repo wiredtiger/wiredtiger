@@ -2252,7 +2252,7 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     else if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_COMMIT))
         candidate_durable_timestamp = txn->time_point.commit_timestamp;
 
-    __wt_timing_stress(session, WT_TIMING_STRESS_SNAPSHOT_RELEASE_DELAY, NULL);
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
 
     /* Cached snapshots are not current from the ID removal until the generation advances. */
     if (!readonly)
@@ -2267,7 +2267,7 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     if (locked)
         __wt_readunlock(session, &txn_global->visibility_rwlock);
 
-    __wt_timing_stress(session, WT_TIMING_STRESS_SNAPSHOT_RELEASE_DELAY, NULL);
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
 
     /*
      * If we have made some updates visible, start a new snapshot generation: any cached snapshots
@@ -2532,7 +2532,7 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
     (void)__wt_atomic_add_uint32(&S2C(session)->txn_global.transaction_id_releasing, 1);
     if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID))
         __txn_remove_from_global_table(session);
-    __wt_timing_stress(session, WT_TIMING_STRESS_SNAPSHOT_RELEASE_DELAY, NULL);
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
 
     /* New snapshots now see the prepared updates, so cached snapshots have to be refreshed. */
     __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);

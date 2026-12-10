@@ -209,8 +209,6 @@ configure_timing_stress(char **p, size_t max)
         CONFIG_APPEND(*p, ",prepare_resolution_1");
     if (GV(STRESS_SLEEP_BEFORE_READ_OVERFLOW_ONPAGE))
         CONFIG_APPEND(*p, ",sleep_before_read_overflow_onpage");
-    if (GV(STRESS_SNAPSHOT_RELEASE_DELAY))
-        CONFIG_APPEND(*p, ",snapshot_release_delay");
     if (GV(STRESS_SPLIT_1))
         CONFIG_APPEND(*p, ",split_1");
     if (GV(STRESS_SPLIT_2))
@@ -227,6 +225,8 @@ configure_timing_stress(char **p, size_t max)
         CONFIG_APPEND(*p, ",split_7");
     if (GV(STRESS_SPLIT_8))
         CONFIG_APPEND(*p, ",split_8");
+    if (GV(STRESS_TRANSACTION_ID_RELEASE_DELAY))
+        CONFIG_APPEND(*p, ",transaction_id_release_delay");
     CONFIG_APPEND(*p, "]");
 }
 

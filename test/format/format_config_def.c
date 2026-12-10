@@ -429,10 +429,6 @@ CONFIG configuration_list[] = {{"assert.read_timestamp", "assert read_timestamp"
   {"stress.sleep_before_read_overflow_onpage", "stress onpage overflow read race with checkpoint",
     C_BOOL, 2, 0, 0, V_GLOBAL_STRESS_SLEEP_BEFORE_READ_OVERFLOW_ONPAGE},
 
-  {"stress.snapshot_release_delay",
-    "stress delay between releasing a transaction ID and advancing the snapshot generation", C_BOOL,
-    2, 0, 0, V_GLOBAL_STRESS_SNAPSHOT_RELEASE_DELAY},
-
   {"stress.split_1", "stress splits (#1)", C_BOOL, 2, 0, 0, V_GLOBAL_STRESS_SPLIT_1},
 
   {"stress.split_2", "stress splits (#2)", C_BOOL, 2, 0, 0, V_GLOBAL_STRESS_SPLIT_2},
@@ -448,6 +444,10 @@ CONFIG configuration_list[] = {{"assert.read_timestamp", "assert read_timestamp"
   {"stress.split_7", "stress splits (#7)", C_BOOL, 2, 0, 0, V_GLOBAL_STRESS_SPLIT_7},
 
   {"stress.split_8", "stress splits (#8)", C_BOOL, 2, 0, 0, V_GLOBAL_STRESS_SPLIT_8},
+
+  {"stress.transaction_id_release_delay",
+    "stress delay between releasing a transaction ID and advancing the snapshot generation", C_BOOL,
+    2, 0, 0, V_GLOBAL_STRESS_TRANSACTION_ID_RELEASE_DELAY},
 
   {"transaction.implicit", "implicit, without timestamps, transactions (percentage)", 0, 0, 100,
     100, V_GLOBAL_TRANSACTION_IMPLICIT},

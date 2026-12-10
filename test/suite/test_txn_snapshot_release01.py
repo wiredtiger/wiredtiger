@@ -33,7 +33,7 @@ import wttest
 # every commit that is already visible to other readers.
 class test_txn_snapshot_release01(wttest.WiredTigerTestCase):
     uri = 'table:txn_snapshot_release01'
-    conn_config = 'timing_stress_for_test=[snapshot_release_delay]'
+    conn_config = 'timing_stress_for_test=[transaction_id_release_delay]'
     iterations = 20
 
     def ts(self, t):
