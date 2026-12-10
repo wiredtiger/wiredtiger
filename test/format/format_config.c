@@ -1467,13 +1467,6 @@ config_disagg_storage(void)
           "Invalid configuration: multi-node in disagg requires predictable replay mode "
           "(set runs.predictable_replay=1).");
 
-    if (GV(DISAGG_MULTI) && GV(STRESS_PREPARE_RESOLUTION_1) && !GV(WIREDTIGER_RWLOCK)) {
-        /* Prepared commit stress can starve the timestamp writer with a reader-preferring lock. */
-        if (config_explicit(NULL, "wiredtiger.rwlock"))
-            WARN("%s", "turning on wiredtiger.rwlock for prepare stress in disagg multi-node");
-        config_single(NULL, "wiredtiger.rwlock=1", false);
-    }
-
     if (!config_explicit(NULL, "disagg.mode")) {
         /* Randomly assign "leader" or "follower" to disagg.mode with equal probability. */
         testutil_snprintf(buf, sizeof(buf), "disagg.mode=%s",
