@@ -522,7 +522,7 @@ __wt_hs_verify(WT_SESSION_IMPL *session)
         WT_RET_NOTFOUND_OK(ret);
         if (ret == WT_NOTFOUND) {
             uint64_t time_stop = __wt_clock(session);
-            WT_STAT_CONN_INCRV(session, verify_hs_complete_time, WT_CLOCKDIFF_US(time_stop, time_start));
+            WT_STAT_CONN_INCRV(session, verify_hs_time, WT_CLOCKDIFF_US(time_stop, time_start));
             return (0);
         }
         WT_RET(__hs_verify(session, hs_id));

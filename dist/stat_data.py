@@ -1073,7 +1073,7 @@ conn_stats = [
     ##########################################
     # Verify statistics
     ##########################################
-    VerifyStat('verify_hs_complete_time', 'history store verify completed time (usecs)'),
+    VerifyStat('verify_hs_time', 'history store verify time (usecs)'),
 
     ##########################################
     # Yield statistics
