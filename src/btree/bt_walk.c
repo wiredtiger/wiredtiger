@@ -101,6 +101,8 @@ __split_prev_race(WT_SESSION_IMPL *session, WT_REF *ref, WT_PAGE_INDEX **pindexp
  * __walk_prefetch_count --
  *     Track sequential disk reads for the walking cursor, given the ref's state before the page
  *     swap. This is done here rather than in page-in, which cannot tell which cursor a read is for.
+ *     The state can change before the swap (an eviction completing or failing), so a page is
+ *     occasionally counted the wrong way; that is acceptable for a heuristic.
  */
 static void
 __walk_prefetch_count(WT_PREFETCH *pf, WT_REF *ref, WT_REF_STATE state)
@@ -280,8 +282,6 @@ restart:
              * Not-found is an expected return, as eviction might have been attempted. Restart is
              * not expected, our parent WT_REF should not have split.
              */
-            /* Sample the state before the swap reads the page in: a disk read or a cache hit? */
-            current_state = WT_REF_GET_STATE(ref);
             WT_ERR_NOTFOUND_OK(
               __wt_page_swap(session, couple, ref, WT_READ_NOTFOUND_OK | flags), true);
             if (ret == 0) {
@@ -290,7 +290,6 @@ restart:
                 *refp = ref;
                 WT_ASSERT(session, ref != ref_orig);
 
-                __walk_prefetch_count(pf, ref, current_state);
                 if (__wt_session_prefetch_check(session, pf, ref, flags))
                     WT_ERR(__wti_btree_prefetch(session, pf, ref));
 

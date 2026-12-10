@@ -798,9 +798,8 @@ skip_evict:
             WT_ASSERT(session, page != NULL);
 
             /*
-             * Keep track of whether a session is reading leaf pages into the cache, for traversals
-             * other than cursor iteration (such as verify). Cursors track their own reads in the
-             * tree walk.
+             * Keep track of whether a session is reading leaf pages into the cache. Only non-cursor
+             * traversals (such as verify) use this count; cursors track their own in the tree walk.
              */
             if (!LF_ISSET(WT_READ_PREFETCH) && F_ISSET(ref, WT_REF_FLAG_LEAF)) {
                 /*
