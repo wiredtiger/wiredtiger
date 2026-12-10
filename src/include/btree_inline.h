@@ -1228,11 +1228,11 @@ __wt_page_modify_init(WT_SESSION_IMPL *session, WT_PAGE *page)
 }
 
 /*
- * __wt_page_modify_first_dirty_init --
- *     Set the page's first dirty information to a value that checkpoint never skips.
+ * __wt_page_modify_mark_first_dirty --
+ *     Mark the page's first dirty information with a value that checkpoint never skips.
  */
 static WT_INLINE void
-__wt_page_modify_first_dirty_init(WT_SESSION_IMPL *session, WT_PAGE_MODIFY *mod)
+__wt_page_modify_mark_first_dirty(WT_SESSION_IMPL *session, WT_PAGE_MODIFY *mod)
 {
     if (WT_IS_HS(session->dhandle))
         mod->first_dirty.hs_pass_gen = WT_HS_GEN_NONE;

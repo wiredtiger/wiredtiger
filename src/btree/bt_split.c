@@ -1790,7 +1790,7 @@ __split_multi_inmem(WT_SESSION_IMPL *session, WT_PAGE *orig, WT_MULTI *multi, WT
      * transaction to an impossibly old value so this page is never skipped in a checkpoint.
      */
     mod = page->modify;
-    __wt_page_modify_first_dirty_init(session, mod);
+    __wt_page_modify_mark_first_dirty(session, mod);
     __split_multi_inmem_mod_stats_update(mod, orig->modify);
 
     FLD_SET(mod->restore_state, WT_PAGE_RS_RESTORED);
@@ -2235,7 +2235,7 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
      * Clear the checkpoint snapshot stamp so checkpoint doesn't skip the page and reference that
      * stale image, which still holds the keys now living in the new page.
      */
-    __wt_page_modify_first_dirty_init(session, page->modify);
+    __wt_page_modify_mark_first_dirty(session, page->modify);
     page->modify->rec_ckpt_snap_gen = WT_CKPT_SNAP_GEN_NONE;
     F_SET_ATOMIC_16(page, WT_PAGE_INMEM_SPLIT);
     /*
@@ -2244,7 +2244,7 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
      * the first dirty transaction to an impossibly old value so this page is never skipped in a
      * checkpoint.
      */
-    __wt_page_modify_first_dirty_init(session, right->modify);
+    __wt_page_modify_mark_first_dirty(session, right->modify);
 
     /*
      * Update the page accounting.
