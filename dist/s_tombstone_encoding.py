@@ -233,11 +233,13 @@ CALLGRAPH_GOLDEN_CALLERS = {
         "__clayered_put_both", STABLE_TO_INGEST_FN}),
     DECODE_FN: frozenset({
         "__clayered_assert_mirrored_values", "__clayered_decode_current", "__clayered_insert",
-        "__clayered_modify_stable", "__clayered_modify_try_ingest", INGEST_TO_STABLE_FN}),
+        "__clayered_modify_stable", "__clayered_modify_try_ingest",
+        "__clayered_next_raw_kv_batch_stable", INGEST_TO_STABLE_FN}),
     DECODE_CURRENT_FN: frozenset({
         "__clayered_copy_duplicate_kv", "__clayered_iterate", "__clayered_modify",
-        "__clayered_modify_ingest", "__clayered_next_random", "__clayered_search",
-        "__clayered_search_near", "__clayered_update"}),
+        "__clayered_modify_ingest", "__clayered_next_random", "__clayered_next_raw_kv_batch",
+        "__clayered_next_raw_kv_batch_stable", "__clayered_search", "__clayered_search_near",
+        "__clayered_update"}),
     INGEST_TO_STABLE_FN: frozenset({"__layered_copy_ingest_table"}),
     STABLE_TO_INGEST_FN: frozenset(
         {"__prepare_discover_alloc_upd", "__txn_stepdown_clone_update"}),

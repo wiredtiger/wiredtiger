@@ -969,6 +969,10 @@ struct __wt_connection_stats {
     int64_t cursor_next_skip_ge_100;
     int64_t cursor_next_random_error;
     int64_t cursor_next_raw_kv_batch;
+    int64_t cursor_next_raw_kv_batch_stable_fastpath;
+    int64_t cursor_next_raw_kv_batch_slow_blocked_key;
+    int64_t cursor_next_raw_kv_batch_slow_ingest;
+    int64_t cursor_next_raw_kv_batch_slow_truncates;
     int64_t cursor_next_raw_kv_batch_error;
     int64_t cursor_restart;
     int64_t cursor_prev;
@@ -1855,6 +1859,10 @@ struct __wt_dsrc_stats {
     int64_t cursor_next_skip_ge_100;
     int64_t cursor_next_random_error;
     int64_t cursor_next_raw_kv_batch;
+    int64_t cursor_next_raw_kv_batch_stable_fastpath;
+    int64_t cursor_next_raw_kv_batch_slow_blocked_key;
+    int64_t cursor_next_raw_kv_batch_slow_ingest;
+    int64_t cursor_next_raw_kv_batch_slow_truncates;
     int64_t cursor_next_raw_kv_batch_error;
     int64_t cursor_prev_error;
     int64_t cursor_prev_hs_tombstone;

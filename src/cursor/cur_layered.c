@@ -40,19 +40,21 @@ __clayered_assert_mirrored_write(WT_SESSION_IMPL *session, int ret)
 }
 
 /*
- * Increment the ingest or stable variant of a read statistic according to which constituent cursor
+ * Increase the ingest or stable variant of a read statistic according to which constituent cursor
  * holds the result. Call only on the success path of a read, once the operation has positioned the
  * cursor; the assert enforces that.
  */
-#define WT_STAT_CLAYERED_READ_CONSTITUENT_INCR(session, clayered, fld)                   \
+#define WT_STAT_CLAYERED_READ_CONSTITUENT_INCRV(session, clayered, fld, value)           \
     do {                                                                                 \
         if ((clayered)->current_cursor == (clayered)->ingest_cursor)                     \
-            WT_STAT_CONN_DSRC_INCR(session, fld##_ingest);                               \
+            WT_STAT_CONN_DSRC_INCRV(session, fld##_ingest, value);                       \
         else {                                                                           \
             WT_ASSERT(session, (clayered)->current_cursor == (clayered)->stable_cursor); \
-            WT_STAT_CONN_DSRC_INCR(session, fld##_stable);                               \
+            WT_STAT_CONN_DSRC_INCRV(session, fld##_stable, value);                       \
         }                                                                                \
     } while (0)
+#define WT_STAT_CLAYERED_READ_CONSTITUENT_INCR(session, clayered, fld) \
+    WT_STAT_CLAYERED_READ_CONSTITUENT_INCRV(session, clayered, fld, 1)
 
 /*
  * Tombstone value encoding.
@@ -2409,11 +2411,12 @@ err:
 }
 
 /*
- * __clayered_next_raw_kv_batch_fast_stable --
+ * __clayered_next_raw_kv_batch_stable --
  *     Special case of the batch API for when we only have a stable table.
  */
 static int
-__clayered_next_raw_kv_batch_fast_stable(WTI_CLAYERED_OP *op, WT_ITEM *keys, WT_ITEM *values, size_t count, size_t *returned_countp)
+__clayered_next_raw_kv_batch_stable(
+  WTI_CLAYERED_OP *op, WT_ITEM *keys, WT_ITEM *values, size_t count, size_t *returned_countp)
 {
     WT_CURSOR *stable = op->stable;
     WT_RET(stable->next_raw_key_value_batch(stable, keys, values, count, returned_countp));
@@ -2441,6 +2444,8 @@ __clayered_next_raw_kv_batch_fast_stable(WTI_CLAYERED_OP *op, WT_ITEM *keys, WT_
         __clayered_stable_read_value_stat(clayered, &iface->value);
         __clayered_decode_current(clayered, &iface->value);
     }
+
+    WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_stable_fastpath, count);
 
     return (0);
 }
@@ -2488,9 +2493,15 @@ __clayered_next_raw_kv_batch(
 
     if (op.ingest == NULL && !has_truncates && !has_blocked_key) {
         WT_ASSERT(session, op.stable != NULL);
-        WT_ERR(__clayered_next_raw_kv_batch_fast_stable(&op, keys, values, count, returned_countp));
+        WT_ERR(__clayered_next_raw_kv_batch_stable(&op, keys, values, count, returned_countp));
     } else {
-        /* WT_ERR(__clayered_iterate(clayered, WTI_CLAYERED_ITERATE_NEXT)); */
+        if (op.ingest != NULL)
+            WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch_slow_ingest);
+        if (has_truncates)
+            WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch_slow_truncates);
+        if (has_blocked_key)
+            WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch_slow_blocked_key);
+
         WT_ERR(__clayered_iterate_int(&op, WTI_CLAYERED_ITERATE_NEXT));
 
         WT_ITEM_SET(iface->key, clayered->current_cursor->key);
@@ -2508,8 +2519,7 @@ __clayered_next_raw_kv_batch(
     F_CLR(iface, WT_CURSTD_KEY_SET | WT_CURSTD_VALUE_SET);
     F_SET(iface, WT_CURSTD_KEY_INT | WT_CURSTD_VALUE_INT);
 
-    /* FIXME-WT-19177: We will need to increment by the returned count. */
-    WT_STAT_CLAYERED_READ_CONSTITUENT_INCR(session, clayered, layered_curs_next);
+    WT_STAT_CLAYERED_READ_CONSTITUENT_INCRV(session, clayered, layered_curs_next, *returned_countp);
     WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_result, *returned_countp);
 
 err:

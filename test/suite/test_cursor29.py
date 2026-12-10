@@ -127,8 +127,7 @@ class test_cursor29(wttest.WiredTigerTestCase):
         cursor = self.session.open_cursor(self.uri)
         batches = self.read_batches(cursor)
         cursor.close()
-        if self.batch_size > 1 and not self.runningHook('disagg'):
-            # FIXME-WT-19177 layered tables not batching yet
+        if self.batch_size > 1:
             self.assertGreater(max(len(b) for b in batches), 1)
         return [(self.decode(k), self.decode(v)) for batch in batches for k, v in batch]
 

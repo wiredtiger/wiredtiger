@@ -313,6 +313,10 @@ static const char *const __stats_dsrc_desc[] = {
   "cursor: cursor next calls that skip greater than or equal to 100 entries",
   "cursor: cursor next random calls that return an error",
   "cursor: cursor next raw key value batch calls",
+  "cursor: cursor next raw key value batch took layered cursor fast path",
+  "cursor: cursor next raw key value batch took slow path due to presence of blocked keys",
+  "cursor: cursor next raw key value batch took slow path due to presence of ingest table",
+  "cursor: cursor next raw key value batch took slow path due to presence of truncates",
   "cursor: cursor next raw kv batch calls that return an error",
   "cursor: cursor prev calls that return an error",
   "cursor: cursor prev calls that skip due to a globally visible history store tombstone",
@@ -831,6 +835,10 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CURSOR_NEXT_SKIP_GE_100,
   WT_STAT_DSRC_CURSOR_NEXT_RANDOM_ERROR,
   WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH,
+  WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH_STABLE_FASTPATH,
+  WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH_SLOW_BLOCKED_KEY,
+  WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH_SLOW_INGEST,
+  WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH_SLOW_TRUNCATES,
   WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH_ERROR,
   WT_STAT_DSRC_CURSOR_PREV_ERROR,
   WT_STAT_DSRC_CURSOR_PREV_HS_TOMBSTONE,
@@ -1387,6 +1395,10 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cursor_next_skip_ge_100 = 0;
     stats->cursor_next_random_error = 0;
     stats->cursor_next_raw_kv_batch = 0;
+    stats->cursor_next_raw_kv_batch_stable_fastpath = 0;
+    stats->cursor_next_raw_kv_batch_slow_blocked_key = 0;
+    stats->cursor_next_raw_kv_batch_slow_ingest = 0;
+    stats->cursor_next_raw_kv_batch_slow_truncates = 0;
     stats->cursor_next_raw_kv_batch_error = 0;
     stats->cursor_prev_error = 0;
     stats->cursor_prev_hs_tombstone = 0;
@@ -1948,6 +1960,11 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->cursor_next_skip_ge_100 += from->cursor_next_skip_ge_100;
     to->cursor_next_random_error += from->cursor_next_random_error;
     to->cursor_next_raw_kv_batch += from->cursor_next_raw_kv_batch;
+    to->cursor_next_raw_kv_batch_stable_fastpath += from->cursor_next_raw_kv_batch_stable_fastpath;
+    to->cursor_next_raw_kv_batch_slow_blocked_key +=
+      from->cursor_next_raw_kv_batch_slow_blocked_key;
+    to->cursor_next_raw_kv_batch_slow_ingest += from->cursor_next_raw_kv_batch_slow_ingest;
+    to->cursor_next_raw_kv_batch_slow_truncates += from->cursor_next_raw_kv_batch_slow_truncates;
     to->cursor_next_raw_kv_batch_error += from->cursor_next_raw_kv_batch_error;
     to->cursor_prev_error += from->cursor_prev_error;
     to->cursor_prev_hs_tombstone += from->cursor_prev_hs_tombstone;
@@ -2548,6 +2565,14 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->cursor_next_skip_ge_100 += WT_STAT_DSRC_READ(from, cursor_next_skip_ge_100);
     to->cursor_next_random_error += WT_STAT_DSRC_READ(from, cursor_next_random_error);
     to->cursor_next_raw_kv_batch += WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch);
+    to->cursor_next_raw_kv_batch_stable_fastpath +=
+      WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch_stable_fastpath);
+    to->cursor_next_raw_kv_batch_slow_blocked_key +=
+      WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch_slow_blocked_key);
+    to->cursor_next_raw_kv_batch_slow_ingest +=
+      WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch_slow_ingest);
+    to->cursor_next_raw_kv_batch_slow_truncates +=
+      WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch_slow_truncates);
     to->cursor_next_raw_kv_batch_error += WT_STAT_DSRC_READ(from, cursor_next_raw_kv_batch_error);
     to->cursor_prev_error += WT_STAT_DSRC_READ(from, cursor_prev_error);
     to->cursor_prev_hs_tombstone += WT_STAT_DSRC_READ(from, cursor_prev_hs_tombstone);
@@ -3414,6 +3439,10 @@ static const char *const __stats_connection_desc[] = {
   "cursor: cursor next calls that skip greater than or equal to 100 entries",
   "cursor: cursor next random calls that return an error",
   "cursor: cursor next raw key value batch calls",
+  "cursor: cursor next raw key value batch took layered cursor fast path",
+  "cursor: cursor next raw key value batch took slow path due to presence of blocked keys",
+  "cursor: cursor next raw key value batch took slow path due to presence of ingest table",
+  "cursor: cursor next raw key value batch took slow path due to presence of truncates",
   "cursor: cursor next raw kv batch calls that return an error",
   "cursor: cursor operation restarted",
   "cursor: cursor prev calls",
@@ -4609,6 +4638,10 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CURSOR_NEXT_SKIP_GE_100,
   WT_STAT_CONN_CURSOR_NEXT_RANDOM_ERROR,
   WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH,
+  WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH_STABLE_FASTPATH,
+  WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH_SLOW_BLOCKED_KEY,
+  WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH_SLOW_INGEST,
+  WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH_SLOW_TRUNCATES,
   WT_STAT_CONN_CURSOR_NEXT_RAW_KV_BATCH_ERROR,
   WT_STAT_CONN_CURSOR_RESTART,
   WT_STAT_CONN_CURSOR_PREV,
@@ -5819,6 +5852,10 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->cursor_next_skip_ge_100 = 0;
     stats->cursor_next_random_error = 0;
     stats->cursor_next_raw_kv_batch = 0;
+    stats->cursor_next_raw_kv_batch_stable_fastpath = 0;
+    stats->cursor_next_raw_kv_batch_slow_blocked_key = 0;
+    stats->cursor_next_raw_kv_batch_slow_ingest = 0;
+    stats->cursor_next_raw_kv_batch_slow_truncates = 0;
     stats->cursor_next_raw_kv_batch_error = 0;
     stats->cursor_restart = 0;
     stats->cursor_prev = 0;
@@ -7147,6 +7184,14 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->cursor_next_skip_ge_100 += WT_STAT_CONN_READ(from, cursor_next_skip_ge_100);
     to->cursor_next_random_error += WT_STAT_CONN_READ(from, cursor_next_random_error);
     to->cursor_next_raw_kv_batch += WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch);
+    to->cursor_next_raw_kv_batch_stable_fastpath +=
+      WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch_stable_fastpath);
+    to->cursor_next_raw_kv_batch_slow_blocked_key +=
+      WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch_slow_blocked_key);
+    to->cursor_next_raw_kv_batch_slow_ingest +=
+      WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch_slow_ingest);
+    to->cursor_next_raw_kv_batch_slow_truncates +=
+      WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch_slow_truncates);
     to->cursor_next_raw_kv_batch_error += WT_STAT_CONN_READ(from, cursor_next_raw_kv_batch_error);
     to->cursor_restart += WT_STAT_CONN_READ(from, cursor_restart);
     to->cursor_prev += WT_STAT_CONN_READ(from, cursor_prev);
