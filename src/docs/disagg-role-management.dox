@@ -96,14 +96,15 @@ accept leader writes and produce shared checkpoints for the disaggregated databa
 
 @subsection disagg_role_management_step_up_requirements Requirements
 
-Transactions and positioned cursors must not span step-up. The application must finish
-transactions and reset or close positioned cursors before the step-up reconfiguration.
+Transactions and positioned cursors must not span step-up, except prepared transactions. The
+application must finish all other transactions and reset or close positioned cursors before the
+step-up reconfiguration.
 
 @subsection disagg_role_management_step_up_flow Usual flow
 
 The usual flow of step-up is:
 
-1. Finish transactions and reset or close positioned cursors.
+1. Finish transactions, other than prepared transactions, and reset or close positioned cursors.
 2. Ensure the follower has adopted the concluding checkpoint and has applied the replicated
    operations needed for it to become the new leader.
 3. Call WT_CONNECTION::reconfigure with <code>disaggregated=(role=leader)</code>.
@@ -238,14 +239,15 @@ transaction stays prepared on the follower:
 - The owning session commits or rolls back the transaction after the reconfiguration as usual.
   The resolution is retained locally and must be applied on the new leader, as described in
   @ref disagg_role_management_handoff.
+- The transaction may stay prepared while this node steps up again, and across a later
+  step-down. Its keys keep returning these errors in either role until it is resolved.
 
 The application must meet the following requirements:
 
-- The owning session must not commit, roll back, or close during the step-down
+- The owning session must not commit, roll back, or close during a step-down or step-up
   reconfiguration.
 - The transaction must have modified only row-store layered tables, and must not include a
   truncate.
-- The transaction must be resolved before this node steps up again.
 
 @subsection disagg_role_management_schema Schema operations during step-down
 

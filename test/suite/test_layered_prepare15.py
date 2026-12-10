@@ -43,6 +43,11 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     step_down_ts = 25
     # A step-down timestamp the prepared transactions begin after.
     window_ts = 15
+    # Step-down timestamps of successive role round trips the prepared transactions stay open
+    # across.
+    round_trip_ts = [25, 26, 27]
+    # A later step-down timestamp the prepared transactions resolve after.
+    resolve_window_ts = 28
     # Each prepared transaction writes these (table, key number) pairs and resolves at its own
     # timestamp. No transaction writes key 2.
     txn_writes = [[(0, 1), (0, 3), (1, 1)], [(0, 4), (1, 3), (1, 4)]]
@@ -144,14 +149,24 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
             sessions.append(session)
         return sessions
 
-    def step_down(self):
+    def step_down(self, ts=None):
+        ts = self.step_down_ts if ts is None else ts
         if self.async_step_down:
-            self.set_step_down_ts(self.step_down_ts)
-            self.complete_step_down(self.step_down_ts)
+            self.set_step_down_ts(ts)
+            self.complete_step_down(ts)
         else:
-            self.set_global_ts(10, self.step_down_ts)
+            self.set_global_ts(10, ts)
             self.session.checkpoint()
             self.conn.reconfigure('disaggregated=(role="follower")')
+
+    # Step down and back up once per timestamp. The prepared transactions keep conflicting in
+    # both roles.
+    def round_trips(self, timestamps):
+        for ts in timestamps:
+            self.step_down(ts)
+            self.check_conflicts([0, 1])
+            self.conn.reconfigure('disaggregated=(role="leader")')
+            self.check_conflicts([0, 1])
 
     def resolve(self, sessions, txn):
         ts = self.timestamp_str(self.resolve_ts[txn])
@@ -217,6 +232,25 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     def checkpoint_resolutions(self):
         self.set_global_ts(10, max(self.resolve_ts))
         self.session.checkpoint()
+
+    # Resolve the prepared transactions after a step-down timestamp is set and past that
+    # timestamp, then complete the step-down and step up again.
+    def resolve_in_window(self, sessions):
+        self.set_step_down_ts(self.resolve_window_ts)
+        for txn in range(len(sessions)):
+            self.resolve(sessions, txn)
+            self.check_resolved(txn)
+
+        self.complete_step_down(self.resolve_window_ts)
+        for txn in range(len(sessions)):
+            self.check_resolved(txn)
+        self.check_tables(min(self.resolve_ts) - 1, self.expected([]))
+        self.check_tables(max(self.resolve_ts) + 10, self.expected([0, 1]))
+
+        self.conn.reconfigure('disaggregated=(role="leader")')
+        self.check_tables(min(self.resolve_ts) - 1, self.expected([]))
+        self.check_tables(max(self.resolve_ts) + 10, self.expected([0, 1]))
+        self.checkpoint_resolutions()
 
     def test_prepare_conflicts_on_follower_until_resolved(self):
         sessions = self.prepare()
@@ -316,6 +350,38 @@ class test_layered_prepare15(LayeredStepdownMixin, wttest.WiredTigerTestCase):
         self.check_tables(min(self.resolve_ts) - 1, self.expected([]))
         self.check_tables(max(self.resolve_ts) + 10, self.expected([0, 1]))
         self.checkpoint_resolutions()
+
+    # Transactions still prepared after a step-down and a step-up resolve inside the next
+    # step-down window, after its timestamp.
+    def test_resolve_in_window_after_role_round_trip(self):
+        sessions = self.prepare()
+        self.step_down()
+        self.conn.reconfigure('disaggregated=(role="leader")')
+        self.check_conflicts([0, 1])
+        self.resolve_in_window(sessions)
+
+    # The same for transactions that began after the first step-down timestamp was set.
+    def test_window_transactions_resolve_in_later_window(self):
+        sessions = self.prepare(self.window_ts)
+        self.complete_step_down(self.window_ts)
+        self.conn.reconfigure('disaggregated=(role="leader")')
+        self.check_conflicts([0, 1])
+        self.resolve_in_window(sessions)
+
+    # Transactions stay prepared across repeated role round trips, then resolve inside a
+    # step-down window after its timestamp.
+    def test_resolve_after_repeated_round_trips(self):
+        sessions = self.prepare()
+        self.round_trips(self.round_trip_ts)
+        self.resolve_in_window(sessions)
+
+    # The same for transactions that began after the first step-down timestamp was set.
+    def test_window_transactions_resolve_after_repeated_round_trips(self):
+        sessions = self.prepare(self.window_ts)
+        self.complete_step_down(self.window_ts)
+        self.conn.reconfigure('disaggregated=(role="leader")')
+        self.round_trips(self.round_trip_ts)
+        self.resolve_in_window(sessions)
 
 if __name__ == '__main__':
     wttest.run()
