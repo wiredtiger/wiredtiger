@@ -9575,6 +9575,8 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
 #define	WT_STAT_CONN_TXN_ROLLBACK_STEPDOWN		2134
 /*! verify: history store verify time (usecs) */
 #define	WT_STAT_CONN_VERIFY_HS_TIME			2135
+/*! verify: verify a single block as read from disk time (usecs) */
+#define	WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME		2136
 
 /*!
  * @}
