@@ -154,7 +154,7 @@ class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestC
         writer[self.key(rank)] = 'written'
         writer.close()
 
-    # Step the walk, returning the key and value, 'conflict' or 'notfound'.
+    # Step the walk, returning the key and value, or the outcome when there is none.
     def step(self, cursor):
         try:
             ret = cursor.next() if self.forward else cursor.prev()

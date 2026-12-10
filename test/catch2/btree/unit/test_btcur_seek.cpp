@@ -105,6 +105,22 @@ reader(connection_wrapper &conn)
 }
 
 /*
+ * set_bounds --
+ *     Bound the cursor to keys 20 through 40, including or excluding the bounds.
+ */
+static void
+set_bounds(WT_CURSOR *cursor, bool inclusive)
+{
+    const std::string lower = key(20), upper = key(40);
+    const std::string config = inclusive ? ",inclusive=true" : ",inclusive=false";
+
+    cursor->set_key(cursor, lower.c_str());
+    REQUIRE(cursor->bound(cursor, ("bound=lower" + config).c_str()) == 0);
+    cursor->set_key(cursor, upper.c_str());
+    REQUIRE(cursor->bound(cursor, ("bound=upper" + config).c_str()) == 0);
+}
+
+/*
  * seek --
  *     Seek from a key, returning the error and the key the cursor is on.
  */
@@ -181,11 +197,7 @@ TEST_CASE("Seek honors the cursor's bounds", "[btcur_seek]")
     WT_SESSION *prepared = prepare(*conn, {20, 40});
     WT_CURSOR *cursor = reader(*conn);
 
-    const std::string lower = key(20), upper = key(40);
-    cursor->set_key(cursor, lower.c_str());
-    REQUIRE(cursor->bound(cursor, "bound=lower,inclusive=false") == 0);
-    cursor->set_key(cursor, upper.c_str());
-    REQUIRE(cursor->bound(cursor, "bound=upper,inclusive=false") == 0);
+    set_bounds(cursor, false);
 
     CHECK(seek(cursor, 20, true, true) == std::make_pair(0, key(30)));
 
@@ -196,4 +208,23 @@ TEST_CASE("Seek honors the cursor's bounds", "[btcur_seek]")
     CHECK(seek(cursor, 5, false, true).first == WT_NOTFOUND);
 
     REQUIRE(prepared->rollback_transaction(prepared, nullptr) == 0);
+}
+
+TEST_CASE("Seek keeps its position on a prepared bound it includes", "[btcur_seek]")
+{
+    const bool on_disk = GENERATE(false, true);
+    const bool next = GENERATE(true, false);
+    const int bound = next ? 20 : 40;
+
+    auto conn = open_with_data(on_disk);
+    WT_SESSION *prepared = prepare(*conn, {bound});
+    WT_CURSOR *cursor = reader(*conn);
+    set_bounds(cursor, true);
+
+    /* A start key outside the bounds starts from the included bound, which is blocked. */
+    CHECK(
+      seek(cursor, next ? 5 : 55, next, true) == std::make_pair(WT_PREPARE_CONFLICT, key(bound)));
+
+    REQUIRE(prepared->rollback_transaction(prepared, nullptr) == 0);
+    CHECK(step(cursor, next) == std::make_pair(0, key(bound)));
 }
