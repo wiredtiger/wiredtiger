@@ -52,6 +52,7 @@ else()
         misc_tests/test_ref_addr_discard.cpp
         misc_tests/test_reconciliation_tracking.cpp
         misc_tests/test_ref_page_type.cpp
+        misc_tests/test_rwlock_api.cpp
         misc_tests/test_rwlock_writer_waiting.cpp
         misc_tests/test_layered_ingest_uri.cpp
         misc_tests/test_layered_missing_stable.cpp
@@ -86,6 +87,7 @@ else()
         block/unit/test_extent_list_search.cpp
         block/unit/test_extent_list_insert_block.cpp
         block/unit/test_extent_list_merge_last.cpp
+        btree/unit/test_btree_cache_resident.cpp
         btree/unit/test_btree_eviction_enabled.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_get.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_put.cpp
@@ -94,6 +96,8 @@ else()
         cursors/unit/test_bounds_restore.cpp
         cursors/unit/test_cursor_get_raw_key_value.cpp
         cursors/unit/test_cursor_next_raw_key_value_batch.cpp
+        cursors/unit/test_cursor_next_raw_key_value_batch_errors.cpp
+        cursors/unit/test_cursor_next_raw_key_value_batch_modify.cpp
         cursors/unit/test_curstat_size.cpp
         cursors/unit/test_layered_op.cpp
         cursors/unit/test_session_prefetch_check.cpp
