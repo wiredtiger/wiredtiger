@@ -47,7 +47,7 @@ __block_disagg_destroy(WT_SESSION_IMPL *session, WT_BLOCK_DISAGG *block_disagg)
     if (block_disagg->name != NULL) {
         hash = __wt_hash_city64(block_disagg->name, strlen(block_disagg->name));
         bucket = hash & (conn->hash_size - 1);
-        WT_CONN_BLOCK_REMOVE(conn, block_disagg, bucket);
+        TAILQ_REMOVE(&conn->block_disagg_hash[bucket], block_disagg, hashq);
     }
 
     __wt_free(session, block_disagg->name);
@@ -68,7 +68,6 @@ int
 __wti_block_disagg_open(WT_SESSION_IMPL *session, const char *filename, const char *cfg[],
   bool forced_salvage, bool readonly, WT_BLOCK **blockp)
 {
-    WT_BLOCK *block;
     WT_BLOCK_DISAGG *block_disagg;
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
@@ -91,17 +90,14 @@ __wti_block_disagg_open(WT_SESSION_IMPL *session, const char *filename, const ch
     hash = __wt_hash_city64(filename, strlen(filename));
     bucket = hash & (conn->hash_size - 1);
     __wt_spin_lock(session, &conn->block_lock);
-    TAILQ_FOREACH (block, &conn->blockhash[bucket], hashq) {
+    TAILQ_FOREACH (block_disagg, &conn->block_disagg_hash[bucket], hashq) {
         /*
          * Match the table as well as the name: a recreated table takes the name of the table it
          * replaced but addresses a new table, so it must not adopt a handle that outlived the drop.
-         *
-         * FIXME-WT-18453: the list holds both block types and nothing here tells them apart, so a
-         * plain block reads its own fields as a table ID.
          */
-        if (strcmp(filename, block->name) == 0 && ((WT_BLOCK_DISAGG *)block)->tableid == tableid) {
-            ++block->ref;
-            *blockp = block;
+        if (strcmp(filename, block_disagg->name) == 0 && block_disagg->tableid == tableid) {
+            ++block_disagg->ref;
+            *blockp = (WT_BLOCK *)block_disagg;
             __wt_spin_unlock(session, &conn->block_lock);
             return (0);
         }
@@ -123,7 +119,7 @@ __wti_block_disagg_open(WT_SESSION_IMPL *session, const char *filename, const ch
 
     block_disagg->tableid = tableid;
 
-    WT_CONN_BLOCK_INSERT(conn, (WT_BLOCK *)block_disagg, bucket);
+    TAILQ_INSERT_HEAD(&conn->block_disagg_hash[bucket], block_disagg, hashq);
 
     WT_ERR(S2BT(session)->page_log->pl_open_handle(
       S2BT(session)->page_log, &session->iface, tableid, &block_disagg->plhandle));

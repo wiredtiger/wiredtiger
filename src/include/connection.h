@@ -1061,6 +1061,7 @@ struct __wt_connection_impl {
 
     WT_SPINLOCK block_lock; /* Locked: block manager list */
     TAILQ_HEAD(__wt_blockhash, __wt_block) * blockhash;
+    TAILQ_HEAD(__wt_block_disagg_hash, __wt_block_disagg) * block_disagg_hash;
     TAILQ_HEAD(__wt_block_qh, __wt_block) blockqh;
 
     WT_CHECKPOINT_CLEANUP cc_cleanup; /* Checkpoint cleanup */

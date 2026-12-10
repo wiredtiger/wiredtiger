@@ -32,8 +32,8 @@ static_assert(
   sizeof(WT_REF) == WT_REF_SIZE, "size of WT_REF did not match expected size WT_REF_SIZE");
 
 /*
- * WT_BLOCK_DISAGG shares its leading prefix with WT_BLOCK because instances of both are inserted
- * into conn->blockhash / conn->blockqh and traversed there through a WT_BLOCK * pointer. The shared
+ * WT_BLOCK_DISAGG shares its leading prefix with WT_BLOCK because block managers hold either type
+ * through a WT_BLOCK * pointer, though each type has its own connection hash list. The shared
  * prefix ends at hashq; private disaggregated fields follow. Mismatched offsets in this prefix lead
  * to silent struct-aliasing bugs. The asserts below pin the offsets of every shared field so any
  * reordering or insertion in either struct breaks the build.
