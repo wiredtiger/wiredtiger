@@ -77,6 +77,7 @@ __txn_sort_snapshot(WT_SESSION_IMPL *session, uint32_t n, uint64_t snap_max)
 
     txn->snapshot_data.snapshot_count = n;
     txn->snapshot_data.snap_max = snap_max;
+    ++txn->snapshot_builds;
     txn->snapshot_data.snap_min = (n > 0 && txn->snapshot_data.snapshot[0] <= snap_max) ?
       txn->snapshot_data.snapshot[0] :
       snap_max;
@@ -1155,7 +1156,9 @@ __txn_search_prepared_op(WT_SESSION_IMPL *session, WT_BTREE *btree, WT_ITEM *key
         *cursorp = NULL;
         if (cursor != NULL)
             WT_RET(cursor->close(cursor));
-        WT_RET(__wt_open_cursor(session, btree->dhandle->name, NULL, open_cursor_cfg, &cursor));
+        /* Resolve against the tree held by the transaction, even if its handle is outdated. */
+        session->dhandle = btree->dhandle;
+        WT_RET(__wt_curfile_open_from_handle(session, open_cursor_cfg, &cursor));
         *cursorp = cursor;
     }
 
@@ -3389,7 +3392,8 @@ __wt_verbose_dump_txn_one(
         __wt_timestamp_to_string(txn->first_commit_timestamp, ts_string[2]),
         __wt_timestamp_to_string(txn->time_point.prepare_timestamp, ts_string[3]),
         txn->time_point.prepared_id,
-        __wt_timestamp_to_string(txn_shared->pinned_durable_timestamp, ts_string[4]),
+        __wt_timestamp_to_string(
+          __wt_atomic_load_uint64_relaxed(&txn_shared->pinned_durable_timestamp), ts_string[4]),
         __wt_timestamp_to_string(txn_shared->read_timestamp, ts_string[5]), ckpt_lsn_str,
         txn->full_ckpt ? "true" : "false", txn->flags, iso_tag, txn_err_info->err,
         txn_err_info->sub_level_err, txn_err_info->err_msg == NULL ? "" : txn_err_info->err_msg));

@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 
+if(HAVE_UNITTEST)
+    list(APPEND VCPKG_MANIFEST_FEATURES unit-tests)
+endif()
+
 project(WiredTiger C CXX)
 
 # Generate a compile_commands.json file containing the exact compiler calls for
@@ -127,21 +131,20 @@ if(ENABLE_STRICT)
 endif()
 
 if(HAVE_UNITTEST)
-    include(FetchContent)
+    find_package(Catch2 CONFIG QUIET)
 
-    FetchContent_Declare(
-        Catch2
-        GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-        GIT_TAG        v2.13.10
-        GIT_SHALLOW    TRUE
-    )
+    if(NOT Catch2_FOUND)
+        include(FetchContent)
 
-    FetchContent_MakeAvailable(Catch2)
+        FetchContent_Declare(
+            Catch2
+            GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+            GIT_TAG        v2.13.10
+            GIT_SHALLOW    TRUE
+        )
 
-    # FIXME-WT-18597: Catch2 v2 uses std::nothrow without including <new>.
-    target_compile_options(Catch2
-        INTERFACE $<IF:$<BOOL:${MSVC_CXX_COMPILER}>,/FInew,-include new>
-    )
+        FetchContent_MakeAvailable(Catch2)
+    endif()
 endif()
 
 # Enable CTest. Subsequent targets may additionally define their own ctest definitions.

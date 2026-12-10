@@ -40,15 +40,18 @@ class test_layered_delta_chain_size01(wttest.WiredTigerTestCase):
     test_name = __qualname__
     uri = f'layered:{test_name}'
 
-    conn_config = 'cache_size=1GB,statistics=(all),disaggregated=(role="leader"),' \
+    # The cache must be large enough that the in-memory page maximum, which is capped by a fraction
+    # of the cache, stays above the large value. Otherwise the page splits and separates the large
+    # value from the small rows.
+    conn_config = 'cache_size=4GB,statistics=(all),disaggregated=(role="leader"),' \
         'page_delta=(leaf_page_delta=true,internal_page_delta=false,delta_pct=100),'
 
     disagg_storages = gen_disagg_storages(disagg_only=True)
-    # The large value is added to the same page as the small rows, leaving about 30KB of the 32MB
-    # limit for deltas, which is several of the deltas written by each round below.
+    # The large value is added to the same page as the small rows, leaving about 30KB of the
+    # maximum write size for deltas, which is several of the deltas written by each round below.
     page_kinds = [
         ('small_page', dict(large_value_size=0, expect_rejected=False)),
-        ('near_limit', dict(large_value_size=32 * 1024 * 1024 - 40 * 1024, expect_rejected=True)),
+        ('near_limit', dict(large_value_size=(32 * 1024 + 64) * 1024 - 40 * 1024, expect_rejected=True)),
     ]
     scenarios = make_scenarios(disagg_storages, page_kinds)
 

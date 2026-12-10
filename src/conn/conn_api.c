@@ -1302,48 +1302,57 @@ __conn_debug_info(WT_CONNECTION *wt_conn, const char *config)
     WT_CONFIG_ITEM cval;
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
-    WT_SESSION_IMPL *session;
+    WT_SESSION_IMPL *dump_session, *session;
 
     conn = (WT_CONNECTION_IMPL *)wt_conn;
+    dump_session = NULL;
 
     CONNECTION_API_CALL(conn, session, debug_info, config, cfg);
 
+    /*
+     * The default session is shared between threads and the dumps walk trees with a data handle set
+     * in the session, so run them on a dedicated session.
+     */
+    WT_ERR(__wt_open_internal_session(conn, "debug-info", false, 0, 0, &dump_session));
+
     WT_ERR(__wt_config_gets(session, cfg, "backup", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_backup(session));
+        WT_ERR(__wt_verbose_dump_backup(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "cache", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_cache(session));
+        WT_ERR(__wt_verbose_dump_cache(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "cache_top", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_cache_top_report(session));
+        WT_ERR(__wt_cache_top_report(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "cursors", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_sessions(session, true));
+        WT_ERR(__wt_verbose_dump_sessions(dump_session, true));
 
     WT_ERR(__wt_config_gets(session, cfg, "handles", &cval));
     if (cval.val != 0)
-        WT_ERR(__wti_verbose_dump_handles(session));
+        WT_ERR(__wti_verbose_dump_handles(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "log", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_log(session));
+        WT_ERR(__wt_verbose_dump_log(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "metadata", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_metadata(session));
+        WT_ERR(__wt_verbose_dump_metadata(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "sessions", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_sessions(session, false));
+        WT_ERR(__wt_verbose_dump_sessions(dump_session, false));
 
     WT_ERR(__wt_config_gets(session, cfg, "txn", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_txn(session));
+        WT_ERR(__wt_verbose_dump_txn(dump_session));
 err:
+    if (dump_session != NULL)
+        WT_TRET(__wt_session_close_internal(dump_session));
     CONNECTION_API_END_RET(session, ret);
 }
 
@@ -1645,6 +1654,26 @@ __conn_chunk_cache_check(WT_SESSION_IMPL *session, const char *config, const cha
 }
 
 /*
+ * __conn_rename_bad_base_config --
+ *     Move an invalid base configuration file aside so a later open can start from defaults.
+ */
+static int
+__conn_rename_bad_base_config(WT_SESSION_IMPL *session, bool *renamedp)
+{
+    *renamedp = false;
+
+    /* A readonly connection must not modify the database, so leave the file in place. */
+    if (F_ISSET(S2C(session), WT_CONN_READONLY))
+        return (0);
+
+    WT_RET(__wt_fs_rename(session, WT_BASECONFIG, WT_BASECONFIG_BAD, true));
+    *renamedp = true;
+    __wt_errx(session, "the bad base configuration file has been renamed from '%s' to '%s'",
+      WT_BASECONFIG, WT_BASECONFIG_BAD);
+    return (0);
+}
+
+/*
  * __conn_block_cache_base_config_warn --
  *     Warn about deprecated block cache configuration in the base configuration file and ignore it.
  *     The file is machine-written and a persisted setting must not keep the home from opening, so
@@ -1843,13 +1872,18 @@ __conn_config_file(
 err:
     WT_TRET(__wt_close(session, &fh));
 
-    /**
-     * Encountering an invalid configuration string from the base configuration file suggests
-     * that there is corruption present in the file.
+    /*
+     * An EINVAL from the base configuration file means there is corruption and we could not process
+     * it. Rename it if possible and tell the user how to recover. An earlier error message should
+     * have provided specifics by this point.
      */
     if (!is_user && ret == EINVAL) {
-        F_SET_ATOMIC_32(S2C(session), WT_CONN_DATA_CORRUPTION);
-        return (WT_ERROR);
+        bool renamed = false;
+        WT_TRET(__conn_rename_bad_base_config(session, &renamed));
+        WT_RET_MSG(session, WT_ERROR,
+          "the base configuration file '%s' is invalid. Either correct the file, or reopen with "
+          "config_base=false",
+          renamed ? WT_BASECONFIG_BAD : WT_BASECONFIG);
     }
 
     return (ret);
@@ -2448,13 +2482,6 @@ __wti_debug_mode_config(WT_SESSION_IMPL *session, const char *cfg[])
         FLD_SET(conn->debug.flags, WT_CONN_DEBUG_DISAGG_SLOW_TRUNCATE_FOLLOWER);
     else
         FLD_CLR(conn->debug.flags, WT_CONN_DEBUG_DISAGG_SLOW_TRUNCATE_FOLLOWER);
-
-    /* Internal testing only: lets the test suite bypass the step-down/prepare bans. */
-    WT_RET(__wt_config_gets(session, cfg, "debug_mode.disagg_stepdown_prepare", &cval));
-    if (cval.val)
-        FLD_SET(conn->debug.flags, WT_CONN_DEBUG_DISAGG_STEPDOWN_PREPARE);
-    else
-        FLD_CLR(conn->debug.flags, WT_CONN_DEBUG_DISAGG_STEPDOWN_PREPARE);
 
     WT_RET(__wt_config_gets(session, cfg, "debug_mode.eviction", &cval));
     if (cval.val)
