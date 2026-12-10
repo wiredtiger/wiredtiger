@@ -5,11 +5,7 @@
  *
  * See the file LICENSE for redistribution information.
  */
-
-#include "extern.h"
-#include "os.h"
 #include "wt_internal.h"
-#include <cstdint>
 
 typedef struct {
     WT_ITEM *key;             /* The key, copied out of the cursor's memory. */
@@ -514,22 +510,21 @@ __wt_hs_verify(WT_SESSION_IMPL *session)
 {
     WT_DECL_RET;
     uint32_t hs_id;
-    uint64_t time_start, time_stop, time_diff;
 
     /* On a disaggregated follower with no checkpoint, there is nothing to verify. */
     if (__wt_conn_is_disagg(session) && !__wt_disagg_has_picked_up_checkpoint(session))
         return (0);
 
-    time_start = __wt_clock(session);
+    uint64_t time_start = __wt_clock(session);
     hs_id = 0;
     for (;;) {
         ret = __wt_curhs_next_hs_id(session, hs_id, &hs_id);
         WT_RET_NOTFOUND_OK(ret);
-        if (ret == WT_NOTFOUND)
-            time_stop = __wt_clock(session);
-            time_diff = WT_CLOCKDIFF_US(time_stop, time_start);
-            WT_STAT_CONN_INCRV(session, "verify_hs_complete_time", time_diff)
+        if (ret == WT_NOTFOUND) {
+            uint64_t time_stop = __wt_clock(session);
+            WT_STAT_CONN_INCRV(session, verify_hs_complete_time, WT_CLOCKDIFF_US(time_stop, time_start));
             return (0);
+        }
         WT_RET(__hs_verify(session, hs_id));
     }
 }
