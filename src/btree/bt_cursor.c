@@ -1223,8 +1223,8 @@ __btcur_seek_retain(WT_CURSOR_BTREE *cbt, bool next)
 /*
  * __wt_btcur_seek --
  *     Position a row-store cursor on the first visible record within the cursor's bounds at or past
- *     the cursor's key in a direction, never reading records on the other side. On a prepare
- *     conflict the cursor stays on the blocked record.
+ *     the cursor's key in a direction, never reading records on the other side. The key must be
+ *     within the bounds. On a prepare conflict the cursor stays on the blocked record.
  */
 int
 __wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
@@ -1247,19 +1247,10 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
     __cursor_novalue(cursor);
     WT_ERR(__wt_cursor_func_init(cbt, true));
 
-    /*
-     * Stepping only checks the bound ahead of it, so start a key before the bounds from the near
-     * bound. A key past the bounds has nothing to return.
-     */
+    /* Stepping only checks the bound ahead of it, so a key outside the bounds would escape them. */
     WT_ERR(__btcur_bounds_contains_key(
       session, cursor, &cursor->key, WT_RECNO_OOB, &key_out_of_bounds, &upper));
-    if (key_out_of_bounds) {
-        if (upper == next)
-            WT_ERR(WT_NOTFOUND);
-        WT_ITEM_SET(cursor->key, next ? cursor->lower_bound : cursor->upper_bound);
-        inclusive =
-          F_ISSET(cursor, next ? WT_CURSTD_BOUND_LOWER_INCLUSIVE : WT_CURSTD_BOUND_UPPER_INCLUSIVE);
-    }
+    WT_ASSERT_ALWAYS(session, !key_out_of_bounds, "Seek key is outside the cursor's bounds");
 
     WT_ERR(__cursor_row_search(cbt, false, NULL, NULL));
     F_CLR(cursor, WT_CURSTD_KEY_SET);
