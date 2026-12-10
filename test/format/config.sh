@@ -383,6 +383,8 @@ CONFIG configuration_list[] = {
 
 {"stress.sleep_before_read_overflow_onpage", "stress onpage overflow read race with checkpoint", C_BOOL, 2, 0, 0}
 
+{"stress.snapshot_release_delay", "stress delay between releasing a transaction ID and advancing the snapshot generation", C_BOOL, 2, 0, 0}
+
 {"stress.split_1", "stress splits (#1)", C_BOOL, 2, 0, 0}
 
 {"stress.split_2", "stress splits (#2)", C_BOOL, 2, 0, 0}

@@ -343,6 +343,7 @@ extern const char __WT_CONFIG_CHOICE_size[];
 extern const char __WT_CONFIG_CHOICE_sleep_before_read_overflow_onpage[];
 extern const char __WT_CONFIG_CHOICE_slow_operation[];
 extern const char __WT_CONFIG_CHOICE_snapshot[];
+extern const char __WT_CONFIG_CHOICE_snapshot_release_delay[];
 extern const char __WT_CONFIG_CHOICE_split[];
 extern const char __WT_CONFIG_CHOICE_split_1[];
 extern const char __WT_CONFIG_CHOICE_split_2[];

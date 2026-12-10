@@ -95,6 +95,7 @@ typedef struct {
     bool hs_checkpoint_timing_stress;               /* History store checkpoint timing stress */
     bool precise_checkpoint;                        /* Use precise checkpoint */
     bool prepare_checkpoint_delay_timing_stress;    /* Checkpoint prepare delay timing stress */
+    bool snapshot_release_delay_timing_stress;      /* Snapshot release delay timing stress */
     bool sweep_stress;                              /* Sweep stress test */
 
     uint64_t ts_oldest;                   /* Current oldest timestamp */
