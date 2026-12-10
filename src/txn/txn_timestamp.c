@@ -1054,7 +1054,7 @@ __txn_publish_durable_timestamp(WT_SESSION_IMPL *session)
     } else
         return;
 
-    txn_shared->pinned_durable_timestamp = ts;
+    __wt_atomic_store_uint64_release(&txn_shared->pinned_durable_timestamp, ts);
     F_SET(txn, WT_TXN_SHARED_TS_DURABLE);
 }
 
