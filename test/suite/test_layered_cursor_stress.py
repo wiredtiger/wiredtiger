@@ -88,8 +88,6 @@ def write_allowed(txn):
 # the reference does not (a premature conflict). The test counts these and abandons the prepared
 # state rather than failing, so only a wrong key or value, or a conflict the layered cursor misses,
 # fails the comparison. Remove the tolerance once fixed.
-# FIXME-WT-17960: prepared transactions are only rolled back; add commit once the follower's durable
-# timestamp constraints are modeled.
 
 @dataclass(frozen=True)
 class TxnModeWeights:
@@ -223,6 +221,7 @@ class State:
         self.n_full_scan = 0     # full-table cross-checks run (scen_full_scan guard)
         self.n_bulk_insert = 0   # bulk-insert batches applied (scen_bulk_insert guard)
         self.n_bulk_remove = 0   # bulk-remove/truncate batches applied (scen_bulk_remove guard)
+        self.n_prepare_commit = 0
         self.n_prepare = 0       # prepared transactions started (prepare guard)
         self.n_stall = 0         # reads where layered and reference both hit a prepare conflict
         self.n_premature = 0     # reads where only the layered cursor conflicted (FIXME-WT-19087)
@@ -558,7 +557,7 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
             'trace file: %s' % trace.path]))
 
     def prepared_keys(self):
-        return {key for key, _, _ in self.state.prepared}
+        return {p[0] for p in self.state.prepared}
 
     def writable_pool(self):
         # A write to a prepared key would conflict, so writers draw from the other keys.
@@ -746,14 +745,45 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
         self.assertEqual(rets[0], rets[1], 'prepared write result differs (trace %s)' % trace.path)
         session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(self.state.ts + 1) +
                                     ',prepared_id=' + self.prepared_id_str(self.state.n_prepare + 1))
-        self.state.prepared.append((key, session, cursors))
+        self.state.prepared.append((key, session, cursors, remove, value))
         self.state.n_prepare += 1
         self.release_read_state(nodes)
 
     def scen_resolve_prepare(self, nodes, rnd, trace):
-        key, session, cursors = self.state.prepared.pop(0)
-        trace.log('resolve_prepare %r' % key)
-        session.rollback_transaction()
+        key, session, cursors, remove, value = self.state.prepared.pop(0)
+        # Commit only outside a transaction: the leader write below runs on its own session.
+        commit = self.state.txn is Txn.NO and rnd.random() < 0.5
+        trace.log('resolve_prepare %r %s' % (key, 'commit' if commit else 'rollback'))
+        if commit:
+            # The follower requires the durable timestamp to be after the last adopted checkpoint
+            # timestamp, which never exceeds the current timestamp, so use a fresh one. The leader
+            # gets the same write at that timestamp so both nodes agree on the key.
+            self.state.ts += 1
+            ts = self.timestamp_str(self.state.ts)
+            session.commit_transaction('commit_timestamp=%s,durable_timestamp=%s' % (ts, ts))
+            leader = nodes[0]
+            lsession = leader.conn.open_session()
+            lsession.begin_transaction()
+            rets = []
+            for uri in (leader.dsc_uri, leader.asc_uri):
+                c = lsession.open_cursor(uri, None, 'overwrite=false' if remove else None)
+                c.set_key(key)
+                if remove:
+                    rets.append(c.remove())
+                else:
+                    c.set_value(value)
+                    rets.append(c.insert())
+                c.close()
+            self.assertEqual(rets[0], rets[1], 'leader write result differs (trace %s)' % trace.path)
+            lsession.commit_transaction('commit_timestamp=' + ts)
+            lsession.close()
+            if remove:
+                self.state.py_table.pop(key, None)
+            else:
+                self.state.py_table[key] = value
+            self.state.n_prepare_commit += 1
+        else:
+            session.rollback_transaction()
         for c in cursors:
             c.close()
         session.close()
@@ -769,7 +799,7 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
 
     def abandon_prepared(self, nodes):
         while self.state.prepared:
-            key, session, cursors = self.state.prepared.pop()
+            key, session, cursors, _, _ = self.state.prepared.pop()
             session.rollback_transaction()
             for c in cursors:
                 c.close()
@@ -1031,8 +1061,9 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
                 % (m['chain_avg'], m['chain_count'], m['n_reached_full'], m['n_reached_empty'],
                    m['stable_frac'], m['stable'], m['ingest'], m['eff_ops'], 100 * m['top_share']))
         s = self.state
-        self.pr('DIAGNOSTIC: n_prepare=%d n_stall=%d n_premature=%d n_commit_advance=%d'
-                % (s.n_prepare, s.n_stall, s.n_premature, s.n_commit_advance))
+        self.pr('DIAGNOSTIC: n_prepare=%d n_prepare_commit=%d n_stall=%d n_premature=%d '
+                'n_commit_advance=%d' % (s.n_prepare, s.n_prepare_commit, s.n_stall, s.n_premature,
+                                          s.n_commit_advance))
         self.pr('DIAGNOSTIC: max_n=%d pool=%d n_advance=%d n_evict=%d n_bulk_insert=%d n_bulk_remove=%d n_full_scan=%d'
                 % (s.max_n, len(self.pool), s.n_advance, s.n_evict, s.n_bulk_insert, s.n_bulk_remove, s.n_full_scan))
         dist = ' '.join('%s=%.1f%%' % (k.replace('op_', '').replace('scen_', ''), 100 * m['shares'][k])
@@ -1074,6 +1105,7 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
         self.assertGreater(s.n_bulk_remove, 0, 'no bulk_remove scenarios were exercised')
         if self.weights.prepare:
             self.assertGreater(s.n_prepare, 0, 'no prepared transactions were exercised')
+            self.assertGreater(s.n_prepare_commit, 0, 'no prepared transaction was committed')
             self.assertGreater(s.n_stall, 0, 'no read ever stalled on a prepared update')
         if self.weights.concurrent_write:
             self.assertGreater(s.n_concurrent_write, 0, 'no write followed a not-found read')
