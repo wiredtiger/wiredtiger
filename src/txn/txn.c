@@ -326,6 +326,10 @@ __txn_get_snapshot_int(WT_SESSION_IMPL *session, bool update_shared_state)
     if ((snapshot_gen = __wt_session_gen(session, WT_GEN_HAS_SNAPSHOT)) != 0) {
         WT_ASSERT(
           session, F_ISSET(txn, WT_TXN_HAS_SNAPSHOT) || !F_ISSET(txn, WT_TXN_REFRESH_SNAPSHOT));
+        /*
+         * Read the releasing count before the generation. The two are separate variables that must
+         * be observed together in that order, so the count read is sequentially consistent.
+         */
         if (!F_ISSET(txn, WT_TXN_REFRESH_SNAPSHOT) &&
           __wt_atomic_load_uint32(&txn_global->snapshot_releasing) == 0 &&
           snapshot_gen == __wt_gen(session, WT_GEN_HAS_SNAPSHOT))
