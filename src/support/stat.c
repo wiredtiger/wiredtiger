@@ -3311,6 +3311,8 @@ static const char *const __stats_connection_desc[] = {
   "checkpoint: number of files synced",
   "checkpoint: number of handles visited after writes complete",
   "checkpoint: number of history store pages reconciled",
+  "checkpoint: number of history store pages skipped because they were first dirtied after the "
+  "history store pass started",
   "checkpoint: number of internal pages visited",
   "checkpoint: number of leaf pages visited",
   "checkpoint: number of pages reconciled",
@@ -4511,6 +4513,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CHECKPOINT_SYNC,
   WT_STAT_CONN_CHECKPOINT_PRESYNC,
   WT_STAT_CONN_CHECKPOINT_HS_PAGES_RECONCILED,
+  WT_STAT_CONN_CHECKPOINT_HS_PAGES_SKIPPED_NEW_DIRTY,
   WT_STAT_CONN_CHECKPOINT_PAGES_VISITED_INTERNAL,
   WT_STAT_CONN_CHECKPOINT_PAGES_VISITED_LEAF,
   WT_STAT_CONN_CHECKPOINT_PAGES_RECONCILED,
@@ -5721,6 +5724,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->checkpoint_sync = 0;
     stats->checkpoint_presync = 0;
     stats->checkpoint_hs_pages_reconciled = 0;
+    stats->checkpoint_hs_pages_skipped_new_dirty = 0;
     stats->checkpoint_pages_visited_internal = 0;
     stats->checkpoint_pages_visited_leaf = 0;
     stats->checkpoint_pages_reconciled = 0;
@@ -7037,6 +7041,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->checkpoint_sync += WT_STAT_CONN_READ(from, checkpoint_sync);
     to->checkpoint_presync += WT_STAT_CONN_READ(from, checkpoint_presync);
     to->checkpoint_hs_pages_reconciled += WT_STAT_CONN_READ(from, checkpoint_hs_pages_reconciled);
+    to->checkpoint_hs_pages_skipped_new_dirty +=
+      WT_STAT_CONN_READ(from, checkpoint_hs_pages_skipped_new_dirty);
     to->checkpoint_pages_visited_internal +=
       WT_STAT_CONN_READ(from, checkpoint_pages_visited_internal);
     to->checkpoint_pages_visited_leaf += WT_STAT_CONN_READ(from, checkpoint_pages_visited_leaf);

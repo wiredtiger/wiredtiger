@@ -1228,6 +1228,19 @@ __wt_page_modify_init(WT_SESSION_IMPL *session, WT_PAGE *page)
 }
 
 /*
+ * __wt_page_modify_mark_first_dirty --
+ *     Mark the page's first dirty information with a value that checkpoint never skips.
+ */
+static WT_INLINE void
+__wt_page_modify_mark_first_dirty(WT_SESSION_IMPL *session, WT_PAGE_MODIFY *mod)
+{
+    if (WT_IS_HS(session->dhandle))
+        mod->first_dirty.hs_pass_gen = WT_HS_GEN_NONE;
+    else
+        mod->first_dirty.txn = WT_TXN_FIRST;
+}
+
+/*
  * __wt_page_only_modify_set --
  *     Mark the page (but only the page) dirty.
  */
@@ -1283,8 +1296,20 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
      */
     uint32_t page_state = __wt_atomic_load_uint32_acquire(&page->modify->page_state);
     uint64_t last_running = WT_TXN_NONE;
-    if (page_state == WT_PAGE_CLEAN)
-        last_running = __wt_atomic_load_uint64_v_relaxed(&S2C(session)->txn_global.last_running);
+    uint64_t hs_pass_gen = WT_HS_GEN_NONE;
+    if (page_state == WT_PAGE_CLEAN) {
+        /*
+         * Read the history store pass generation before the increment below, for the same reason as
+         * the oldest running ID: a value read after winning the increment could belong to a pass
+         * that started after the page became dirty, and that pass would wrongly treat content
+         * inserted before it started as new. Only fuzzy checkpoints use it.
+         */
+        if (!WT_IS_HS(session->dhandle))
+            last_running =
+              __wt_atomic_load_uint64_v_relaxed(&S2C(session)->txn_global.last_running);
+        else if (!F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT))
+            hs_pass_gen = __wt_atomic_load_uint64_relaxed(&S2C(session)->hs_pass_gen);
+    }
 
     bool increase_dirty_size_first = false;
     size_t page_memory_footprint = __wt_atomic_load_size_relaxed(&page->memory_footprint);
@@ -1327,11 +1352,13 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
          *
          * If the page was dirty on entry, then last_running == WT_TXN_NONE. The page could have
          * become clean since then, if reconciliation completed. In that case, we leave the previous
-         * value for first_dirty_txn rather than potentially racing to update it, at worst, we'll
+         * value for first_dirty.txn rather than potentially racing to update it, at worst, we'll
          * unnecessarily write a page in a checkpoint.
          */
         if (last_running != WT_TXN_NONE)
-            __wt_tsan_suppress_store_uint64(&page->modify->first_dirty_txn, last_running);
+            __wt_tsan_suppress_store_uint64(&page->modify->first_dirty.txn, last_running);
+        else if (hs_pass_gen != WT_HS_GEN_NONE)
+            __wt_atomic_store_uint64_relaxed(&page->modify->first_dirty.hs_pass_gen, hs_pass_gen);
     } else if (increase_dirty_size_first)
         __wt_cache_dirty_decr_size(session, page_memory_footprint, false);
 
