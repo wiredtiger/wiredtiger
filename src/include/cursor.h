@@ -118,6 +118,19 @@ struct __wt_cursor_prepare_discovered {
     size_t list_next;
 };
 
+/*
+ * WT_PREFETCH --
+ *	Pre-fetch heuristic state, owned by a btree cursor or, for other traversals, a session.
+ */
+struct __wt_prefetch {
+    WT_PAGE *prefetch_prev_ref_home;
+    uint64_t prefetch_disk_read_count; /* Sequential cache requests that caused a leaf read */
+    uint64_t prefetch_skipped_with_parent;
+
+    /* Set by a caller that knows pre-fetch should be triggered. */
+    bool scan_hint;
+};
+
 struct __wt_cursor_btree {
     WT_CURSOR iface;
 
@@ -150,6 +163,9 @@ struct __wt_cursor_btree {
      */
     uint64_t next_random_leaf_skip;
     u_int next_random_sample_size;
+
+    /* Per-cursor so other cursors on the session cannot disturb this cursor's pre-fetching. */
+    WT_PREFETCH pf;
 
     /*
      * The search function sets compare to:

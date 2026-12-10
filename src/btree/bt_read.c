@@ -798,11 +798,9 @@ skip_evict:
             WT_ASSERT(session, page != NULL);
 
             /*
-             * Keep track of whether a session is reading leaf pages into the cache. This allows for
-             * the session to decide whether pre-fetch would be helpful. It might not work if a
-             * session has multiple cursors on different tables open, since the operations on
-             * different tables get in the way of the heuristic. That isn't super likely - this is
-             * to catch traversals through a btree, not complex multi-table user transactions.
+             * Keep track of whether a session is reading leaf pages into the cache, for traversals
+             * other than cursor iteration (such as verify). Cursors track their own reads in the
+             * tree walk.
              */
             if (!LF_ISSET(WT_READ_PREFETCH) && F_ISSET(ref, WT_REF_FLAG_LEAF)) {
                 /*
