@@ -225,6 +225,8 @@ configure_timing_stress(char **p, size_t max)
         CONFIG_APPEND(*p, ",split_7");
     if (GV(STRESS_SPLIT_8))
         CONFIG_APPEND(*p, ",split_8");
+    if (GV(STRESS_TRANSACTION_ID_RELEASE_DELAY))
+        CONFIG_APPEND(*p, ",transaction_id_release_delay");
     CONFIG_APPEND(*p, "]");
 }
 

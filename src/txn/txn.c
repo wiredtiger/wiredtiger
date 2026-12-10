@@ -326,7 +326,12 @@ __txn_get_snapshot_int(WT_SESSION_IMPL *session, bool update_shared_state)
     if ((snapshot_gen = __wt_session_gen(session, WT_GEN_HAS_SNAPSHOT)) != 0) {
         WT_ASSERT(
           session, F_ISSET(txn, WT_TXN_HAS_SNAPSHOT) || !F_ISSET(txn, WT_TXN_REFRESH_SNAPSHOT));
+        /*
+         * Read the releasing count before the generation. The two are separate variables that must
+         * be observed together in that order, so the count read is sequentially consistent.
+         */
         if (!F_ISSET(txn, WT_TXN_REFRESH_SNAPSHOT) &&
+          __wt_atomic_load_uint32(&txn_global->transaction_id_releasing) == 0 &&
           snapshot_gen == __wt_gen(session, WT_GEN_HAS_SNAPSHOT))
             return;
 
@@ -2247,6 +2252,12 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     else if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_COMMIT))
         candidate_durable_timestamp = txn->time_point.commit_timestamp;
 
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
+
+    /* Cached snapshots are not current from the ID removal until the generation advances. */
+    if (!readonly)
+        (void)__wt_atomic_add_uint32(&txn_global->transaction_id_releasing, 1);
+
     __txn_release(session);
 
     /* Leave the commit generation after snapshot is released. */
@@ -2256,12 +2267,16 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     if (locked)
         __wt_readunlock(session, &txn_global->visibility_rwlock);
 
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
+
     /*
      * If we have made some updates visible, start a new snapshot generation: any cached snapshots
      * have to be refreshed.
      */
-    if (!readonly)
+    if (!readonly) {
         __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
+        (void)__wt_atomic_sub_uint32(&txn_global->transaction_id_releasing, 1);
+    }
 
     /* First check if we've made something durable in the future. */
     update_durable_ts = false;
@@ -2514,11 +2529,14 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
      * Clear the transaction's ID from the global table, to facilitate prepared data visibility, but
      * not from local transaction structure.
      */
+    (void)__wt_atomic_add_uint32(&S2C(session)->txn_global.transaction_id_releasing, 1);
     if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID))
         __txn_remove_from_global_table(session);
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
 
     /* New snapshots now see the prepared updates, so cached snapshots have to be refreshed. */
     __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
+    (void)__wt_atomic_sub_uint32(&S2C(session)->txn_global.transaction_id_releasing, 1);
 
     /*
      * Resolving prepared updates is expensive. Sort prepared modifications so all updates for each

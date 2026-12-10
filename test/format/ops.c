@@ -630,7 +630,7 @@ begin_transaction_ts(TINFO *tinfo)
 {
     WT_DECL_RET;
     WT_SESSION *session;
-    uint64_t ts;
+    uint64_t new_ts, ts;
     char config[64], ts_buf[WT_TS_HEX_STRING_SIZE];
 
     session = tinfo->session;
@@ -659,6 +659,26 @@ begin_transaction_ts(TINFO *tinfo)
           tinfo->ignore_prepare ? "true" : "false", GV(RUNS_PREDICTABLE_REPLAY) ? "true" : "false");
 
         wt_wrap_begin_transaction(session, config);
+
+        /*
+         * Half the time, pick the read timestamp after the transaction has its snapshot, either a
+         * newer minimum in-use commit timestamp or all_durable. The all_durable timestamp is capped
+         * by the minimum in-use commit timestamp because a commit timestamp this test has allocated
+         * but not yet set is invisible to it, and reads at a timestamp above that commit would not
+         * be repeatable.
+         */
+        if (!GV(RUNS_PREDICTABLE_REPLAY) && mmrand(&tinfo->data_rnd, 1, 2) == 1) {
+            new_ts = timestamp_minimum_committed();
+            if (new_ts != WT_TS_NONE && mmrand(&tinfo->data_rnd, 1, 2) == 1) {
+                ret = g.wts_conn->query_timestamp(g.wts_conn, ts_buf, "get=all_durable");
+                if (ret == 0)
+                    new_ts = WT_MIN(new_ts, testutil_timestamp_parse(ts_buf));
+                else
+                    testutil_assert(ret == WT_NOTFOUND);
+            }
+            if (new_ts != WT_TS_NONE)
+                ts = new_ts;
+        }
 
         /*
          * If the timestamp has aged out of the system, we'll get EINVAL when we try and set it.

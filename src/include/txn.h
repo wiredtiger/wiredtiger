@@ -250,7 +250,16 @@ struct __wt_txn_global {
     wt_shared volatile bool checkpoint_running; /* Checkpoint running */
     wt_shared volatile bool
       checkpoint_running_hs; /* Checkpoint running and processing history store file */
-    wt_shared volatile uint32_t checkpoint_id;               /* Checkpoint's session ID */
+    wt_shared volatile uint32_t checkpoint_id; /* Checkpoint's session ID */
+
+    /*
+     * The number of committing or preparing transactions between removing their ID from the global
+     * table and advancing the snapshot generation. A cached snapshot is not current while it is
+     * non-zero. Incremented before the ID removal and decremented after the generation advance,
+     * both sequentially consistent, read sequentially consistent before the generation.
+     */
+    wt_shared uint32_t transaction_id_releasing;
+
     WT_TXN_SHARED checkpoint_txn_shared;                     /* Checkpoint's txn shared state */
     wt_shared wt_timestamp_t checkpoint_disagg_schema_epoch; /* Checkpoint's schema epoch */
     wt_shared wt_timestamp_t checkpoint_timestamp;           /* Checkpoint's timestamp */
