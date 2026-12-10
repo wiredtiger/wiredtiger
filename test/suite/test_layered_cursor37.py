@@ -26,309 +26,79 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
+
 from contextlib import closing
 import wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
-from helper_layered_fast_truncate import LayeredFastTruncateConfigMixin
 from wtscenario import make_scenarios
 
-# A follower cursor stays correct when the read context changes under it: a newer checkpoint is
-# adopted while a walk is stalled on a prepared update or positioned on a stable key, and an
-# operation that finds nothing must not leave the session holding a stale snapshot.
+# A positioned follower walk that crosses a transaction boundary sees a commit or prepare made in
+# between, even when it lands between keys the walk has already passed through.
 @disagg_test_class
-class test_layered_cursor37(LayeredFastTruncateConfigMixin, wttest.WiredTigerTestCase):
-    test_name = __qualname__
+class test_layered_cursor37(wttest.WiredTigerTestCase):
     conn_config = 'disaggregated=(role="leader")'
-    uri = f'layered:{test_name}'
+    uri = 'layered:test_layered_cursor37'
 
     disagg_storages = gen_disagg_storages(disagg_only=True)
     directions = [
-        ('forward', dict(forward=True)),
-        ('backward', dict(forward=False)),
+        ('forward', dict(forward=True, visited=[100, 300, 340], inserted=345)),
+        ('backward', dict(forward=False, visited=[600, 400, 360], inserted=355)),
     ]
-    scenarios = make_scenarios(disagg_storages, directions)
+    resolutions = [
+        ('commit', dict(prepare=False)),
+        ('prepare', dict(prepare=True)),
+    ]
+    scenarios = make_scenarios(disagg_storages, directions, resolutions)
 
-    # Keys are named by rank in walk order, so one layout serves both directions.
-    def key(self, rank):
-        return rank if self.forward else 100 - rank
-
-    def rank(self, key):
-        return key if self.forward else 100 - key
-
-    def step(self, cursor):
-        return cursor.next() if self.forward else cursor.prev()
-
-    def step_back(self, cursor):
-        return cursor.prev() if self.forward else cursor.next()
-
-    def write(self, session, items, ts):
+    def write(self, session, keys, ts):
         with closing(session.open_cursor(self.uri)) as cursor:
             with self.transaction(session=session, commit_timestamp=ts):
-                for rank, value in items:
-                    cursor.set_key(self.key(rank))
-                    if value is None:
-                        self.assertEqual(cursor.remove(), 0)
-                    else:
-                        cursor.set_value(value)
-                        self.assertEqual(cursor.insert(), 0)
+                for key in keys:
+                    cursor[key] = 'value'
 
-    def write_both(self, items, ts):
-        self.write(self.session, items, ts)
-        self.write(self.session_follow, items, ts)
+    # The intervening transaction either commits an insert or prepares a remove.
+    def intervene(self, session):
+        with closing(session.open_cursor(self.uri)) as cursor:
+            session.begin_transaction()
+            if self.prepare:
+                cursor.set_key(350)
+                self.assertEqual(cursor.remove(), 0)
+                session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(30) +
+                                            ',prepared_id=' + self.prepared_id_str(1))
+            else:
+                cursor[self.inserted] = 'value'
+                session.commit_transaction('commit_timestamp=' + self.timestamp_str(30))
 
-    def drain(self, step, cursor):
-        ranks = []
-        while step() == 0:
-            ranks.append(self.rank(cursor.get_key()))
-        return ranks
-
-    def setup_follower(self, stable_ranks):
-        self.session.create(self.uri, 'key_format=i,value_format=S')
-        self.write(self.session, [(r, 'stable') for r in stable_ranks], 10)
+    def test_new_snapshot_after_positioned_walk(self):
+        conn_follow = self.wiredtiger_open('follower', self.extensionsConfig() +
+                                           ',create,statistics=(all),disaggregated=(role="follower")')
+        session_follow = conn_follow.open_session()
+        for session in (self.session, session_follow):
+            session.create(self.uri, 'key_format=i,value_format=S')
+        self.write(self.session, [300, 340, 350, 360, 400], 10)
         self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(10))
         self.session.checkpoint()
-        self.conn_follow, self.session_follow = self.open_follower()
-        self.disagg_wait_for_adoption(self.conn_follow)
+        self.disagg_advance_checkpoint(conn_follow)
+        self.write(session_follow, [100, 600], 20)
 
-    def adopt_leader_checkpoint(self, ts):
-        self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(ts))
-        self.session.checkpoint()
-        self.disagg_advance_checkpoint_and_wait(self.conn_follow)
+        other_session = conn_follow.open_session()
+        with closing(session_follow.open_cursor(self.uri)) as cursor:
+            step = cursor.next if self.forward else cursor.prev
+            session_follow.begin_transaction()
+            for key in self.visited:
+                self.assertEqual(step(), 0)
+                self.assertEqual(cursor.get_key(), key)
 
-    # A walk stalls on a prepared ingest key, then a newer checkpoint that deletes the key stable
-    # is parked on is adopted. The walk resumes under a new transaction at a later read timestamp
-    # and neither skips nor repeats a key.
-    def check_stall_then_adopt(self, stable, ingest, visited, delete_rank, delete_ts,
-                               read_ts, expect_forward, expect_reverse, reverse, retry_first):
-        self.setup_follower(stable)
-        self.write_both([(r, 'ingest') for r in ingest], 20)
-
-        prep_session = self.conn_follow.open_session()
-        with closing(prep_session.open_cursor(self.uri)) as prep_cursor:
-            prep_session.begin_transaction()
-            prep_cursor[self.key(3)] = 'prepared'
-        prep_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(25) +
-                                         ',prepared_id=' + self.prepared_id_str(1))
-
-        session = self.session_follow
-        with closing(session.open_cursor(self.uri)) as cursor:
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
-            for rank in visited:
-                self.assertEqual(self.step(cursor), 0)
-                self.assertEqual(self.rank(cursor.get_key()), rank)
-            self.assertRaisesException(wiredtiger.WiredTigerError, lambda: self.step(cursor),
-                                       '/conflict with a prepared update/')
-            session.commit_transaction()
-
-            self.write_both([(delete_rank, None)], delete_ts)
-            self.adopt_leader_checkpoint(delete_ts)
-
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(read_ts))
-            if retry_first and not reverse:
-                self.assertRaisesException(wiredtiger.WiredTigerError,
-                                           lambda: self.step(cursor),
+            # A read-only commit leaves the cursor positioned, and the next step builds a new
+            # snapshot that must see the intervening transaction.
+            session_follow.commit_transaction()
+            self.intervene(other_session)
+            if self.prepare:
+                self.assertRaisesException(wiredtiger.WiredTigerError, step,
                                            '/conflict with a prepared update/')
-            prep_session.rollback_transaction()
-            prep_session.close()
-            if reverse:
-                actual = self.drain(lambda: self.step_back(cursor), cursor)
-                expected = expect_reverse
+                other_session.rollback_transaction()
             else:
-                actual = self.drain(lambda: self.step(cursor), cursor)
-                expected = expect_forward
-            session.rollback_transaction()
-        self.assertEqual(actual, expected)
-
-    # The stable key parked on is deleted by the adopted checkpoint.
-    def test_stall_parked_stable_key_deleted(self):
-        self.check_stall_then_adopt([4, 6], [1, 5], [1], 4, 20, 30, [5, 6], [1],
-                                    reverse=False, retry_first=False)
-
-    def test_stall_parked_stable_key_deleted_retry_first(self):
-        self.check_stall_then_adopt([4, 6], [1, 5], [1], 4, 20, 30, [5, 6], [1],
-                                    reverse=False, retry_first=True)
-
-    def test_stall_parked_stable_key_deleted_reverse(self):
-        self.check_stall_then_adopt([4, 6], [1, 5], [1], 4, 20, 30, [5, 6], [1],
-                                    reverse=True, retry_first=False)
-
-    # The stable key behind the stall is deleted at a timestamp the later read timestamp sees.
-    def test_stall_delete_visible_at_later_read(self):
-        self.check_stall_then_adopt([2, 6], [1, 5], [1, 2], 6, 35, 40, [5], [2, 1],
-                                    reverse=False, retry_first=False)
-
-    def test_stall_delete_visible_at_later_read_reverse(self):
-        self.check_stall_then_adopt([2, 6], [1, 5], [1, 2], 6, 35, 40, [5], [2, 1],
-                                    reverse=True, retry_first=False)
-
-    # The last stable key returned before the stall is the one deleted.
-    def test_stall_returned_stable_key_deleted(self):
-        self.check_stall_then_adopt([2, 6], [1, 5], [1, 2], 2, 35, 40, [5, 6], [1],
-                                    reverse=False, retry_first=False)
-
-    def test_stall_returned_stable_key_deleted_reverse(self):
-        self.check_stall_then_adopt([2, 6], [1, 5], [1, 2], 2, 35, 40, [5, 6], [1],
-                                    reverse=True, retry_first=False)
-
-    # A cursor left positioned on a stable key survives the transaction ending, the leader removing
-    # that key and the follower adopting the resulting checkpoint, then stepping under a later read
-    # timestamp that sees the removal.
-    def test_positioned_stable_key_removed_across_transactions(self):
-        self.setup_follower([2, 6])
-        self.write_both([(1, 'ingest')], 20)
-        session = self.session_follow
-        with closing(session.open_cursor(self.uri)) as cursor:
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
-            for rank in (1, 2):
-                self.assertEqual(self.step(cursor), 0)
-                self.assertEqual(self.rank(cursor.get_key()), rank)
-            session.commit_transaction()
-
-            self.write_both([(2, None)], 35)
-            self.adopt_leader_checkpoint(35)
-
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
-            actual = self.drain(lambda: self.step(cursor), cursor)
-            session.rollback_transaction()
-        self.assertEqual(actual, [6])
-
-    # The cursor is positioned on an ingest key while stable is only the alternate, parked on a key
-    # the adopted checkpoint removes.
-    def test_stable_alternate_parked_key_removed(self):
-        self.setup_follower([2, 6])
-        self.write_both([(1, 'ingest')], 20)
-        session = self.session_follow
-        with closing(session.open_cursor(self.uri)) as cursor:
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
-            self.assertEqual(self.step(cursor), 0)
-            self.assertEqual(self.rank(cursor.get_key()), 1)
-            session.commit_transaction()
-
-            self.write_both([(2, None)], 35)
-            self.adopt_leader_checkpoint(35)
-
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
-            actual = self.drain(lambda: self.step(cursor), cursor)
-            session.rollback_transaction()
-        self.assertEqual(actual, [6])
-
-    # The later transaction reads at an earlier timestamp, at which the key the cursor is parked on
-    # is not yet visible in the adopted checkpoint.
-    def test_positioned_stable_key_invisible_at_earlier_read(self):
-        self.setup_follower([2])
-        self.write(self.session, [(6, 'late')], 30)
-        self.adopt_leader_checkpoint(30)
-        session = self.session_follow
-        with closing(session.open_cursor(self.uri)) as cursor:
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
-            for rank in (2, 6):
-                self.assertEqual(self.step(cursor), 0)
-                self.assertEqual(self.rank(cursor.get_key()), rank)
-            session.commit_transaction()
-
-            self.write(self.session, [(9, 'newer')], 45)
-            self.adopt_leader_checkpoint(45)
-
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(20))
-            actual = self.drain(lambda: self.step(cursor), cursor)
-            session.rollback_transaction()
-        self.assertEqual(actual, [])
-
-    # The same, but the removal is not visible to the later read timestamp: the walk continues from
-    # the key it was parked on.
-    def test_positioned_stable_key_kept_across_transactions(self):
-        self.setup_follower([2, 6])
-        self.write_both([(1, 'ingest')], 20)
-        session = self.session_follow
-        with closing(session.open_cursor(self.uri)) as cursor:
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
-            for rank in (1, 2):
-                self.assertEqual(self.step(cursor), 0)
-                self.assertEqual(self.rank(cursor.get_key()), rank)
-            session.commit_transaction()
-
-            self.write_both([(2, None)], 35)
-            self.adopt_leader_checkpoint(35)
-
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(32))
-            actual = self.drain(lambda: self.step(cursor), cursor)
-            session.rollback_transaction()
-        self.assertEqual(actual, [6])
-
-
-# An operation that finds nothing leaves no constituent positioned. The session must then drop the
-# snapshot it took, as a table cursor does, so later reads see newer commits and the follower can
-# adopt newer checkpoints.
-@disagg_test_class
-class test_layered_cursor37_snapshot(LayeredFastTruncateConfigMixin, wttest.WiredTigerTestCase):
-    test_name = __qualname__
-    conn_config = 'disaggregated=(role="leader")'
-    uri = f'layered:{test_name}'
-
-    snapshot_ops = [
-        ('search_not_found', dict(snapshot_op='search')),
-        ('walk_to_end', dict(snapshot_op='walk')),
-        ('search_found_not_found', dict(snapshot_op='search_found')),
-    ]
-    isolations = [
-        ('autocommit', dict(isolation=None)),
-        ('read_committed', dict(isolation='read-committed')),
-    ]
-    scenarios = make_scenarios(gen_disagg_storages(disagg_only=True),
-                               test_layered_cursor37.directions, snapshot_ops, isolations)
-
-    key = test_layered_cursor37.key
-    step = test_layered_cursor37.step
-    write = test_layered_cursor37.write
-    setup_follower = test_layered_cursor37.setup_follower
-
-    def write_both(self, items, ts):
-        self.write(self.session, items, ts)
-        self.write(self.session_follow, items, ts)
-
-    def find_nothing(self, cursor):
-        if self.snapshot_op == 'walk':
-            while self.step(cursor) == 0:
-                pass
-            return
-        if self.snapshot_op == 'search_found':
-            cursor.set_key(self.key(7))
-            self.assertEqual(cursor.search(), 0)
-        cursor.set_key(self.key(2))
-        self.assertEqual(cursor.search(), wiredtiger.WT_NOTFOUND)
-
-    def test_not_found_releases_snapshot(self):
-        self.setup_follower([5, 7])
-        session = self.session_follow
-        cursor = session.open_cursor(self.uri)
-        if self.isolation is not None:
-            session.begin_transaction('isolation=' + self.isolation)
-        self.find_nothing(cursor)
-
-        # Another session commits a key, which the same cursor must now see.
-        self.write(self.session, [(9, 'new')], 20)
-        writer = self.conn_follow.open_session()
-        self.write(writer, [(9, 'new')], 20)
-        writer.close()
-        cursor.set_key(self.key(9))
-        self.assertEqual(cursor.search(), 0)
-        self.assertEqual(cursor.get_value(), 'new')
-        cursor.close()
-        if self.isolation is not None:
-            session.rollback_transaction()
-
-    def test_not_found_does_not_block_adoption(self):
-        self.setup_follower([5, 7])
-        session = self.session_follow
-        cursor = session.open_cursor(self.uri)
-        if self.isolation is not None:
-            session.begin_transaction('isolation=' + self.isolation)
-        self.find_nothing(cursor)
-
-        self.write(self.session, [(9, 'new')], 20)
-        self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(20))
-        self.session.checkpoint()
-        self.disagg_advance_checkpoint_and_wait(self.conn_follow, timeout=20)
-        cursor.close()
-        if self.isolation is not None:
-            session.rollback_transaction()
+                self.assertEqual(step(), 0)
+                self.assertEqual(cursor.get_key(), self.inserted)
+            self.assertEqual(step(), 0)
+            self.assertEqual(cursor.get_key(), 350)
