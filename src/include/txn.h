@@ -258,7 +258,7 @@ struct __wt_txn_global {
      * non-zero. Incremented before the ID removal and decremented after the generation advance,
      * both sequentially consistent, read sequentially consistent before the generation.
      */
-    wt_shared uint32_t snapshot_releasing;
+    wt_shared uint32_t transaction_id_releasing;
 
     WT_TXN_SHARED checkpoint_txn_shared;                     /* Checkpoint's txn shared state */
     wt_shared wt_timestamp_t checkpoint_disagg_schema_epoch; /* Checkpoint's schema epoch */
