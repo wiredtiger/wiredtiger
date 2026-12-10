@@ -31,8 +31,35 @@ from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
 
-# After a write through another cursor or a search, a walk reports a prepare conflict only when the
-# prepared key is the next result.
+# A layered walk merges two constituents. A write or a search makes the walk reposition the
+# constituent it is not reading from. If that constituent stops on a prepared key, the walk must
+# still return earlier readable keys from the other constituent first, and report the conflict
+# only when the prepared key is the next result.
+#
+# Layout, by rank in walk order:
+#   blocked constituent: 10, 20, 80 (prepared), 90    ahead: the walk reaches the prepared key
+#                        10, 20 (prepared)            behind: the walk never reaches it
+#   other constituent:   30, 50
+# Each scenario leaves the walk on 30, so the next step repositions the blocked constituent and
+# must return 50 before any conflict.
+
+# Ways to leave the walk on 30 so that its next step repositions the blocked constituent:
+
+def _enter_by_write(test, cursor):
+    for rank in (10, 20, 30):
+        test.assertEqual(test.step(cursor), (test.key(rank), test.value(rank)))
+    # A write in the walk's transaction invalidates the other constituent's position. Write a key
+    # the walk has passed, so it doesn't change the expected results.
+    test.write(1)
+
+def _enter_by_search(test, cursor):
+    cursor.set_key(test.key(30))
+    test.assertEqual(cursor.search(), 0)
+
+def _enter_by_search_near(test, cursor):
+    cursor.set_key(test.key(30))
+    test.assertEqual(cursor.search_near(), 0)
+
 @disagg_test_class
 class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     conn_config = 'statistics=(all),precise_checkpoint=true,' \
@@ -43,18 +70,16 @@ class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestC
         ('next', dict(forward=True)),
         ('prev', dict(forward=False)),
     ]
-    # Ahead: the prepared key follows the other constituent's next key. Behind: it precedes the
-    # search key and is never reached. A stable prepare can only roll back, so commit uses ingest.
+    # A stable prepare can only roll back, so the commit case blocks ingest instead.
     cases = [
-        ('write', dict()),
-        ('search', dict(entry='search')),
-        ('search_near', dict(entry='search_near')),
-        ('search_behind', dict(entry='search', ahead=False)),
-        ('write_while_blocked', dict(write_while_blocked=True)),
-        ('ingest_commit', dict(stable_blocked=False, commit=True)),
+        ('write', dict(enter_walk=_enter_by_write)),
+        ('search', dict(enter_walk=_enter_by_search)),
+        ('search_near', dict(enter_walk=_enter_by_search_near)),
+        ('search_behind', dict(enter_walk=_enter_by_search, ahead=False)),
+        ('write_while_blocked', dict(enter_walk=_enter_by_write, write_while_blocked=True)),
+        ('ingest_commit', dict(enter_walk=_enter_by_write, stable_blocked=False, commit=True)),
     ]
     stable_blocked = True
-    entry = 'write'
     ahead = True
     commit = False
     write_while_blocked = False
@@ -62,11 +87,74 @@ class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestC
 
     test_name = __qualname__
     uri = f'layered:{test_name}'
+    prepare_session = None
 
     # Ranks are in walk order, so the same layout serves both directions.
     def key(self, rank):
         return f'key{rank if self.forward else 100 - rank:02}'
 
+    def prepared_rank(self):
+        return 80 if self.ahead else 20
+
+    # Each key's starting value names the constituent that holds it.
+    def original_value(self, rank):
+        blocked, other = ('stable', 'ingest') if self.stable_blocked else ('ingest', 'stable')
+        return other if rank in (30, 50) else blocked
+
+    # The value the walk returns once the prepare is resolved.
+    def value(self, rank):
+        if rank == self.prepared_rank() and self.commit:
+            return 'prepared'
+        return self.original_value(rank)
+
+    # Write the layout. Without write mirroring, a write lands in stable before the step-down
+    # timestamp and in ingest after it; a prepare follows its transaction's begin.
+    def populate(self):
+        blocked_ranks = (10, 20, 80, 90) if self.ahead else (10, 20)
+        blocked = {self.key(r): self.original_value(r) for r in blocked_ranks}
+        other = {self.key(r): self.original_value(r) for r in (30, 50)}
+        stable, ingest = (blocked, other) if self.stable_blocked else (other, blocked)
+
+        self.set_global_ts(1, 1)
+        self.session.create(self.uri, 'key_format=S,value_format=S')
+        self.write_at(self.uri, stable, 10)
+        self.set_global_ts(1, 10)
+        if self.stable_blocked:
+            self.prepare(12)
+        self.set_step_down_ts(15)
+        self.write_at(self.uri, ingest, 20)
+        if not self.stable_blocked:
+            self.prepare(30)
+
+    def prepare(self, prepare_ts):
+        self.prepare_session = self.conn.open_session()
+        cursor = self.prepare_session.open_cursor(self.uri)
+        self.prepare_session.begin_transaction()
+        cursor[self.key(self.prepared_rank())] = 'prepared'
+        self.prepare_session.prepare_transaction(
+            'prepare_timestamp=' + self.timestamp_str(prepare_ts))
+        cursor.close()
+
+    # Resolve the prepare, if it is still pending.
+    def resolve(self):
+        if self.prepare_session is None:
+            return
+        if self.commit:
+            self.prepare_session.commit_transaction(
+                'commit_timestamp=' + self.timestamp_str(32) +
+                ',durable_timestamp=' + self.timestamp_str(32))
+        else:
+            self.prepare_session.rollback_transaction()
+        self.prepare_session.close()
+        self.prepare_session = None
+
+    # Write a key through another cursor in the walk's transaction.
+    def write(self, rank):
+        writer = self.session.open_cursor(self.uri)
+        writer[self.key(rank)] = 'written'
+        writer.close()
+
+    # Step the walk, returning the key and value, 'conflict' or 'notfound'.
     def step(self, cursor):
         try:
             ret = cursor.next() if self.forward else cursor.prev()
@@ -78,101 +166,56 @@ class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestC
         self.assertEqual(ret, 0)
         return (cursor.get_key(), cursor.get_value())
 
+    # While the walk is blocked, write a key between 50 and the blocked key. As with a btree
+    # cursor, the write is behind the blocked position, so the walk keeps conflicting and later
+    # does not return it.
+    def write_behind_blocked_key(self, cursor):
+        self.write(60)
+        self.assertEqual(self.step(cursor), 'conflict')
+
+    # Walk to the end, resolving the prepare at the first conflict. A second conflict after
+    # resolution would mean the walk is blocked on something else.
+    def walk(self, cursor):
+        outcomes = []
+        while True:
+            outcome = self.step(cursor)
+            outcomes.append(outcome)
+            if outcome == 'notfound':
+                return outcomes
+            if outcome == 'conflict':
+                self.assertIsNotNone(self.prepare_session,
+                    'the walk conflicted again after resolution')
+                if self.write_while_blocked:
+                    self.write_behind_blocked_key(cursor)
+                self.resolve()
+
+    # Key 50 comes first, and the conflict only when the walk reaches the prepared key.
+    def expected_walk(self):
+        expected = [(self.key(50), self.value(50))]
+        if self.ahead:
+            expected += ['conflict'] + [(self.key(r), self.value(r)) for r in (80, 90)]
+        return expected + ['notfound']
+
     def test_continue_past_repositioning_conflict(self):
-        blocked_value = 'stable' if self.stable_blocked else 'ingest'
-        other_value = 'ingest' if self.stable_blocked else 'stable'
-        prepared_rank = 80 if self.ahead else 20
-        blocked = {self.key(r): blocked_value for r in ((10, 20, 80, 90) if self.ahead else (10, 20))}
-        other = {self.key(r): other_value for r in (30, 50)}
-
-        self.set_global_ts(1, 1)
-        self.session.create(self.uri, 'key_format=S,value_format=S')
-        self.write_at(self.uri, blocked if self.stable_blocked else other, 10)
-        self.set_global_ts(1, 10)
-
-        # A transaction writes stable if it begins before the step-down timestamp, ingest after.
-        prepare_session = self.conn.open_session()
-        prepare_cursor = prepare_session.open_cursor(self.uri)
-        def prepare(prepare_ts):
-            prepare_session.begin_transaction()
-            prepare_cursor[self.key(prepared_rank)] = 'prepared'
-            prepare_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(prepare_ts))
-        if self.stable_blocked:
-            prepare(12)
-        self.set_step_down_ts(15)
-        self.write_at(self.uri, other if self.stable_blocked else blocked, 20)
-        if not self.stable_blocked:
-            prepare(30)
-
-        resolved = False
-        def resolve():
-            nonlocal resolved
-            if self.commit:
-                prepare_session.commit_transaction(
-                    'commit_timestamp=' + self.timestamp_str(32) +
-                    ',durable_timestamp=' + self.timestamp_str(32))
-            else:
-                prepare_session.rollback_transaction()
-            prepare_cursor.close()
-            prepare_session.close()
-            resolved = True
-
+        self.populate()
         cursor = self.session.open_cursor(self.uri)
         self.session.begin_transaction('read_timestamp=' + self.timestamp_str(35))
         try:
-            if self.entry == 'write':
-                for rank, value in ((10, blocked_value), (20, blocked_value), (30, other_value)):
-                    self.assertEqual(self.step(cursor), (self.key(rank), value))
-                # A write through another cursor makes the walk reposition; use a passed key.
-                writer = self.session.open_cursor(self.uri)
-                writer[self.key(1)] = 'written'
-                writer.close()
-            else:
-                cursor.set_key(self.key(30))
-                if self.entry == 'search':
-                    self.assertEqual(cursor.search(), 0)
-                else:
-                    self.assertEqual(cursor.search_near(), 0)
-                self.assertEqual((cursor.get_key(), cursor.get_value()),
-                    (self.key(30), other_value))
+            self.enter_walk(self, cursor)
+            self.assertEqual((cursor.get_key(), cursor.get_value()),
+                (self.key(30), self.value(30)))
 
-            actual = []
-            while True:
-                outcome = self.step(cursor)
-                actual.append(outcome)
-                if outcome == 'notfound':
-                    break
-                if outcome == 'conflict':
-                    self.assertFalse(resolved, 'the walk conflicted again after resolution')
-                    if self.write_while_blocked:
-                        # As with a btree cursor, a key written behind the blocked position is
-                        # not returned.
-                        writer = self.session.open_cursor(self.uri)
-                        writer[self.key(60)] = 'written'
-                        writer.close()
-                        self.assertEqual(self.step(cursor), 'conflict')
-                    resolve()
-
-            expected = [(self.key(50), other_value)]
-            if self.ahead:
-                expected.append('conflict')
-                expected.append((self.key(80), 'prepared' if self.commit else blocked_value))
-                expected.append((self.key(90), blocked_value))
-            expected.append('notfound')
-            self.assertEqual(actual, expected)
+            self.assertEqual(self.walk(cursor), self.expected_walk())
 
             if self.write_while_blocked:
                 # The write is visible; the walk had already passed it.
-                probe = self.session.open_cursor(self.uri)
-                probe.set_key(self.key(60))
-                self.assertEqual(probe.search(), 0)
-                self.assertEqual(probe.get_value(), 'written')
-                probe.close()
+                cursor.set_key(self.key(60))
+                self.assertEqual(cursor.search(), 0)
+                self.assertEqual(cursor.get_value(), 'written')
         finally:
             self.session.rollback_transaction()
             cursor.close()
-            if not resolved:
-                resolve()
+            self.resolve()
 
 if __name__ == '__main__':
     wttest.run()
