@@ -174,6 +174,7 @@ struct __wt_session_impl {
 #define WT_META_TRACKING(session) ((session)->meta_track_next != NULL)
 
     uint8_t current_rwticket; /* Current rwlock ticket */
+    bool prefetch_scan_hint;  /* A caller declared a scan, so pre-fetch should be triggered */
     bool syncing;             /* Sync support */
 #ifdef HAVE_DIAGNOSTIC
     bool cursor_open_timer_running; /* Flag used to track timer across nested calls. */

@@ -32,7 +32,7 @@ __wt_session_prefetch_check(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *r
     /* No cursor (e.g., verify): use the session's state. The scan hint is always per-session. */
     if (pf == NULL)
         pf = &session->pf;
-    scan = session->pf.scan_hint;
+    scan = session->prefetch_scan_hint;
 
     WT_STAT_CONN_INCR(session, prefetch_attempts);
 
