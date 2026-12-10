@@ -129,7 +129,8 @@ protected:
     do_operation(const operation::checkpoint_crash &op)
     {
         (void)op;
-        restart(true /* crash */);
+        if (_database.role() == kv_database_role::leader)
+            restart(true /* crash */);
         return 0;
     }
 
@@ -140,6 +141,9 @@ protected:
     int
     do_operation(const operation::checkpoint_crash_trigger &op)
     {
+        if (_database.role() == kv_database_role::follower)
+            return 0;
+
         /*
          * A crash taken after the checkpoint transaction committed leaves the checkpoint's metadata
          * updates in the log, so recovery rolls the checkpoint forward and the outcome is
@@ -291,6 +295,17 @@ protected:
      *     Execute the given workload operation in the model.
      */
     int
+    do_operation(const operation::restart_switch_role &op)
+    {
+        restart(false, op.role);
+        return 0;
+    }
+
+    /*
+     * kv_workload_runner::do_operation --
+     *     Execute the given workload operation in the model.
+     */
+    int
     do_operation(const operation::rollback_to_stable &op)
     {
         (void)op;
@@ -366,11 +381,11 @@ protected:
      *     Simulate database restart.
      */
     inline void
-    restart(bool crash = false)
+    restart(bool crash = false, std::optional<kv_database_role> role = std::nullopt)
     {
         std::unique_lock lock(_transactions_lock);
         _transactions.clear();
-        _database.restart(crash);
+        _database.restart(crash, role);
     }
 
     /*

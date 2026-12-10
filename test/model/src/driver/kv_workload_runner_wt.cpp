@@ -117,6 +117,7 @@ kv_workload_runner_wt::run(const kv_workload &workload)
      */
     shared_memory shm_state(sizeof(shared_state) + workload.size() * sizeof(int));
     _state = (shared_state *)shm_state.data();
+    _state->role = kv_database_role::leader;
 
     /* Clean up the pointer at the end, just before the actual shared memory gets cleaned up. */
     at_cleanup cleanup_state([this]() { _state = nullptr; });
@@ -169,8 +170,10 @@ kv_workload_runner_wt::run(const kv_workload &workload)
                 for (; p < workload.size(); p++) {
                     const kv_workload_operation &op = workload[p];
                     if (std::holds_alternative<operation::crash>(op.operation) ||
-                      std::holds_alternative<operation::checkpoint_crash>(op.operation) ||
-                      std::holds_alternative<operation::checkpoint_crash_trigger>(op.operation)) {
+                      (_state->role == kv_database_role::leader &&
+                        (std::holds_alternative<operation::checkpoint_crash>(op.operation) ||
+                          std::holds_alternative<operation::checkpoint_crash_trigger>(
+                            op.operation)))) {
                         _state->expect_crash = true;
                         _state->crash_index = p;
                     }
@@ -178,7 +181,7 @@ kv_workload_runner_wt::run(const kv_workload &workload)
                     _state->return_codes[p] = run_operation(op.operation);
                 }
 
-                wiredtiger_close();
+                wiredtiger_close(true /* for verification */);
             } catch (std::exception &e) {
                 _state->exception = true;
                 _state->failed_operation = p;
@@ -397,6 +400,7 @@ kv_workload_runner_wt::do_operation(const operation::config &op)
     if (op.type == "database") {
         if (l > sizeof(_state->database_config))
             throw model_exception("The database config is too long");
+        _state->role = kv_database_config::from_string(op.value).initial_role();
         memcpy(_state->database_config, v, l);
     } else
         throw model_exception("Unknown config type");
@@ -563,12 +567,19 @@ kv_workload_runner_wt::do_operation(const operation::remove &op)
 int
 kv_workload_runner_wt::do_operation(const operation::restart &op)
 {
-    std::unique_lock lock(_connection_lock);
     (void)op;
+    wiredtiger_restart();
+    return 0;
+}
 
-    wiredtiger_close_nolock();
-    wiredtiger_open_nolock();
-
+/*
+ * kv_workload_runner_wt::do_operation --
+ *     Execute the given workload operation in WiredTiger.
+ */
+int
+kv_workload_runner_wt::do_operation(const operation::restart_switch_role &op)
+{
+    wiredtiger_restart(op.role);
     return 0;
 }
 
@@ -735,12 +746,8 @@ kv_workload_runner_wt::wiredtiger_open_nolock()
         model::timestamp_t checkpoint_timestamp;
         bool picked_up = wt_disagg_pick_up_latest_checkpoint(_connection, checkpoint_timestamp);
 
-        /* Step up. */
-        if (database_config.leader) {
-            ret = _connection->reconfigure(_connection, "disaggregated=(role=leader)");
-            if (ret != 0)
-                throw wiredtiger_exception("Cannot reconfigure WiredTiger", ret);
-        }
+        if (_state->role == kv_database_role::leader)
+            wiredtiger_step_up_nolock();
 
         /* Set the stable and oldest timestamps. */
         if (picked_up) {
@@ -768,10 +775,10 @@ kv_workload_runner_wt::wiredtiger_open_nolock()
 
 /*
  * kv_workload_runner_wt::wiredtiger_close_nolock --
- *     Close WiredTiger, assume the right locks are held.
+ *     Close WiredTiger with the connection lock held, publishing a checkpoint for verification.
  */
 void
-kv_workload_runner_wt::wiredtiger_close_nolock()
+kv_workload_runner_wt::wiredtiger_close_nolock(bool for_verification)
 {
     if (_connection == nullptr)
         throw model_exception("WiredTiger is not open");
@@ -779,12 +786,46 @@ kv_workload_runner_wt::wiredtiger_close_nolock()
     /* Close all sessions. */
     _sessions.clear();
 
+    /* A follower must step up to publish the checkpoint that verification will read. */
+    if (for_verification && _state->role == kv_database_role::follower)
+        wiredtiger_step_up_nolock();
+
     /* Close the database. */
     int ret = _connection->close(_connection, nullptr);
     if (ret != 0)
         throw wiredtiger_exception("Cannot close WiredTiger", ret);
 
     _connection = nullptr;
+}
+
+/*
+ * kv_workload_runner_wt::wiredtiger_restart --
+ *     Restart WiredTiger, optionally reopening in a different role.
+ */
+void
+kv_workload_runner_wt::wiredtiger_restart(std::optional<kv_database_role> role)
+{
+    std::unique_lock lock(_connection_lock);
+    if (role && !kv_database_config::from_string(_state->database_config).disaggregated)
+        throw model_exception("Role changes require disaggregated storage");
+
+    wiredtiger_close_nolock();
+    if (role)
+        _state->role = *role;
+    wiredtiger_open_nolock();
+}
+
+/*
+ * kv_workload_runner_wt::wiredtiger_step_up_nolock --
+ *     Promote the open connection with the connection lock held.
+ */
+void
+kv_workload_runner_wt::wiredtiger_step_up_nolock()
+{
+    int ret = _connection->reconfigure(_connection, "disaggregated=(role=leader)");
+    if (ret != 0)
+        throw wiredtiger_exception("Cannot promote WiredTiger to leader", ret);
+    _state->role = kv_database_role::leader;
 }
 
 /*

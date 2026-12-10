@@ -82,6 +82,9 @@ struct kv_workload_generator_spec {
     /* Probability of running with disagg mode enabled*/
     float disaggregated;
 
+    /* Probability of running the generated operations as a follower in disaggregated mode. */
+    float follower;
+
     /* The minimum and maximum number of tables. */
     size_t min_tables;
     size_t max_tables;
@@ -522,6 +525,12 @@ protected:
      *     Create a table.
      */
     void create_table();
+
+    /*
+     * kv_workload_generator::seed_follower --
+     *     Populate the tables as leader, then reopen from the closing checkpoint as a follower.
+     */
+    void seed_follower(timestamp_t stable);
 
     /*
      * kv_workload_generator::generate_connection_stress_config --

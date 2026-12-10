@@ -30,6 +30,7 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -38,6 +39,8 @@
 #include "model/kv_transaction.h"
 
 namespace model {
+
+enum class kv_database_role { leader, follower };
 
 /*
  * kv_database_config --
@@ -48,7 +51,17 @@ struct kv_database_config {
 
     /* Disaggregated storage. */
     bool disaggregated;
-    bool leader;
+    bool leader; /* Initial role. */
+
+    /*
+     * kv_database_config::initial_role --
+     *     Get the role at the start of a workload.
+     */
+    inline kv_database_role
+    initial_role() const noexcept
+    {
+        return disaggregated && !leader ? kv_database_role::follower : kv_database_role::leader;
+    }
 
     /*
      * Whether the connection runs with logging. It belongs here because it decides whether a
@@ -81,8 +94,8 @@ public:
      *     Create a new instance.
      */
     inline kv_database(const kv_database_config &config = _default_config)
-        : _config(config), _last_transaction_id(k_txn_none), _oldest_timestamp(k_timestamp_none),
-          _stable_timestamp(k_timestamp_none)
+        : _config(config), _role(config.initial_role()), _last_transaction_id(k_txn_none),
+          _oldest_timestamp(k_timestamp_none), _stable_timestamp(k_timestamp_none)
     {
     }
 
@@ -103,7 +116,7 @@ public:
 
     /*
      * kv_database::create_checkpoint --
-     *     Create a checkpoint. Throw an exception if the name is not unique.
+     *     Create a checkpoint, or return nullptr on a follower. Throw if the name is not unique.
      */
     kv_checkpoint_ptr create_checkpoint(const char *name = nullptr);
 
@@ -157,7 +170,9 @@ public:
     inline void
     set_config(const kv_database_config &config)
     {
+        std::lock_guard lock_guard(_tables_lock);
         _config = config;
+        _role = config.initial_role();
     }
 
     /*
@@ -288,6 +303,23 @@ public:
     }
 
     /*
+     * kv_database::role --
+     *     Get the current role.
+     */
+    inline kv_database_role
+    role() const
+    {
+        std::lock_guard lock_guard(_tables_lock);
+        return _role;
+    }
+
+    /*
+     * kv_database::switch_role --
+     *     Simulate changing role with no active transactions.
+     */
+    void switch_role(kv_database_role role);
+
+    /*
      * kv_database::crash --
      *     Simulate crashing the database.
      */
@@ -299,9 +331,15 @@ public:
 
     /*
      * kv_database::restart --
-     *     Simulate restarting the database - either a clean restart or crash and recovery.
+     *     Simulate a clean restart or crash recovery, optionally reopening in a different role.
      */
-    void restart(bool crash = false);
+    void restart(bool crash = false, std::optional<kv_database_role> role = std::nullopt);
+
+    /*
+     * kv_database::restart_for_verification --
+     *     Simulate the final close and the reopen used to verify a workload.
+     */
+    void restart_for_verification();
 
     /*
      * kv_database::start --
@@ -420,6 +458,7 @@ private:
      */
 
     mutable std::recursive_mutex _tables_lock;
+    kv_database_role _role;                                /* Protected by the tables lock. */
     std::unordered_map<std::string, kv_table_ptr> _tables; /* Maps table names to their objects. */
 
     mutable std::recursive_mutex _transactions_lock;
