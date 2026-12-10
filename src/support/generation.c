@@ -30,8 +30,6 @@ __gen_name(int which)
         return ("checkpoint");
     case WT_GEN_EVICT:
         return ("evict");
-    case WT_GEN_HAS_SNAPSHOT:
-        return ("snapshot");
     case WT_GEN_HAZARD:
         return ("hazard");
     case WT_GEN_SPLIT:

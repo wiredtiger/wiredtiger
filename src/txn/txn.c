@@ -166,9 +166,6 @@ __wt_txn_release_snapshot(WT_SESSION_IMPL *session)
           &txn_global->checkpoint_txn_shared.pinned_id, WT_TXN_NONE);
         __wt_tsan_suppress_store_uint64(&txn_global->checkpoint_timestamp, WT_TS_NONE);
     }
-
-    /* Leave the generation after releasing the snapshot. */
-    __wt_session_gen_leave(session, WT_GEN_HAS_SNAPSHOT);
 }
 
 /*
@@ -302,7 +299,7 @@ __txn_get_snapshot_int(WT_SESSION_IMPL *session, bool update_shared_state)
     WT_TXN *txn;
     WT_TXN_GLOBAL *txn_global;
     WT_TXN_SHARED *s, *txn_shared;
-    uint64_t current_id, id, pinned_id, prev_oldest_id, snapshot_gen;
+    uint64_t current_id, id, pinned_id, prev_oldest_id;
     uint32_t i, n, session_cnt;
     bool record_disagg;
 
@@ -322,25 +319,14 @@ __txn_get_snapshot_int(WT_SESSION_IMPL *session, bool update_shared_state)
      */
     record_disagg = update_shared_state && __wt_conn_is_disagg(session);
 
-    /* Fast path if we already have the current snapshot. */
-    if ((snapshot_gen = __wt_session_gen(session, WT_GEN_HAS_SNAPSHOT)) != 0) {
-        WT_ASSERT(
-          session, F_ISSET(txn, WT_TXN_HAS_SNAPSHOT) || !F_ISSET(txn, WT_TXN_REFRESH_SNAPSHOT));
-        if (!F_ISSET(txn, WT_TXN_REFRESH_SNAPSHOT) &&
-          snapshot_gen == __wt_gen(session, WT_GEN_HAS_SNAPSHOT))
-            return;
-
-        /*
-         * Leave the generations here and enter again later to acquire a new snapshot. The
-         * disaggregated generations are left only when this build re-records them: a temporary
-         * snapshot taken to be released or restored (an eviction refresh) keeps the transaction's
-         * pins, which are older than the temporary snapshot and thus conservatively cover it.
-         */
-        __wt_session_gen_leave(session, WT_GEN_HAS_SNAPSHOT);
-        if (record_disagg)
-            __txn_snapshot_leave_disagg(session);
-    }
-    __wt_session_gen_enter(session, WT_GEN_HAS_SNAPSHOT);
+    /*
+     * Leave the disaggregated generations of a snapshot being replaced, to enter them again for the
+     * new one. They are left only when this build re-records them: a temporary snapshot taken to be
+     * released or restored (an eviction refresh) keeps the transaction's pins, which are older than
+     * the temporary snapshot and thus conservatively cover it.
+     */
+    if (record_disagg)
+        __txn_snapshot_leave_disagg(session);
 
 retry:
     n = 0;
@@ -2256,13 +2242,6 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     if (locked)
         __wt_readunlock(session, &txn_global->visibility_rwlock);
 
-    /*
-     * If we have made some updates visible, start a new snapshot generation: any cached snapshots
-     * have to be refreshed.
-     */
-    if (!readonly)
-        __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
-
     /* First check if we've made something durable in the future. */
     update_durable_ts = false;
     prev_durable_timestamp = WT_TS_NONE;
@@ -2516,9 +2495,6 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
      */
     if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID))
         __txn_remove_from_global_table(session);
-
-    /* New snapshots now see the prepared updates, so cached snapshots have to be refreshed. */
-    __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
 
     /*
      * Resolving prepared updates is expensive. Sort prepared modifications so all updates for each
