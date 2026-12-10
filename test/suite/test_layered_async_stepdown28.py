@@ -63,10 +63,6 @@ class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestC
     test_name = __qualname__
     uri = f'layered:{test_name}'
 
-    def early_setup(self):
-        # Scenario copies must not share teardown actions bound to another test instance.
-        self.teardown_actions = []
-
     # Ranks are in walk order, so the same layout serves both directions.
     def key(self, rank):
         return f'key{rank if self.forward else 100 - rank:02}'
