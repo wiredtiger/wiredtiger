@@ -2263,6 +2263,16 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     if (!readonly)
         __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
 
+    /*
+     * A prepared commit can change what a layered cursor sees without rebuilding its snapshot.
+     * Publish after resolving the updates so a walk sampling the new count can see them.
+     */
+    if (prepare && !readonly && __wt_conn_is_disagg(session)) {
+        __wt_spin_lock(session, &txn_global->prepared_commit_lock);
+        ++txn_global->prepared_commit_count;
+        __wt_spin_unlock(session, &txn_global->prepared_commit_lock);
+    }
+
     /* First check if we've made something durable in the future. */
     update_durable_ts = false;
     prev_durable_timestamp = WT_TS_NONE;
@@ -2999,6 +3009,7 @@ __wt_txn_global_init(WT_SESSION_IMPL *session, const char *cfg[])
     WT_RWLOCK_INIT_TRACKED(session, &txn_global->rwlock, txn_global);
     WT_RET(__wt_rwlock_init(session, &txn_global->visibility_rwlock));
     WT_RET(__wt_rwlock_init(session, &txn_global->step_down_lock));
+    WT_RET(__wt_spin_init(session, &txn_global->prepared_commit_lock, "prepared commit count"));
 
     WT_RET(__wt_calloc_def(session, conn->session_array.size, &txn_global->txn_shared_list));
 
@@ -3030,6 +3041,7 @@ __wt_txn_global_destroy(WT_SESSION_IMPL *session)
     __wt_rwlock_destroy(session, &txn_global->rwlock);
     __wt_rwlock_destroy(session, &txn_global->visibility_rwlock);
     __wt_rwlock_destroy(session, &txn_global->step_down_lock);
+    __wt_spin_destroy(session, &txn_global->prepared_commit_lock);
     __wt_free(session, txn_global->txn_shared_list);
 }
 
