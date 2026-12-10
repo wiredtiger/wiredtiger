@@ -1168,22 +1168,16 @@ __wt_session_create(WT_SESSION_IMPL *session, const char *uri, const char *confi
 
 /*
  * __session_create_source_check --
- *     Check an explicit creation source as a directly named URI; the check runs only in diagnostic
- *     builds.
+ *     Check an explicit creation source as a directly named URI.
  */
 static int
 __session_create_source_check(WT_SESSION_IMPL *session, const char *cfg[])
 {
-#ifdef HAVE_DIAGNOSTIC
     WT_CONFIG_ITEM cval;
 
     WT_RET(__wt_config_gets(session, cfg, "source", &cval));
     if (cval.len != 0)
         WT_RET(__wt_name_check(session, cval.str, cval.len, true, false));
-#else
-    WT_UNUSED(session);
-    WT_UNUSED(cfg);
-#endif
     return (0);
 }
 
