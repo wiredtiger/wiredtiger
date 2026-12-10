@@ -255,6 +255,7 @@ extern const char __WT_CONFIG_CHOICE_failpoint_history_store_delete_key_from_ts[
 extern const char __WT_CONFIG_CHOICE_failpoint_page_log_handle_put[];
 extern const char __WT_CONFIG_CHOICE_failpoint_rec_before_wrapup[];
 extern const char __WT_CONFIG_CHOICE_failpoint_rec_split_write[];
+extern const char __WT_CONFIG_CHOICE_failpoint_reverse_split_alloc[];
 extern const char __WT_CONFIG_CHOICE_false[];
 extern const char __WT_CONFIG_CHOICE_fast[];
 extern const char __WT_CONFIG_CHOICE_fileops[];
@@ -286,6 +287,7 @@ extern const char __WT_CONFIG_CHOICE_live_restore[];
 extern const char __WT_CONFIG_CHOICE_live_restore_clean_up[];
 extern const char __WT_CONFIG_CHOICE_live_restore_progress[];
 extern const char __WT_CONFIG_CHOICE_log[];
+extern const char __WT_CONFIG_CHOICE_log_newfile_slow[];
 extern const char __WT_CONFIG_CHOICE_log_validate[];
 extern const char __WT_CONFIG_CHOICE_lower[];
 extern const char __WT_CONFIG_CHOICE_message[];

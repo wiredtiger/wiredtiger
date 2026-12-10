@@ -570,7 +570,7 @@ conn_stats = [
     CheckpointStat('checkpoint_sync_rec_pct', 'the percentage of checkpoint sync time spent in reconciliation across all threads', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_time_max', 'max time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_time_min', 'min time (msecs)', 'no_clear,no_scale'),
-    CheckpointStat('checkpoint_time_recent', 'most recent time (msecs)', 'no_scale', otel_type='otel_counter'),
+    CheckpointStat('checkpoint_time_recent', 'most recent time (msecs)', 'no_clear,no_scale', otel_type='otel_gauge'),
     CheckpointStat('checkpoint_time_total', 'total time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_tree_duration', 'time spent on per-tree checkpoint work (usecs)'),
     CheckpointStat('checkpoint_wait_reduce_dirty', 'wait cycles while cache dirty level is decreasing'),
@@ -587,7 +587,7 @@ conn_stats = [
     CursorStat('cursor_cache', 'cursor close calls that result in cache'),
     CursorStat('cursor_cached_count', 'cached cursor count', 'no_clear,no_scale'),
     CursorStat('cursor_create', 'cursor create calls'),
-    CursorStat('cursor_insert', 'cursor insert calls', '', 'otel_counter'),
+    CursorStat('cursor_insert', 'insert calls', '', 'otel_counter'),
     CursorStat('cursor_insert_bulk', 'cursor bulk loaded cursor insert calls'),
     CursorStat('cursor_insert_bytes', 'cursor insert key and value bytes', 'size'),
     CursorStat('cursor_modify', 'cursor modify calls'),
@@ -595,6 +595,8 @@ conn_stats = [
     CursorStat('cursor_modify_bytes_touch', 'cursor modify value bytes modified', 'size'),
     CursorStat('cursor_next', 'cursor next calls'),
     CursorStat('cursor_next_raw_kv_batch', 'cursor next raw key value batch calls'),
+    CursorStat('cursor_next_raw_kv_batch_allocations', 'number of memory allocations performed in service of cursor next raw key value batch'),
+    CursorStat('cursor_next_raw_kv_batch_requested', 'number of results requested by callers of cursor next raw key value batch'),
     CursorStat('cursor_next_raw_kv_batch_result', 'number of results returned by cursor next raw key value batch'),
     CursorStat('cursor_prev', 'cursor prev calls'),
     CursorStat('cursor_remove', 'cursor remove calls'),
@@ -611,6 +613,7 @@ conn_stats = [
     CursorStat('cursor_update', 'cursor update calls'),
     CursorStat('cursor_update_bytes', 'cursor update key and value bytes', 'size'),
     CursorStat('cursor_update_bytes_changed', 'cursor update value size change', 'size'),
+    CursorStat('cursor_write_exceeds_disagg_page_limit', 'cursor writes rejected for exceeding the maximum disaggregated page size'),
 
     ##########################################
     # Cursor sweep
@@ -673,7 +676,7 @@ conn_stats = [
     DisaggStat('disagg_step_up_deferred_pickup_retry_time', 'step up deferred checkpoint pickup retry most recent time (msecs)'),
     DisaggStat('disagg_step_up_in_progress', 'step up in progress', 'no_clear,no_scale'),
     DisaggStat('disagg_step_up_ingest_drain_bytes', 'step up ingest table drain bytes moved to stable tables'),
-    DisaggStat('disagg_step_up_ingest_drain_orphan_remove', 'step up ingest table drain keys with orphan removes skipped'),
+    DisaggStat('disagg_step_up_ingest_drain_orphan_remove', 'step up ingest table drain keys with orphan removes skipped', otel_type='otel_counter'),
     DisaggStat('disagg_step_up_ingest_drain_time', 'step up ingest table drain most recent time (msecs)'),
     DisaggStat('disagg_step_up_ingest_tables_drained', 'step up ingest tables drained'),
     DisaggStat('disagg_step_up_missing_stable_create_time', 'step up missing stable table create most recent time (msecs)'),
@@ -1244,6 +1247,8 @@ dsrc_stats = [
     CursorStat('cursor_modify_bytes_touch', 'modify value bytes modified', 'size'),
     CursorStat('cursor_next', 'next calls'),
     CursorStat('cursor_next_raw_kv_batch', 'cursor next raw key value batch calls'),
+    CursorStat('cursor_next_raw_kv_batch_allocations', 'number of memory allocations performed in service of cursor next raw key value batch'),
+    CursorStat('cursor_next_raw_kv_batch_requested', 'number of results requested by callers of cursor next raw key value batch'),
     CursorStat('cursor_next_raw_kv_batch_result', 'number of results returned by cursor next raw key value batch'),
     CursorStat('cursor_prev', 'prev calls'),
     CursorStat('cursor_remove', 'remove calls'),
@@ -1259,6 +1264,7 @@ dsrc_stats = [
     CursorStat('cursor_update', 'update calls'),
     CursorStat('cursor_update_bytes', 'update key and value bytes', 'size'),
     CursorStat('cursor_update_bytes_changed', 'update value size change', 'size'),
+    CursorStat('cursor_write_exceeds_disagg_page_limit', 'writes rejected for exceeding the maximum disaggregated page size'),
 
     ##########################################
     # Reconciliation statistics
@@ -1508,8 +1514,8 @@ conn_dsrc_stats = [
     ##########################################
     # Layered table statistics
     ##########################################
-    LayeredStat('layered_curs_blind_remove_follower', 'Layered table cursor blind remove operations on a follower'),
-    LayeredStat('layered_curs_blind_remove_ingest_deleted', 'Layered table cursor blind remove operations on a key already removed locally'),
+    LayeredStat('layered_curs_blind_remove_follower', 'cursor blind remove operations on a follower', otel_type='otel_counter'),
+    LayeredStat('layered_curs_blind_remove_ingest_deleted', 'cursor blind remove operations on a key already removed locally', otel_type='otel_counter'),
     LayeredStat('layered_curs_insert', 'Layered table cursor insert operations'),
     LayeredStat('layered_curs_modify', 'Layered table cursor modify operations'),
     LayeredStat('layered_curs_next', 'Layered table cursor next operations'),
@@ -1563,6 +1569,7 @@ conn_dsrc_stats = [
     ##########################################
     RecStat('rec_average_internal_page_delta_chain_length', 'average length of delta chain on internal page with deltas'),
     RecStat('rec_average_leaf_page_delta_chain_length', 'average length of delta chain on leaf page with deltas'),
+    RecStat('rec_deleted_ref_discarded', 'deleted child references discarded'),
     RecStat('rec_free_page_id_due_to_failed_replacement_reconciliation', 'free page ID due to failed page replacement reconciliation in disagg'),
     RecStat('rec_hs_wrapup_next_prev_calls', 'cursor next/prev calls during HS wrapup search_near'),
     RecStat('rec_ingest_garbage_collection_keys_disk_image', 'number of keys that are garbage collected from the disk images in the ingest btrees for disaggregated storage'),
@@ -1581,6 +1588,7 @@ conn_dsrc_stats = [
     RecStat('rec_page_delta_internal_key_updated', 'internal page delta keys updated/inserted'),
     RecStat('rec_page_delta_leaf', 'leaf page deltas written'),
     RecStat('rec_page_delta_rejected_build_failed', 'page deltas rejected: build function returned false (disabled, in-memory split, or internal page constraints not met)'),
+    RecStat('rec_page_delta_rejected_chain_size', 'page deltas rejected because the delta chain would be larger than the maximum disaggregated write size'),
     RecStat('rec_page_delta_rejected_delete_threshold', 'page deltas rejected due to too many keys removed from the disk image'),
     RecStat('rec_page_delta_rejected_invalid_page_id', 'page deltas rejected due to invalid page ID'),
     RecStat('rec_page_delta_rejected_max_consecutive_exceeded', 'page deltas rejected due to max consecutive limit'),

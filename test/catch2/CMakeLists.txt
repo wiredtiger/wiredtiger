@@ -53,15 +53,18 @@ else()
         misc_tests/test_ref_addr_discard.cpp
         misc_tests/test_reconciliation_tracking.cpp
         misc_tests/test_ref_page_type.cpp
+        misc_tests/test_rwlock_api.cpp
         misc_tests/test_rwlock_writer_waiting.cpp
         misc_tests/test_layered_ingest_uri.cpp
         misc_tests/test_layered_missing_stable.cpp
+        misc_tests/test_layered_prepare_stepdown.cpp
         misc_tests/test_layered_snapshot_pickup.cpp
         misc_tests/test_layered_snapshot_stress.cpp
         misc_tests/test_palite_victim_cache.cpp
         misc_tests/test_semaphore.cpp
         misc_tests/test_session_config.cpp
         misc_tests/test_string_match.cpp
+        misc_tests/test_sweep_outdated_in_use.cpp
         misc_tests/test_tailq.cpp
         misc_tests/test_timestamp_validation.cpp
         misc_tests/test_txn_config.cpp
@@ -85,6 +88,7 @@ else()
         block/unit/test_extent_list_search.cpp
         block/unit/test_extent_list_insert_block.cpp
         block/unit/test_extent_list_merge_last.cpp
+        btree/unit/test_btree_cache_resident.cpp
         btree/unit/test_btree_eviction_enabled.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_get.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_put.cpp
@@ -93,8 +97,11 @@ else()
         cursors/unit/test_bounds_restore.cpp
         cursors/unit/test_cursor_get_raw_key_value.cpp
         cursors/unit/test_cursor_next_raw_key_value_batch.cpp
+        cursors/unit/test_cursor_next_raw_key_value_batch_errors.cpp
+        cursors/unit/test_cursor_next_raw_key_value_batch_modify.cpp
         cursors/unit/test_curstat_size.cpp
         cursors/unit/test_layered_op.cpp
+        cursors/unit/test_session_prefetch_check.cpp
         ext/test_key_provider.cpp
         ext/test_key_provider_header.cpp
         ext/test_checkpoint_meta_version.cpp
@@ -174,6 +181,11 @@ create_test_executable(catch2-unittests
     LIBS
         Catch2::Catch2
     CXX
+)
+
+# FIXME-WT-18597: Catch2 v2 uses std::nothrow without including <new>.
+target_compile_options(catch2-unittests
+    PRIVATE $<IF:$<BOOL:${MSVC_CXX_COMPILER}>,/FInew,-include new>
 )
 
 if(NOT HAVE_BUILTIN_EXTENSION_KEY_PROVIDER)

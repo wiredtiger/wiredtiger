@@ -280,6 +280,7 @@ Initializer
 Instantiation
 Intra
 Iu
+IuQQ
 JIRA
 JSON
 Jira
@@ -435,6 +436,7 @@ Ptr
 Px
 Py
 QQQS
+QQQu
 QSQ
 Qsort
 Quiesce
@@ -1210,6 +1212,7 @@ gettimeofday
 ggg
 gid
 github
+glibc
 globals
 globfree
 gobare
@@ -1776,6 +1779,7 @@ runone
 runtime
 rw
 rwlock
+rwlockattr
 sHQ
 sXXXXXX
 salvageUntilSuccess
@@ -1796,6 +1800,7 @@ serializable
 sessionp
 setUp
 setUpConnectionOpen
+setkind
 setkv
 setname
 setrlimit

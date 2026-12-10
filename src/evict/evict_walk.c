@@ -983,11 +983,14 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
      * A read-only or outdated tree is exempt. The only such tree that reaches here with dirty pages
      * is a live btree that a step-down made outdated: nothing will write its pages again, and
      * eviction is the only way those pages are discarded.
+     *
+     * Ingest trees are also exempt: pruning can reclaim memory without writing a page to storage,
+     * even when no more updates arrive.
      */
 #define WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD \
     0.9 /* Cache usage below 90% of the eviction trigger threshold is considered low pressure */
-    if (__wt_conn_is_disagg(session) && !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) &&
-      !__wt_btree_is_outdated_disagg(session) &&
+    if (__wt_conn_is_disagg(session) && !F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) &&
+      !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) && !__wt_btree_is_outdated_disagg(session) &&
       __wt_atomic_load_uint32_relaxed(&page->modify->page_state) < WT_EVICT_MODIFY_COUNT_MIN) {
         double pct_dirty = 0.0, pct_updates = 0.0;
         bool high_pressure = false;
@@ -1100,26 +1103,29 @@ __evict_get_min_pages(WT_SESSION_IMPL *session, uint32_t target_pages)
     WT_CACHE *cache;
     WT_EVICT *evict;
     uint64_t cache_inuse, min_pages, tree_inuse;
-    bool clean, enabled;
+    bool cache_share_walk_budget, clean, clean_only;
 
     cache = S2C(session)->cache;
     evict = S2C(session)->evict;
     clean = F_ISSET(evict, WT_EVICT_CACHE_CLEAN);
-    enabled = __wt_atomic_load_bool_relaxed(&S2C(session)->evict_config.cache_share_walk_budget);
+    clean_only = clean && !F_ISSET(evict, WT_EVICT_CACHE_DIRTY | WT_EVICT_CACHE_UPDATES);
+    cache_share_walk_budget =
+      __wt_atomic_load_bool_relaxed(&S2C(session)->evict_config.cache_share_walk_budget);
 
     /*
      * Examine at least a reasonable number of pages before deciding whether to give up. When we are
-     * not looking for clean pages, search the tree for longer.
+     * also looking for dirty pages or updates, search the tree for longer.
      */
     tree_inuse = cache_inuse = 0;
     if (clean)
         WT_STAT_CONN_INCR(session, eviction_target_strategy_clean);
-    if (clean && enabled) {
+    if (clean && cache_share_walk_budget) {
         cache_inuse = __wt_cache_bytes_inuse(cache);
         if (cache_inuse != 0)
             tree_inuse = __wt_btree_bytes_evictable(session);
     }
-    min_pages = __evict_min_walk_pages(target_pages, clean, enabled, tree_inuse, cache_inuse);
+    min_pages = __evict_min_walk_pages(
+      target_pages, clean, clean_only, cache_share_walk_budget, tree_inuse, cache_inuse);
     if (F_ISSET(evict, WT_EVICT_CACHE_UPDATES))
         WT_STAT_CONN_INCR(session, eviction_target_strategy_updates);
     if (F_ISSET(evict, WT_EVICT_CACHE_DIRTY))

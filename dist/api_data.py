@@ -115,8 +115,7 @@ connection_page_delta_config_common = [
         is 20 bytes, and the size of the full page image is 100 bytes, reconciliation
         can emit a delta for the page (if various other preconditions are met).
         Conversely, if the delta came to 21 bytes, reconciliation would not emit a
-        delta. Deltas larger than full pages are permitted for measurement and testing
-        reasons, and may be disallowed in future.''', min='1', max='1000', type='int', undoc=True),
+        delta.''', min='1', max='100', type='int', undoc=True),
     Config('delta_pct_of_target_page_size', 'true', r'''
         When enabled, the \c delta_pct threshold is evaluated against the configured
         maximum page size for the page type rather than the size of the full page image
@@ -145,6 +144,9 @@ connection_page_delta_config_common = [
         as well.''', min='1', max='32', type='int', undoc=True),
 ]
 connection_disaggregated_config_common = [
+    Config('checkpoint_lsn', '', r'''
+        the page log LSN at which the checkpoint in \c checkpoint_meta completed''',
+        type='int', undoc=True),
     Config('checkpoint_meta', '', r'''
         the checkpoint metadata from which to start (or restart) the node''',
         undoc=True),
@@ -422,7 +424,8 @@ file_config = format_meta + file_runtime_config + file_disaggregated_config + [
         the maximum page size for internal nodes, in bytes; the size must be a multiple of the
         allocation size and is significant for applications wanting to avoid excessive L2 cache
         misses while searching the tree. The page maximum is the bytes of uncompressed data,
-        that is, the limit is applied before any block compression is done''',
+        that is, the limit is applied before any block compression is done. Tables using the
+        disaggregated block manager are limited to 32MB''',
         min='512B', max='512MB'),
     Config('internal_item_max', '0', r'''
         This option is no longer supported, retained for backward compatibility''',
@@ -445,7 +448,8 @@ file_config = format_meta + file_runtime_config + file_disaggregated_config + [
         the maximum page size for leaf nodes, in bytes; the size must be a multiple of the
         allocation size, and is significant for applications wanting to maximize sequential data
         transfer from a storage device. The page maximum is the bytes of uncompressed data,
-        that is, the limit is applied before any block compression is done.''',
+        that is, the limit is applied before any block compression is done. Tables using the
+        disaggregated block manager are limited to 32MB.''',
         min='512B', max='512MB'),
     Config('leaf_value_max', '0', r'''
         the largest value stored in a leaf node, in bytes. If set, values larger than the
@@ -723,11 +727,6 @@ connection_runtime_config = [
             if true, follower-side layered-table truncate uses the slow per-record delete path
             instead of the optimized range delete. Intended for debugging the disaggregated
             slow/fast truncate split; leader always uses fast truncate.''',
-            type='boolean', undoc=True),
-        # FIXME-WT-18723: remove once prepared transactions are supported across a step-down.
-        Config('disagg_stepdown_prepare', 'false', r'''
-            !!! FOR INTERNAL TESTING ONLY. If true, bypass the asserts that otherwise abort a
-            prepared transaction while the step-down timestamp is set.''',
             type='boolean', undoc=True),
         Config('eviction', 'false', r'''
             if true, modify internal algorithms to change skew to force history store eviction
@@ -1090,9 +1089,10 @@ connection_runtime_config = [
         'failpoint_disagg_checkpoint_queue_drain', 'failpoint_eviction_split',
         'failpoint_history_store_delete_key_from_ts',
         'failpoint_page_log_handle_put', 'failpoint_rec_before_wrapup', 'failpoint_rec_split_write',
+        'failpoint_reverse_split_alloc',
         'history_store_checkpoint_delay', 'history_store_search',
-        'history_store_sweep_race', 'live_restore_clean_up', 'open_index_slow', 'prefetch_1',
-        'prefetch_2', 'prefetch_3', 'prefix_compare', 'prepare_checkpoint_delay',
+        'history_store_sweep_race', 'live_restore_clean_up', 'log_newfile_slow', 'open_index_slow',
+        'prefetch_1', 'prefetch_2', 'prefetch_3', 'prefix_compare', 'prepare_checkpoint_delay',
         'prepare_resolution_1', 'prepare_resolution_2', 'session_alter_slow',
         'sleep_before_read_overflow_onpage', 'split_1', 'split_2', 'split_3', 'split_4',
         'split_5', 'split_6', 'split_7', 'split_8']),
@@ -1889,6 +1889,15 @@ methods = {
     Config('next_random_seed', '0', r'''
         configure the cursor to set an initial random seed when using \c next_random configuration.
         This is used for testing purposes only. See @ref cursor_random for details'''),
+    Config('prefetch', '', r'''
+        configure pre-fetching of pages from disk into the cache for this cursor''',
+        type='category', subconfig=[
+        Config('enabled', '', r'''
+            whether pre-fetch is enabled for this cursor. If not set, the cursor uses the
+            session's \c prefetch setting. Pre-fetching cannot be enabled on the session or
+            a cursor if it is configured as unavailable on the connection''',
+            type='boolean'),
+        ]),
     Config('raw', 'false', r'''
         ignore the encodings for the key and value, manage data as if the formats were \c "u".
         See @ref cursor_raw for details''',

@@ -825,6 +825,11 @@ __wt_btcur_next(WT_CURSOR_BTREE *cbt, bool truncating)
         if (F_ISSET(cbt, WT_CBT_READ_ONCE))
             LF_SET(WT_READ_WONT_NEED);
 
+        if (F_ISSET(cbt, WT_CBT_PREFETCH_ENABLED))
+            LF_SET(WT_READ_PREFETCH_ENABLED);
+        else if (F_ISSET(cbt, WT_CBT_PREFETCH_DISABLED))
+            LF_SET(WT_READ_PREFETCH_DISABLED);
+
         if (!F_ISSET(session->txn, WT_TXN_HAS_SNAPSHOT))
             LF_SET(WT_READ_VISIBLE_ALL);
 
@@ -934,6 +939,67 @@ err:
 }
 
 /*
+ * __cursor_batch_items_alloc --
+ *     Ensure a buffer is available for each key or value in a batched read.
+ */
+static int
+__cursor_batch_items_alloc(WT_CURSOR_BTREE *cbt, WT_ITEM **itemsp, size_t *allocatedp, size_t count)
+{
+    size_t required = count * sizeof(WT_ITEM);
+    if (required <= *allocatedp)
+        return (0);
+
+    WT_STAT_CONN_DSRC_INCR(CUR2S(cbt), cursor_next_raw_kv_batch_allocations);
+    return (__wt_realloc(CUR2S(cbt), allocatedp, required, itemsp));
+}
+
+/*
+ * __cursor_batch_item_set --
+ *     Arrange for a WT_ITEM to point to data that will outlive the cursor API call.
+ */
+static int
+__cursor_batch_item_set(WT_CURSOR_BTREE *cbt, WT_ITEM *src, const WT_ITEM *scratch,
+  WT_ITEM **itemsp, size_t *allocatedp, WT_ITEM *dst, size_t slot, size_t count)
+{
+    WT_SESSION_IMPL *session = CUR2S(cbt);
+
+    /*
+     * Data built while walking the page, such as a prefix-compressed key, lives in the cursor's
+     * scratch buffer. The next movement would overwrite this, so take a copy.
+     */
+    if (src->data == scratch->data && WT_DATA_IN_ITEM(scratch)) {
+        WT_RET(__cursor_batch_items_alloc(cbt, itemsp, allocatedp, count));
+        WT_ASSERT(session, slot < *allocatedp / sizeof(WT_ITEM));
+        WT_RET(__wt_buf_set(session, &(*itemsp)[slot], src->data, src->size));
+        WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch_allocations);
+        WT_ITEM_SET(*dst, (*itemsp)[slot]);
+    } else
+        WT_ITEM_SET(*dst, *src);
+
+    return (0);
+}
+
+/*
+ * __cursor_batch_row_set --
+ *     Make the cursor's current key and/or value (as requested) available in the batch results.
+ */
+static int
+__cursor_batch_row_set(
+  WT_CURSOR_BTREE *cbt, WT_ITEM *keys, WT_ITEM *values, size_t slot, size_t count)
+{
+    WT_CURSOR *cursor = &cbt->iface;
+
+    if (keys != NULL)
+        WT_RET(__cursor_batch_item_set(cbt, &cursor->key, cbt->row_key, &cbt->batch_keys,
+          &cbt->batch_keys_allocated, &keys[slot], slot, count));
+    if (values != NULL)
+        WT_RET(__cursor_batch_item_set(cbt, &cursor->value, &cbt->upd_value->buf,
+          &cbt->batch_values, &cbt->batch_values_allocated, &values[slot], slot, count));
+
+    return (0);
+}
+
+/*
  * __wt_btcur_next_batch --
  *     Read up to count keys and values, moving the cursor forward accordingly.
  */
@@ -941,21 +1007,68 @@ int
 __wt_btcur_next_batch(
   WT_CURSOR_BTREE *cbt, WT_ITEM *keys, WT_ITEM *values, size_t count, size_t *returned_countp)
 {
+    WT_DECL_RET;
     WT_SESSION_IMPL *session = CUR2S(cbt);
     WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch);
+    WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_requested, count);
     *returned_countp = 0;
 
     if (count == 0 || (keys == NULL && values == NULL))
         WT_RET(EINVAL);
+    if (CUR2BT(cbt)->type != BTREE_ROW)
+        WT_RET(ENOTSUP);
 
+    count = WT_MIN(count, WT_CURSOR_BATCH_MAX);
+
+    /* Reuse all of the cursor setup logic provided here. */
     WT_RET(__wt_btcur_next(cbt, false));
 
-    if (keys != NULL)
-        WT_ITEM_SET(keys[0], cbt->iface.key);
-    if (values != NULL)
-        WT_ITEM_SET(values[0], cbt->iface.value);
+    if ((ret = __cursor_batch_row_set(cbt, keys, values, 0, count)) != 0) {
+        WT_TRET(__cursor_reset(cbt));
+        WT_RET(ret);
+    }
 
-    *returned_countp = 1;
+    size_t i = 1;
+    while (i < count && cbt->ref != NULL && F_ISSET(cbt, WT_CBT_ITERATE_NEXT)) {
+        size_t skipped;
+        bool key_out_of_bounds;
+
+        /*
+         * This won't move across pages -- it just stays on the current ref and returns WT_NOTFOUND
+         * at the end of the page. That's important, because the item pointers we hand back to the
+         * caller need to outlive this call. Moving on to a new page would unpin the current page
+         * and potentially invalidate anything in the key and value arrays. We also need to pass the
+         * "new page" argument as false to have it resume from the saved slot/insert list state,
+         * rather than resetting for a new page.
+         */
+        ret = __cursor_row_next(cbt, false, false, &skipped, &key_out_of_bounds);
+        if (ret != 0)
+            break;
+
+#ifdef HAVE_DIAGNOSTIC
+        WT_RET(__wti_cursor_return_check(session, cbt, true, false, false));
+#endif
+
+        if ((ret = __cursor_batch_row_set(cbt, keys, values, i, count)) != 0)
+            break;
+
+        ++i;
+    }
+
+    /*
+     * We're guaranteed to have at least one result at this point. Return zero and give the caller
+     * back whatever we found before the conflict. The next call will retry on the same record and
+     * report the conflict if it's still there.
+     */
+    if (ret == WT_PREPARE_CONFLICT)
+        /* The cursor was left on the conflicting key, so make the next call re-read it. */
+        F_SET(cbt, WT_CBT_ITERATE_RETRY_NEXT);
+    else if (ret != 0 && ret != WT_NOTFOUND) {
+        WT_TRET(__cursor_reset(cbt));
+        WT_RET(ret);
+    }
+
+    *returned_countp = i;
     WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_result, *returned_countp);
 
     return (0);

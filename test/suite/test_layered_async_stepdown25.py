@@ -45,7 +45,6 @@ class test_layered_async_stepdown25(LayeredStepdownMixin, wttest.WiredTigerTestC
 
     def conn_config(self):
         return 'statistics=(all),precise_checkpoint=true,' \
-            'debug_mode=(disagg_stepdown_prepare=true),' \
             'disaggregated=(role="leader",stepdown_write_mirroring=' + \
             str(self.write_mirroring).lower() + ')'
 
@@ -79,11 +78,7 @@ class test_layered_async_stepdown25(LayeredStepdownMixin, wttest.WiredTigerTestC
 
         if self.step_down:
             self.complete_step_down(15)
-        try:
-            prepared.rollback_transaction()
-        except wiredtiger.WiredTigerError:
-            self.assertTrue(self.step_down)
-            self.assertEqual(prepared.get_last_error()[1], wiredtiger.WT_CONFLICT_DISAGG)
+        self.assertEqual(prepared.rollback_transaction(), 0)
         prepare_cursor.close()
         prepared.close()
 
