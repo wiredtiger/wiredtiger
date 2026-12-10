@@ -670,7 +670,7 @@ begin_transaction_ts(TINFO *tinfo)
         if (!GV(RUNS_PREDICTABLE_REPLAY) && mmrand(&tinfo->data_rnd, 1, 2) == 1) {
             new_ts = timestamp_minimum_committed();
             if (new_ts != WT_TS_NONE && mmrand(&tinfo->data_rnd, 1, 2) == 1) {
-                ret = session->query_timestamp(session, ts_buf, "get=all_durable");
+                ret = g.wts_conn->query_timestamp(g.wts_conn, ts_buf, "get=all_durable");
                 if (ret == 0)
                     new_ts = WT_MIN(new_ts, testutil_timestamp_parse(ts_buf));
                 else
