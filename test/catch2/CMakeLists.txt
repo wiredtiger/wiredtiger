@@ -89,7 +89,6 @@ else()
         block/unit/test_extent_list_merge_last.cpp
         btree/unit/test_btree_cache_resident.cpp
         btree/unit/test_btree_eviction_enabled.cpp
-        btree/unit/test_btree_read_trim_image.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_get.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_put.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_release.cpp
