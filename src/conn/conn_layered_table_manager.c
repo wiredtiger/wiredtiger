@@ -12,8 +12,8 @@
  * __layered_table_manager_slot --
  *     Map an ingest btree ID to its array slot.
  */
-static WT_INLINE uint32_t
-__layered_table_manager_slot(WT_SESSION_IMPL *session, uint32_t ingest_id)
+static WT_INLINE uint64_t
+__layered_table_manager_slot(WT_SESSION_IMPL *session, uint64_t ingest_id)
 {
     WT_ASSERT_ALWAYS(session, WT_BTREE_ID_NAMESPACE_ID(ingest_id) == WT_BTREE_ID_NAMESPACE_LOCAL,
       "Ingest btree ID is not in the LOCAL namespace");
@@ -31,6 +31,7 @@ __wti_layered_table_manager_init(WT_SESSION_IMPL *session)
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
     WT_LAYERED_TABLE_MANAGER *manager;
+    uint64_t count;
 
     conn = S2C(session);
     manager = &conn->layered_table_manager;
@@ -38,14 +39,15 @@ __wti_layered_table_manager_init(WT_SESSION_IMPL *session)
     WT_ASSERT_ALWAYS(
       session, manager->init == false, "Layered table manager initialization conflict");
 
-    WT_RET(__wt_spin_init(session, &manager->layered_table_lock, "layered table manager"));
-
     /* Allow for up to 1000 files to be allocated at start. */
-    WT_WITH_SCHEMA_LOCK(session, manager->open_layered_table_count = conn->next_file_id + 1000);
-    WT_ERR(__wt_calloc(session, sizeof(WT_LAYERED_TABLE_MANAGER_ENTRY *),
-      manager->open_layered_table_count, &manager->entries));
-    manager->entries_allocated_bytes =
-      manager->open_layered_table_count * sizeof(WT_LAYERED_TABLE_MANAGER_ENTRY *);
+    WT_WITH_SCHEMA_LOCK(session, count = conn->next_file_id + 1000);
+    if (count > SIZE_MAX / sizeof(*manager->entries))
+        WT_RET_MSG(session, EOVERFLOW, "layered table manager array is too large");
+
+    WT_RET(__wt_spin_init(session, &manager->layered_table_lock, "layered table manager"));
+    WT_ERR(__wt_calloc_def(session, (size_t)count, &manager->entries));
+    manager->open_layered_table_count = (size_t)count;
+    manager->entries_allocated_bytes = (size_t)count * sizeof(*manager->entries);
 
     FLD_SET(conn->server_flags, WT_CONN_SERVER_LAYERED);
 
@@ -53,8 +55,7 @@ __wti_layered_table_manager_init(WT_SESSION_IMPL *session)
     return (0);
 
 err:
-    /* Quit the layered table server. */
-    WT_TRET(__wti_layered_table_manager_destroy(session));
+    __wt_spin_destroy(session, &manager->layered_table_lock);
     return (ret);
 }
 
@@ -63,14 +64,15 @@ err:
  *     Add a table to the layered table manager when it's opened
  */
 int
-__wt_layered_table_manager_add_table(WT_SESSION_IMPL *session, uint32_t ingest_id)
+__wt_layered_table_manager_add_table(WT_SESSION_IMPL *session, uint64_t ingest_id)
 {
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
     WT_LAYERED_TABLE *layered;
     WT_LAYERED_TABLE_MANAGER *manager;
     WT_LAYERED_TABLE_MANAGER_ENTRY *entry = NULL;
-    uint32_t slot;
+    size_t new_count, size, slot;
+    uint64_t raw_slot;
 
     conn = S2C(session);
     manager = &conn->layered_table_manager;
@@ -82,7 +84,12 @@ __wt_layered_table_manager_add_table(WT_SESSION_IMPL *session, uint32_t ingest_i
     WT_ASSERT_ALWAYS(
       session, manager->init, "Adding a layered table, but the manager isn't initialized");
 
-    WT_ERR(__wt_calloc_one(session, &entry));
+    raw_slot = __layered_table_manager_slot(session, ingest_id);
+    if (raw_slot >= SIZE_MAX / sizeof(*manager->entries))
+        WT_RET_MSG(session, EOVERFLOW, "layered table manager array is too large");
+    slot = (size_t)raw_slot;
+
+    WT_RET(__wt_calloc_one(session, &entry));
     /*
      * It's safe to just reference the same string. The lifecycle of the layered tree is longer than
      * it will live in the tracker here.
@@ -95,11 +102,16 @@ __wt_layered_table_manager_add_table(WT_SESSION_IMPL *session, uint32_t ingest_i
     __wt_spin_lock(session, &manager->layered_table_lock);
     WT_ASSERT(session, manager->open_layered_table_count > 0);
 
-    slot = __layered_table_manager_slot(session, ingest_id);
     if (slot >= manager->open_layered_table_count) {
-        uint32_t new_count = slot + 1;
-        WT_ERR(__wt_realloc_def(
-          session, &manager->entries_allocated_bytes, new_count, &manager->entries));
+        new_count = slot + 1;
+        size = new_count * sizeof(*manager->entries);
+        if (size > manager->entries_allocated_bytes) {
+            if (!FLD_ISSET(conn->debug.flags, WT_CONN_DEBUG_REALLOC_EXACT) &&
+              manager->entries_allocated_bytes <= SIZE_MAX / 2)
+                size = WT_MAX(size, manager->entries_allocated_bytes * 2);
+            WT_ERR(
+              __wt_realloc(session, &manager->entries_allocated_bytes, size, &manager->entries));
+        }
         manager->open_layered_table_count = new_count;
     }
 
@@ -110,7 +122,7 @@ __wt_layered_table_manager_add_table(WT_SESSION_IMPL *session, uint32_t ingest_i
 
     WT_STAT_CONN_INCR(session, layered_table_manager_tables);
     __wt_verbose_level(session, WT_VERB_LAYERED, WT_VERBOSE_DEBUG_5,
-      "__wt_layered_table_manager_add_table uri=%s ingest=%" PRIu32 " name=%s", entry->stable_uri,
+      "__wt_layered_table_manager_add_table uri=%s ingest=%" PRIu64 " name=%s", entry->stable_uri,
       ingest_id, session->dhandle->name);
     manager->entries[slot] = entry;
 
@@ -128,7 +140,7 @@ err:
  *     Internal table remove implementation.
  */
 static void
-__layered_table_manager_remove_table_inlock(WT_SESSION_IMPL *session, uint32_t slot)
+__layered_table_manager_remove_table_inlock(WT_SESSION_IMPL *session, size_t slot)
 {
     WT_LAYERED_TABLE_MANAGER *manager;
     WT_LAYERED_TABLE_MANAGER_ENTRY *entry;
@@ -138,7 +150,7 @@ __layered_table_manager_remove_table_inlock(WT_SESSION_IMPL *session, uint32_t s
     if ((entry = manager->entries[slot]) != NULL) {
         WT_STAT_CONN_DECR(session, layered_table_manager_tables);
         __wt_verbose_level(session, WT_VERB_LAYERED, WT_VERBOSE_DEBUG_5,
-          "__wt_layered_table_manager_remove_table stable_uri=%s ingest_id=%" PRIu32,
+          "__wt_layered_table_manager_remove_table stable_uri=%s ingest_id=%" PRIu64,
           entry->stable_uri, entry->ingest_id);
 
         __wt_free(session, entry);
@@ -155,9 +167,10 @@ __layered_table_manager_remove_table_inlock(WT_SESSION_IMPL *session, uint32_t s
  *     layered table.
  */
 void
-__wt_layered_table_manager_remove_table(WT_SESSION_IMPL *session, uint32_t ingest_id)
+__wt_layered_table_manager_remove_table(WT_SESSION_IMPL *session, uint64_t ingest_id)
 {
     WT_LAYERED_TABLE_MANAGER *manager;
+    uint64_t raw_slot;
 
     manager = &S2C(session)->layered_table_manager;
 
@@ -167,9 +180,9 @@ __wt_layered_table_manager_remove_table(WT_SESSION_IMPL *session, uint32_t inges
 
     __wt_spin_lock(session, &manager->layered_table_lock);
 
-    uint32_t slot = __layered_table_manager_slot(session, ingest_id);
-    WT_ASSERT(session, slot < manager->open_layered_table_count);
-    __layered_table_manager_remove_table_inlock(session, slot);
+    raw_slot = __layered_table_manager_slot(session, ingest_id);
+    if (raw_slot < manager->open_layered_table_count)
+        __layered_table_manager_remove_table_inlock(session, (size_t)raw_slot);
 
     __wt_spin_unlock(session, &manager->layered_table_lock);
 }
@@ -183,7 +196,7 @@ __wti_layered_table_manager_destroy(WT_SESSION_IMPL *session)
 {
     WT_CONNECTION_IMPL *conn;
     WT_LAYERED_TABLE_MANAGER *manager;
-    uint32_t i;
+    size_t i;
 
     conn = S2C(session);
     manager = &conn->layered_table_manager;

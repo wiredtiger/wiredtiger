@@ -1784,7 +1784,7 @@ err:
 static int
 __txn_stepdown_resolve_straddler(WT_SESSION_IMPL *session, WT_TXN_OP *op, WT_ITEM *key,
   uint64_t recno, bool commit, WT_CURSOR **stable_cursorp, WT_CURSOR **ingest_cursorp,
-  uint32_t *ingest_cursor_stable_idp)
+  uint64_t *ingest_cursor_stable_idp)
 {
     WT_BTREE *ingest_btree;
     WT_CURSOR *ingest_cursor;
@@ -1873,8 +1873,7 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     WT_TXN_OP *op;
     WT_UPDATE *upd;
     wt_timestamp_t candidate_durable_timestamp, prev_durable_timestamp, stable_timestamp;
-    uint64_t recno;
-    uint32_t ingest_cursor_stable_id;
+    uint64_t ingest_cursor_stable_id, recno;
 #ifdef HAVE_DIAGNOSTIC
     uint32_t prepare_count;
     bool wrote_ingest, wrote_stable;
@@ -2544,8 +2543,7 @@ __wt_txn_rollback(
     WT_TXN *txn;
     WT_TXN_OP *op;
     WT_UPDATE *upd;
-    uint64_t recno;
-    uint32_t ingest_cursor_stable_id;
+    uint64_t ingest_cursor_stable_id, recno;
     u_int i;
 #ifdef HAVE_DIAGNOSTIC
     u_int prepare_count;

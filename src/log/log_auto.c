@@ -250,7 +250,7 @@ __logrec_make_hex_str(WT_SESSION_IMPL *session, WT_ITEM **escapedp, WT_ITEM *ite
  *     Calculate size of col_modify struct.
  */
 static WT_INLINE size_t
-__wt_struct_size_col_modify(uint32_t fileid, uint64_t recno, WT_ITEM *value)
+__wt_struct_size_col_modify(uint64_t fileid, uint64_t recno, WT_ITEM *value)
 {
     return (__wt_vsize_uint(fileid) + __wt_vsize_uint(recno) + value->size);
 }
@@ -262,7 +262,7 @@ __wt_struct_size_col_modify(uint32_t fileid, uint64_t recno, WT_ITEM *value)
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_pack_col_modify(
-  uint8_t **pp, uint8_t *end, uint32_t fileid, uint64_t recno, WT_ITEM *value)
+  uint8_t **pp, uint8_t *end, uint64_t fileid, uint64_t recno, WT_ITEM *value)
 {
     WT_RET(__pack_encode_uintAny(pp, end, fileid));
     WT_RET(__pack_encode_uintAny(pp, end, recno));
@@ -278,9 +278,9 @@ __wt_struct_pack_col_modify(
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_unpack_col_modify(
-  const uint8_t **pp, const uint8_t *end, uint32_t *fileidp, uint64_t *recnop, WT_ITEM *valuep)
+  const uint8_t **pp, const uint8_t *end, uint64_t *fileidp, uint64_t *recnop, WT_ITEM *valuep)
 {
-    __pack_decode_uintAny(pp, end, uint32_t, fileidp);
+    __pack_decode_uintAny(pp, end, uint64_t, fileidp);
     __pack_decode_uintAny(pp, end, uint64_t, recnop);
     __pack_decode_WT_ITEM_last(pp, end, valuep);
 
@@ -294,7 +294,7 @@ __wt_struct_unpack_col_modify(
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 int
 __wt_logop_col_modify_pack(
-  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint32_t fileid, uint64_t recno, WT_ITEM *value)
+  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint64_t fileid, uint64_t recno, WT_ITEM *value)
 {
     size_t size;
     uint8_t *buf, *end;
@@ -319,7 +319,7 @@ __wt_logop_col_modify_pack(
  */
 int
 __wt_logop_col_modify_unpack(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
-  uint32_t *fileidp, uint64_t *recnop, WT_ITEM *valuep)
+  uint64_t *fileidp, uint64_t *recnop, WT_ITEM *valuep)
 {
     WT_DECL_RET;
     uint32_t optype, size;
@@ -357,7 +357,7 @@ __wt_logop_col_modify_print(
   WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end, WT_TXN_PRINTLOG_ARGS *args)
 {
     WT_DECL_RET;
-    uint32_t fileid;
+    uint64_t fileid;
     uint64_t recno;
     WT_ITEM value;
     WT_DECL_ITEM(escaped);
@@ -368,8 +368,8 @@ __wt_logop_col_modify_print(
         return (__wt_fprintf(session, args->fs, " REDACTED"));
 
     WT_RET(__wt_fprintf(session, args->fs, " \"optype\": \"col_modify\",\n"));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu32 ",\n", fileid));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx32 "\",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu64 ",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx64 "\",\n", fileid));
     WT_ERR(__wt_fprintf(session, args->fs, "        \"recno\": %" PRIu64 ",\n", recno));
     WT_ERR(__logrec_make_json_str(session, &escaped, &value));
     WT_ERR(__wt_fprintf(session, args->fs, "        \"value\": \"%s\"", (char *)escaped->mem));
@@ -389,7 +389,7 @@ err:
  *     Calculate size of col_put struct.
  */
 static WT_INLINE size_t
-__wt_struct_size_col_put(uint32_t fileid, uint64_t recno, WT_ITEM *value)
+__wt_struct_size_col_put(uint64_t fileid, uint64_t recno, WT_ITEM *value)
 {
     return (__wt_vsize_uint(fileid) + __wt_vsize_uint(recno) + value->size);
 }
@@ -401,7 +401,7 @@ __wt_struct_size_col_put(uint32_t fileid, uint64_t recno, WT_ITEM *value)
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_pack_col_put(
-  uint8_t **pp, uint8_t *end, uint32_t fileid, uint64_t recno, WT_ITEM *value)
+  uint8_t **pp, uint8_t *end, uint64_t fileid, uint64_t recno, WT_ITEM *value)
 {
     WT_RET(__pack_encode_uintAny(pp, end, fileid));
     WT_RET(__pack_encode_uintAny(pp, end, recno));
@@ -417,9 +417,9 @@ __wt_struct_pack_col_put(
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_unpack_col_put(
-  const uint8_t **pp, const uint8_t *end, uint32_t *fileidp, uint64_t *recnop, WT_ITEM *valuep)
+  const uint8_t **pp, const uint8_t *end, uint64_t *fileidp, uint64_t *recnop, WT_ITEM *valuep)
 {
-    __pack_decode_uintAny(pp, end, uint32_t, fileidp);
+    __pack_decode_uintAny(pp, end, uint64_t, fileidp);
     __pack_decode_uintAny(pp, end, uint64_t, recnop);
     __pack_decode_WT_ITEM_last(pp, end, valuep);
 
@@ -433,7 +433,7 @@ __wt_struct_unpack_col_put(
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 int
 __wt_logop_col_put_pack(
-  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint32_t fileid, uint64_t recno, WT_ITEM *value)
+  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint64_t fileid, uint64_t recno, WT_ITEM *value)
 {
     size_t size;
     uint8_t *buf, *end;
@@ -458,7 +458,7 @@ __wt_logop_col_put_pack(
  */
 int
 __wt_logop_col_put_unpack(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
-  uint32_t *fileidp, uint64_t *recnop, WT_ITEM *valuep)
+  uint64_t *fileidp, uint64_t *recnop, WT_ITEM *valuep)
 {
     WT_DECL_RET;
     uint32_t optype, size;
@@ -496,7 +496,7 @@ __wt_logop_col_put_print(
   WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end, WT_TXN_PRINTLOG_ARGS *args)
 {
     WT_DECL_RET;
-    uint32_t fileid;
+    uint64_t fileid;
     uint64_t recno;
     WT_ITEM value;
     WT_DECL_ITEM(escaped);
@@ -507,8 +507,8 @@ __wt_logop_col_put_print(
         return (__wt_fprintf(session, args->fs, " REDACTED"));
 
     WT_RET(__wt_fprintf(session, args->fs, " \"optype\": \"col_put\",\n"));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu32 ",\n", fileid));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx32 "\",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu64 ",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx64 "\",\n", fileid));
     WT_ERR(__wt_fprintf(session, args->fs, "        \"recno\": %" PRIu64 ",\n", recno));
     WT_ERR(__logrec_make_json_str(session, &escaped, &value));
     WT_ERR(__wt_fprintf(session, args->fs, "        \"value\": \"%s\"", (char *)escaped->mem));
@@ -528,7 +528,7 @@ err:
  *     Calculate size of col_remove struct.
  */
 static WT_INLINE size_t
-__wt_struct_size_col_remove(uint32_t fileid, uint64_t recno)
+__wt_struct_size_col_remove(uint64_t fileid, uint64_t recno)
 {
     return (__wt_vsize_uint(fileid) + __wt_vsize_uint(recno));
 }
@@ -539,7 +539,7 @@ __wt_struct_size_col_remove(uint32_t fileid, uint64_t recno)
  */
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
-__wt_struct_pack_col_remove(uint8_t **pp, uint8_t *end, uint32_t fileid, uint64_t recno)
+__wt_struct_pack_col_remove(uint8_t **pp, uint8_t *end, uint64_t fileid, uint64_t recno)
 {
     WT_RET(__pack_encode_uintAny(pp, end, fileid));
     WT_RET(__pack_encode_uintAny(pp, end, recno));
@@ -554,9 +554,9 @@ __wt_struct_pack_col_remove(uint8_t **pp, uint8_t *end, uint32_t fileid, uint64_
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_unpack_col_remove(
-  const uint8_t **pp, const uint8_t *end, uint32_t *fileidp, uint64_t *recnop)
+  const uint8_t **pp, const uint8_t *end, uint64_t *fileidp, uint64_t *recnop)
 {
-    __pack_decode_uintAny(pp, end, uint32_t, fileidp);
+    __pack_decode_uintAny(pp, end, uint64_t, fileidp);
     __pack_decode_uintAny(pp, end, uint64_t, recnop);
 
     return (0);
@@ -569,7 +569,7 @@ __wt_struct_unpack_col_remove(
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 int
 __wt_logop_col_remove_pack(
-  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint32_t fileid, uint64_t recno)
+  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint64_t fileid, uint64_t recno)
 {
     size_t size;
     uint8_t *buf, *end;
@@ -594,7 +594,7 @@ __wt_logop_col_remove_pack(
  */
 int
 __wt_logop_col_remove_unpack(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
-  uint32_t *fileidp, uint64_t *recnop)
+  uint64_t *fileidp, uint64_t *recnop)
 {
     WT_DECL_RET;
     uint32_t optype, size;
@@ -631,7 +631,7 @@ int
 __wt_logop_col_remove_print(
   WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end, WT_TXN_PRINTLOG_ARGS *args)
 {
-    uint32_t fileid;
+    uint64_t fileid;
     uint64_t recno;
 
     WT_RET(__wt_logop_col_remove_unpack(session, pp, end, &fileid, &recno));
@@ -640,8 +640,8 @@ __wt_logop_col_remove_print(
         return (__wt_fprintf(session, args->fs, " REDACTED"));
 
     WT_RET(__wt_fprintf(session, args->fs, " \"optype\": \"col_remove\",\n"));
-    WT_RET(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu32 ",\n", fileid));
-    WT_RET(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx32 "\",\n", fileid));
+    WT_RET(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu64 ",\n", fileid));
+    WT_RET(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx64 "\",\n", fileid));
     WT_RET(__wt_fprintf(session, args->fs, "        \"recno\": %" PRIu64 "", recno));
     return (0);
 }
@@ -651,7 +651,7 @@ __wt_logop_col_remove_print(
  *     Calculate size of col_truncate struct.
  */
 static WT_INLINE size_t
-__wt_struct_size_col_truncate(uint32_t fileid, uint64_t start, uint64_t stop)
+__wt_struct_size_col_truncate(uint64_t fileid, uint64_t start, uint64_t stop)
 {
     return (__wt_vsize_uint(fileid) + __wt_vsize_uint(start) + __wt_vsize_uint(stop));
 }
@@ -663,7 +663,7 @@ __wt_struct_size_col_truncate(uint32_t fileid, uint64_t start, uint64_t stop)
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_pack_col_truncate(
-  uint8_t **pp, uint8_t *end, uint32_t fileid, uint64_t start, uint64_t stop)
+  uint8_t **pp, uint8_t *end, uint64_t fileid, uint64_t start, uint64_t stop)
 {
     WT_RET(__pack_encode_uintAny(pp, end, fileid));
     WT_RET(__pack_encode_uintAny(pp, end, start));
@@ -679,9 +679,9 @@ __wt_struct_pack_col_truncate(
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_unpack_col_truncate(
-  const uint8_t **pp, const uint8_t *end, uint32_t *fileidp, uint64_t *startp, uint64_t *stopp)
+  const uint8_t **pp, const uint8_t *end, uint64_t *fileidp, uint64_t *startp, uint64_t *stopp)
 {
-    __pack_decode_uintAny(pp, end, uint32_t, fileidp);
+    __pack_decode_uintAny(pp, end, uint64_t, fileidp);
     __pack_decode_uintAny(pp, end, uint64_t, startp);
     __pack_decode_uintAny(pp, end, uint64_t, stopp);
 
@@ -695,7 +695,7 @@ __wt_struct_unpack_col_truncate(
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 int
 __wt_logop_col_truncate_pack(
-  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint32_t fileid, uint64_t start, uint64_t stop)
+  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint64_t fileid, uint64_t start, uint64_t stop)
 {
     size_t size;
     uint8_t *buf, *end;
@@ -720,7 +720,7 @@ __wt_logop_col_truncate_pack(
  */
 int
 __wt_logop_col_truncate_unpack(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
-  uint32_t *fileidp, uint64_t *startp, uint64_t *stopp)
+  uint64_t *fileidp, uint64_t *startp, uint64_t *stopp)
 {
     WT_DECL_RET;
     uint32_t optype, size;
@@ -757,7 +757,7 @@ int
 __wt_logop_col_truncate_print(
   WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end, WT_TXN_PRINTLOG_ARGS *args)
 {
-    uint32_t fileid;
+    uint64_t fileid;
     uint64_t start;
     uint64_t stop;
 
@@ -767,8 +767,8 @@ __wt_logop_col_truncate_print(
         return (__wt_fprintf(session, args->fs, " REDACTED"));
 
     WT_RET(__wt_fprintf(session, args->fs, " \"optype\": \"col_truncate\",\n"));
-    WT_RET(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu32 ",\n", fileid));
-    WT_RET(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx32 "\",\n", fileid));
+    WT_RET(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu64 ",\n", fileid));
+    WT_RET(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx64 "\",\n", fileid));
     WT_RET(__wt_fprintf(session, args->fs, "        \"start\": %" PRIu64 ",\n", start));
     WT_RET(__wt_fprintf(session, args->fs, "        \"stop\": %" PRIu64 "", stop));
     return (0);
@@ -779,7 +779,7 @@ __wt_logop_col_truncate_print(
  *     Calculate size of row_modify struct.
  */
 static WT_INLINE size_t
-__wt_struct_size_row_modify(uint32_t fileid, WT_ITEM *key, WT_ITEM *value)
+__wt_struct_size_row_modify(uint64_t fileid, WT_ITEM *key, WT_ITEM *value)
 {
     return (__wt_vsize_uint(fileid) + __wt_vsize_uint(key->size) + key->size + value->size);
 }
@@ -791,7 +791,7 @@ __wt_struct_size_row_modify(uint32_t fileid, WT_ITEM *key, WT_ITEM *value)
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_pack_row_modify(
-  uint8_t **pp, uint8_t *end, uint32_t fileid, WT_ITEM *key, WT_ITEM *value)
+  uint8_t **pp, uint8_t *end, uint64_t fileid, WT_ITEM *key, WT_ITEM *value)
 {
     WT_RET(__pack_encode_uintAny(pp, end, fileid));
     WT_RET(__pack_encode_WT_ITEM(pp, end, key));
@@ -807,9 +807,9 @@ __wt_struct_pack_row_modify(
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_unpack_row_modify(
-  const uint8_t **pp, const uint8_t *end, uint32_t *fileidp, WT_ITEM *keyp, WT_ITEM *valuep)
+  const uint8_t **pp, const uint8_t *end, uint64_t *fileidp, WT_ITEM *keyp, WT_ITEM *valuep)
 {
-    __pack_decode_uintAny(pp, end, uint32_t, fileidp);
+    __pack_decode_uintAny(pp, end, uint64_t, fileidp);
     __pack_decode_WT_ITEM(pp, end, keyp);
     __pack_decode_WT_ITEM_last(pp, end, valuep);
 
@@ -823,7 +823,7 @@ __wt_struct_unpack_row_modify(
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 int
 __wt_logop_row_modify_pack(
-  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint32_t fileid, WT_ITEM *key, WT_ITEM *value)
+  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint64_t fileid, WT_ITEM *key, WT_ITEM *value)
 {
     size_t size;
     uint8_t *buf, *end;
@@ -848,7 +848,7 @@ __wt_logop_row_modify_pack(
  */
 int
 __wt_logop_row_modify_unpack(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
-  uint32_t *fileidp, WT_ITEM *keyp, WT_ITEM *valuep)
+  uint64_t *fileidp, WT_ITEM *keyp, WT_ITEM *valuep)
 {
     WT_DECL_RET;
     uint32_t optype, size;
@@ -886,7 +886,7 @@ __wt_logop_row_modify_print(
   WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end, WT_TXN_PRINTLOG_ARGS *args)
 {
     WT_DECL_RET;
-    uint32_t fileid;
+    uint64_t fileid;
     WT_ITEM key;
     WT_ITEM value;
     WT_DECL_ITEM(escaped);
@@ -897,8 +897,8 @@ __wt_logop_row_modify_print(
         return (__wt_fprintf(session, args->fs, " REDACTED"));
 
     WT_RET(__wt_fprintf(session, args->fs, " \"optype\": \"row_modify\",\n"));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu32 ",\n", fileid));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx32 "\",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu64 ",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx64 "\",\n", fileid));
     WT_ERR(__logrec_make_json_str(session, &escaped, &key));
     WT_ERR(__wt_fprintf(session, args->fs, "        \"key\": \"%s\",\n", (char *)escaped->mem));
     if (FLD_ISSET(args->flags, WT_TXN_PRINTLOG_HEX)) {
@@ -924,7 +924,7 @@ err:
  *     Calculate size of row_put struct.
  */
 static WT_INLINE size_t
-__wt_struct_size_row_put(uint32_t fileid, WT_ITEM *key, WT_ITEM *value)
+__wt_struct_size_row_put(uint64_t fileid, WT_ITEM *key, WT_ITEM *value)
 {
     return (__wt_vsize_uint(fileid) + __wt_vsize_uint(key->size) + key->size + value->size);
 }
@@ -935,7 +935,7 @@ __wt_struct_size_row_put(uint32_t fileid, WT_ITEM *key, WT_ITEM *value)
  */
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
-__wt_struct_pack_row_put(uint8_t **pp, uint8_t *end, uint32_t fileid, WT_ITEM *key, WT_ITEM *value)
+__wt_struct_pack_row_put(uint8_t **pp, uint8_t *end, uint64_t fileid, WT_ITEM *key, WT_ITEM *value)
 {
     WT_RET(__pack_encode_uintAny(pp, end, fileid));
     WT_RET(__pack_encode_WT_ITEM(pp, end, key));
@@ -951,9 +951,9 @@ __wt_struct_pack_row_put(uint8_t **pp, uint8_t *end, uint32_t fileid, WT_ITEM *k
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_unpack_row_put(
-  const uint8_t **pp, const uint8_t *end, uint32_t *fileidp, WT_ITEM *keyp, WT_ITEM *valuep)
+  const uint8_t **pp, const uint8_t *end, uint64_t *fileidp, WT_ITEM *keyp, WT_ITEM *valuep)
 {
-    __pack_decode_uintAny(pp, end, uint32_t, fileidp);
+    __pack_decode_uintAny(pp, end, uint64_t, fileidp);
     __pack_decode_WT_ITEM(pp, end, keyp);
     __pack_decode_WT_ITEM_last(pp, end, valuep);
 
@@ -967,7 +967,7 @@ __wt_struct_unpack_row_put(
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 int
 __wt_logop_row_put_pack(
-  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint32_t fileid, WT_ITEM *key, WT_ITEM *value)
+  WT_SESSION_IMPL *session, WT_ITEM *logrec, uint64_t fileid, WT_ITEM *key, WT_ITEM *value)
 {
     size_t size;
     uint8_t *buf, *end;
@@ -992,7 +992,7 @@ __wt_logop_row_put_pack(
  */
 int
 __wt_logop_row_put_unpack(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
-  uint32_t *fileidp, WT_ITEM *keyp, WT_ITEM *valuep)
+  uint64_t *fileidp, WT_ITEM *keyp, WT_ITEM *valuep)
 {
     WT_DECL_RET;
     uint32_t optype, size;
@@ -1030,7 +1030,7 @@ __wt_logop_row_put_print(
   WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end, WT_TXN_PRINTLOG_ARGS *args)
 {
     WT_DECL_RET;
-    uint32_t fileid;
+    uint64_t fileid;
     WT_ITEM key;
     WT_ITEM value;
     WT_DECL_ITEM(escaped);
@@ -1041,8 +1041,8 @@ __wt_logop_row_put_print(
         return (__wt_fprintf(session, args->fs, " REDACTED"));
 
     WT_RET(__wt_fprintf(session, args->fs, " \"optype\": \"row_put\",\n"));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu32 ",\n", fileid));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx32 "\",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu64 ",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx64 "\",\n", fileid));
     WT_ERR(__logrec_make_json_str(session, &escaped, &key));
     WT_ERR(__wt_fprintf(session, args->fs, "        \"key\": \"%s\",\n", (char *)escaped->mem));
     if (FLD_ISSET(args->flags, WT_TXN_PRINTLOG_HEX)) {
@@ -1068,7 +1068,7 @@ err:
  *     Calculate size of row_remove struct.
  */
 static WT_INLINE size_t
-__wt_struct_size_row_remove(uint32_t fileid, WT_ITEM *key)
+__wt_struct_size_row_remove(uint64_t fileid, WT_ITEM *key)
 {
     return (__wt_vsize_uint(fileid) + key->size);
 }
@@ -1079,7 +1079,7 @@ __wt_struct_size_row_remove(uint32_t fileid, WT_ITEM *key)
  */
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
-__wt_struct_pack_row_remove(uint8_t **pp, uint8_t *end, uint32_t fileid, WT_ITEM *key)
+__wt_struct_pack_row_remove(uint8_t **pp, uint8_t *end, uint64_t fileid, WT_ITEM *key)
 {
     WT_RET(__pack_encode_uintAny(pp, end, fileid));
     WT_RET(__pack_encode_WT_ITEM_last(pp, end, key));
@@ -1094,9 +1094,9 @@ __wt_struct_pack_row_remove(uint8_t **pp, uint8_t *end, uint32_t fileid, WT_ITEM
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_unpack_row_remove(
-  const uint8_t **pp, const uint8_t *end, uint32_t *fileidp, WT_ITEM *keyp)
+  const uint8_t **pp, const uint8_t *end, uint64_t *fileidp, WT_ITEM *keyp)
 {
-    __pack_decode_uintAny(pp, end, uint32_t, fileidp);
+    __pack_decode_uintAny(pp, end, uint64_t, fileidp);
     __pack_decode_WT_ITEM_last(pp, end, keyp);
 
     return (0);
@@ -1108,7 +1108,7 @@ __wt_struct_unpack_row_remove(
  */
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 int
-__wt_logop_row_remove_pack(WT_SESSION_IMPL *session, WT_ITEM *logrec, uint32_t fileid, WT_ITEM *key)
+__wt_logop_row_remove_pack(WT_SESSION_IMPL *session, WT_ITEM *logrec, uint64_t fileid, WT_ITEM *key)
 {
     size_t size;
     uint8_t *buf, *end;
@@ -1133,7 +1133,7 @@ __wt_logop_row_remove_pack(WT_SESSION_IMPL *session, WT_ITEM *logrec, uint32_t f
  */
 int
 __wt_logop_row_remove_unpack(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
-  uint32_t *fileidp, WT_ITEM *keyp)
+  uint64_t *fileidp, WT_ITEM *keyp)
 {
     WT_DECL_RET;
     uint32_t optype, size;
@@ -1171,7 +1171,7 @@ __wt_logop_row_remove_print(
   WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end, WT_TXN_PRINTLOG_ARGS *args)
 {
     WT_DECL_RET;
-    uint32_t fileid;
+    uint64_t fileid;
     WT_ITEM key;
     WT_DECL_ITEM(escaped);
 
@@ -1181,8 +1181,8 @@ __wt_logop_row_remove_print(
         return (__wt_fprintf(session, args->fs, " REDACTED"));
 
     WT_RET(__wt_fprintf(session, args->fs, " \"optype\": \"row_remove\",\n"));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu32 ",\n", fileid));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx32 "\",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu64 ",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx64 "\",\n", fileid));
     WT_ERR(__logrec_make_json_str(session, &escaped, &key));
     WT_ERR(__wt_fprintf(session, args->fs, "        \"key\": \"%s\"", (char *)escaped->mem));
     if (FLD_ISSET(args->flags, WT_TXN_PRINTLOG_HEX)) {
@@ -1201,7 +1201,7 @@ err:
  *     Calculate size of row_truncate struct.
  */
 static WT_INLINE size_t
-__wt_struct_size_row_truncate(uint32_t fileid, WT_ITEM *start, WT_ITEM *stop, uint32_t mode)
+__wt_struct_size_row_truncate(uint64_t fileid, WT_ITEM *start, WT_ITEM *stop, uint32_t mode)
 {
     return (__wt_vsize_uint(fileid) + __wt_vsize_uint(start->size) + start->size +
       __wt_vsize_uint(stop->size) + stop->size + __wt_vsize_uint(mode));
@@ -1214,7 +1214,7 @@ __wt_struct_size_row_truncate(uint32_t fileid, WT_ITEM *start, WT_ITEM *stop, ui
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
 __wt_struct_pack_row_truncate(
-  uint8_t **pp, uint8_t *end, uint32_t fileid, WT_ITEM *start, WT_ITEM *stop, uint32_t mode)
+  uint8_t **pp, uint8_t *end, uint64_t fileid, WT_ITEM *start, WT_ITEM *stop, uint32_t mode)
 {
     WT_RET(__pack_encode_uintAny(pp, end, fileid));
     WT_RET(__pack_encode_WT_ITEM(pp, end, start));
@@ -1230,10 +1230,10 @@ __wt_struct_pack_row_truncate(
  */
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 static WT_INLINE int
-__wt_struct_unpack_row_truncate(const uint8_t **pp, const uint8_t *end, uint32_t *fileidp,
+__wt_struct_unpack_row_truncate(const uint8_t **pp, const uint8_t *end, uint64_t *fileidp,
   WT_ITEM *startp, WT_ITEM *stopp, uint32_t *modep)
 {
-    __pack_decode_uintAny(pp, end, uint32_t, fileidp);
+    __pack_decode_uintAny(pp, end, uint64_t, fileidp);
     __pack_decode_WT_ITEM(pp, end, startp);
     __pack_decode_WT_ITEM(pp, end, stopp);
     __pack_decode_uintAny(pp, end, uint32_t, modep);
@@ -1247,7 +1247,7 @@ __wt_struct_unpack_row_truncate(const uint8_t **pp, const uint8_t *end, uint32_t
  */
 WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result))
 int
-__wt_logop_row_truncate_pack(WT_SESSION_IMPL *session, WT_ITEM *logrec, uint32_t fileid,
+__wt_logop_row_truncate_pack(WT_SESSION_IMPL *session, WT_ITEM *logrec, uint64_t fileid,
   WT_ITEM *start, WT_ITEM *stop, uint32_t mode)
 {
     size_t size;
@@ -1273,7 +1273,7 @@ __wt_logop_row_truncate_pack(WT_SESSION_IMPL *session, WT_ITEM *logrec, uint32_t
  */
 int
 __wt_logop_row_truncate_unpack(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
-  uint32_t *fileidp, WT_ITEM *startp, WT_ITEM *stopp, uint32_t *modep)
+  uint64_t *fileidp, WT_ITEM *startp, WT_ITEM *stopp, uint32_t *modep)
 {
     WT_DECL_RET;
     uint32_t optype, size;
@@ -1311,7 +1311,7 @@ __wt_logop_row_truncate_print(
   WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end, WT_TXN_PRINTLOG_ARGS *args)
 {
     WT_DECL_RET;
-    uint32_t fileid;
+    uint64_t fileid;
     WT_ITEM start;
     WT_ITEM stop;
     uint32_t mode;
@@ -1323,8 +1323,8 @@ __wt_logop_row_truncate_print(
         return (__wt_fprintf(session, args->fs, " REDACTED"));
 
     WT_RET(__wt_fprintf(session, args->fs, " \"optype\": \"row_truncate\",\n"));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu32 ",\n", fileid));
-    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx32 "\",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid\": %" PRIu64 ",\n", fileid));
+    WT_ERR(__wt_fprintf(session, args->fs, "        \"fileid-hex\": \"0x%" PRIx64 "\",\n", fileid));
     WT_ERR(__logrec_make_json_str(session, &escaped, &start));
     WT_ERR(__wt_fprintf(session, args->fs, "        \"start\": \"%s\",\n", (char *)escaped->mem));
     if (FLD_ISSET(args->flags, WT_TXN_PRINTLOG_HEX)) {

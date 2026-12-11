@@ -40,6 +40,9 @@ log file that value is an invalid LSN. For later log files the LSN indicates the
 of the previous file so that recovery can detect missing log records and holes in
 log files that appear at the end of a file.
 
+The most significant bit of a logged file ID marks diagnostic operations that
+recovery should skip.
+
 As described in @ref log_subsystem, multiple threads are writing records to the log
 in a lock free manner and multiple log buffer slots may be in flight at any given time.
 A hole can be generated in a log file if a buffer with a later LSN is written before

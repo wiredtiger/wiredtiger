@@ -20,7 +20,7 @@ __wti_rts_history_delete_hs(WT_SESSION_IMPL *session, WT_ITEM *key, wt_timestamp
     WT_DECL_ITEM(hs_key);
     WT_DECL_RET;
     WT_TIME_WINDOW *hs_tw;
-    uint32_t btree_id;
+    uint64_t btree_id;
     char ts_string[2][WT_TS_INT_STRING_SIZE];
     char tw_string[WT_TIME_STRING_SIZE];
     bool dryrun;
@@ -61,7 +61,7 @@ __wti_rts_history_delete_hs(WT_SESSION_IMPL *session, WT_ITEM *key, wt_timestamp
 
         if (!dryrun) {
             __wt_verbose_level_multi(session, WT_VERB_RECOVERY_RTS(session), WT_VERBOSE_DEBUG_3,
-              WT_RTS_VERB_TAG_HS_UPDATE_REMOVE "deleting history store update for btree_id=%" PRIu32
+              WT_RTS_VERB_TAG_HS_UPDATE_REMOVE "deleting history store update for btree_id=%" PRIu64
                                                "with update stop_timestamp=%s greater than "
                                                "stable_timestamp=%s, time_window=%s",
               btree_id, __wt_timestamp_to_string(hs_tw->stop_ts, ts_string[0]),
@@ -94,10 +94,10 @@ err:
  *     Wipe all history store updates for the btree (non-timestamped tables)
  */
 int
-__wti_rts_history_btree_hs_truncate(WT_SESSION_IMPL *session, uint32_t btree_id)
+__wti_rts_history_btree_hs_truncate(WT_SESSION_IMPL *session, uint64_t btree_id)
 {
     __wt_verbose_multi(session, WT_VERB_RECOVERY_RTS(session),
-      WT_RTS_VERB_TAG_HS_TRUNCATING "truncating history store entries for tree with id=%u",
+      WT_RTS_VERB_TAG_HS_TRUNCATING "truncating history store entries for tree with id=%" PRIu64,
       btree_id);
 
     if (!S2C(session)->rts->dryrun)
@@ -106,8 +106,8 @@ __wti_rts_history_btree_hs_truncate(WT_SESSION_IMPL *session, uint32_t btree_id)
     WT_RTS_STAT_CONN_DATA_INCR(session, cache_hs_btree_truncate);
 
     __wt_verbose_multi(session, WT_VERB_RECOVERY_RTS(session),
-      WT_RTS_VERB_TAG_HS_TRUNCATED
-      "Rollback to stable has truncated records for btree=%u from the history store",
+      WT_RTS_VERB_TAG_HS_TRUNCATED "Rollback to stable has truncated records for btree=%" PRIu64
+                                   " from the history store",
       btree_id);
 
     return (0);

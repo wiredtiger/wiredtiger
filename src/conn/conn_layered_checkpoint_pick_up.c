@@ -679,7 +679,7 @@ __disagg_check_meta_identity(WT_SESSION_IMPL *session, const char *uri, const WT
  * checkpoint, collected as the walk over the local and shared metadata passes each entry.
  */
 typedef struct {
-    uint32_t *ids;
+    uint64_t *ids;
     size_t allocated;
     size_t count;
     bool have_new_stable_id; /* At least one id was adopted from the shared metadata. */
@@ -691,7 +691,7 @@ typedef struct {
  */
 static int
 __disagg_stable_btree_ids_append(
-  WT_SESSION_IMPL *session, WT_DISAGG_STABLE_BTREE_IDS *stable_btree_ids, uint32_t id)
+  WT_SESSION_IMPL *session, WT_DISAGG_STABLE_BTREE_IDS *stable_btree_ids, uint64_t id)
 {
     WT_RET(__wt_realloc_def(
       session, &stable_btree_ids->allocated, stable_btree_ids->count + 1, &stable_btree_ids->ids));
@@ -714,7 +714,7 @@ __disagg_stable_btree_ids_add(WT_SESSION_IMPL *session,
         return (0);
 
     WT_RET(__wt_config_getones(session, value, "id", &id_val));
-    return (__disagg_stable_btree_ids_append(session, stable_btree_ids, (uint32_t)id_val.val));
+    return (__disagg_stable_btree_ids_append(session, stable_btree_ids, (uint64_t)id_val.val));
 }
 
 /*
@@ -836,7 +836,7 @@ __disagg_file_entry_reconcile(WT_SESSION_IMPL *session, const char *key, const c
 
     /* Applying a checkpoint moves an entry's checkpoint forward, never its id. */
     if (__wt_btree_entry_is_shared(session, key, md_copy))
-        WT_RET(__disagg_stable_btree_ids_append(session, stable_btree_ids, (uint32_t)md_id.val));
+        WT_RET(__disagg_stable_btree_ids_append(session, stable_btree_ids, (uint64_t)md_id.val));
 
     entry->md_value = md_copy;
     return (0);
@@ -1017,7 +1017,7 @@ __disagg_check_stable_btree_ids(
 {
     WT_CURSOR *md_cursor;
     WT_DECL_RET;
-    uint32_t dup_id;
+    uint64_t dup_id;
     char *first_uri, *second_uri;
 
     md_cursor = NULL;
@@ -1035,7 +1035,7 @@ __disagg_check_stable_btree_ids(
     WT_ERR(__wt_metadata_cursor_open(session, NULL, &md_cursor));
     WT_ERR(__wt_metadata_stable_uris_for_id(session, md_cursor, dup_id, &first_uri, &second_uri));
     WT_ERR_PANIC(session, EINVAL,
-      "checkpoint pickup would leave btree ID %" PRIu32
+      "checkpoint pickup would leave btree ID %" PRIu64
       " shared by \"%s\" and \"%s\" in the local metadata",
       dup_id, first_uri, second_uri);
 
@@ -2111,7 +2111,7 @@ __disagg_pick_up_checkpoint(
 
     __wt_verbose_debug2(session, WT_VERB_DISAGGREGATED_STORAGE,
       "Picking up disaggregated storage checkpoint: metadata_lsn=%" PRIu64 ", timestamp=%" PRIu64
-      " %s, oldest_timestamp=%" PRIu64 " %s, schema_epoch=%" PRIu64 " %s, largest_file_id=%" PRIu32
+      " %s, oldest_timestamp=%" PRIu64 " %s, schema_epoch=%" PRIu64 " %s, largest_file_id=%" PRIu64
       ", root=\"%.*s\"",
       ckpt_meta->metadata_lsn, metadata.checkpoint_timestamp,
       __wt_timestamp_to_string(metadata.checkpoint_timestamp, ts_string[0]),

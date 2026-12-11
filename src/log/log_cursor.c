@@ -89,7 +89,7 @@ err:
  */
 static int
 __curlog_op_read(
-  WT_SESSION_IMPL *session, WTI_CURSOR_LOG *cl, uint32_t optype, uint32_t opsize, uint32_t *fileid)
+  WT_SESSION_IMPL *session, WTI_CURSOR_LOG *cl, uint32_t optype, uint32_t opsize, uint64_t *fileid)
 {
     WT_ITEM key, value;
     uint64_t recno;
@@ -148,8 +148,8 @@ __curlog_kv(WT_SESSION_IMPL *session, WT_CURSOR *cursor)
 {
     WTI_CURSOR_LOG *cl;
     WT_DECL_RET;
-    uint64_t raw;
-    uint32_t fileid, key_count, opsize, optype;
+    uint64_t fileid, raw;
+    uint32_t key_count, opsize, optype;
 
     cl = (WTI_CURSOR_LOG *)cursor;
     /* Temporarily turn off raw so we can do direct cursor operations. */
@@ -181,9 +181,13 @@ __curlog_kv(WT_SESSION_IMPL *session, WT_CURSOR *cursor)
      * The log cursor sets the LSN and step count as the cursor key and log record related data in
      * the value. The data in the value contains any operation key/value that was in the log record.
      */
+    fileid &= ~WT_LOG_FILE_ID_IGNORE;
+    if (fileid > UINT32_MAX)
+        WT_ERR_MSG(session, ERANGE, "file ID %" PRIu64 " exceeds the log cursor range", fileid);
     __wt_cursor_set_key(
       cursor, __wt_lsn_file(cl->cur_lsn), __wt_lsn_offset(cl->cur_lsn), key_count);
-    __wt_cursor_set_value(cursor, cl->txnid, cl->rectype, optype, fileid, cl->opkey, cl->opvalue);
+    __wt_cursor_set_value(
+      cursor, cl->txnid, cl->rectype, optype, (uint32_t)fileid, cl->opkey, cl->opvalue);
 
 err:
     F_SET(cursor, raw);

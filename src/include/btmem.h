@@ -253,7 +253,7 @@ struct __wt_ovfl_reuse {
 #else
 #define WT_HS_COMPRESSOR "none"
 #endif
-#define WT_HS_KEY_FORMAT WT_UNCHECKED_STRING(IuQQ)
+#define WT_HS_KEY_FORMAT WT_UNCHECKED_STRING(QuQQ)
 #define WT_HS_VALUE_FORMAT WT_UNCHECKED_STRING(QQQu)
 /* Disable logging for history store in the metadata. */
 #define WT_HS_CONFIG_COMMON                                            \

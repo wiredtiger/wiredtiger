@@ -266,7 +266,7 @@ __verify_unique_internal(WT_SESSION_IMPL *session, WT_CURSOR *cursor)
     char *second_uri = NULL;
     size_t allocated = 0;
     size_t count = 0;
-    uint32_t *ids = NULL;
+    uint64_t *ids = NULL;
 
     while ((ret = cursor->next(cursor)) == 0) {
         const char *key, *value;
@@ -278,15 +278,15 @@ __verify_unique_internal(WT_SESSION_IMPL *session, WT_CURSOR *cursor)
         WT_CONFIG_ITEM id_val;
         WT_ERR(__wt_config_getones(session, value, "id", &id_val));
         WT_ERR(__wt_realloc_def(session, &allocated, count + 1, &ids));
-        ids[count++] = (uint32_t)id_val.val;
+        ids[count++] = (uint64_t)id_val.val;
     }
     WT_ERR_NOTFOUND_OK(ret, false);
 
-    uint32_t dup_id;
+    uint64_t dup_id;
     if (__wt_metadata_btree_ids_find_duplicate(ids, count, &dup_id)) {
         WT_ERR(__wt_metadata_stable_uris_for_id(session, cursor, dup_id, &first_uri, &second_uri));
         __wt_verbose_error(session, WT_VERB_VERIFY,
-          "metadata corruption: btree ID %" PRIu32 " is shared by %s and %s", dup_id, first_uri,
+          "metadata corruption: btree ID %" PRIu64 " is shared by %s and %s", dup_id, first_uri,
           second_uri);
         ret = WT_ERROR;
     }

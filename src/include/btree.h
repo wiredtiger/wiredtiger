@@ -96,9 +96,10 @@ typedef enum { /* Start position for eviction walk */
 } WT_EVICT_WALK_TYPE;
 
 /* An invalid btree file ID value. ID 0 is reserved for the metadata file. */
-#define WT_BTREE_ID_INVALID UINT32_MAX
+#define WT_BTREE_ID_INVALID UINT64_MAX
 
 #define WT_BTREE_ID_NAMESPACE_BITS 3
+#define WT_BTREE_ID_MAX_RAW ((uint64_t)INT64_MAX >> WT_BTREE_ID_NAMESPACE_BITS)
 #define WT_BTREE_ID_NAMESPACE_LOCAL 0   /* Namespace for regular local files */
 #define WT_BTREE_ID_NAMESPACE_SHARED 1  /* Namespace for regular shared files */
 #define WT_BTREE_ID_NAMESPACE_SPECIAL 2 /* Namespace for special shared files with fixed IDs */
@@ -158,7 +159,7 @@ struct __wt_btree {
     WT_COLLATOR *collator; /* Row-store comparator */
     int collator_owned;    /* The collator needs to be freed */
 
-    uint32_t id; /* File ID, for logging */
+    uint64_t id; /* File ID, for logging */
 
     uint32_t allocsize;             /* Allocation size */
     wt_shared uint32_t maxintlpage; /* Internal page max size */

@@ -150,7 +150,7 @@ __hs_verify_chain_close(
  */
 static int
 __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *ds_cbt,
-  uint32_t this_btree_id, wt_timestamp_t checkpoint_oldest_ts, wt_timestamp_t stable_timestamp,
+  uint64_t this_btree_id, wt_timestamp_t checkpoint_oldest_ts, wt_timestamp_t stable_timestamp,
   bool per_key_checks)
 {
     WT_DECL_ITEM(tmp);
@@ -159,8 +159,7 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
     WT_ITEM key;
     WT_TIME_WINDOW *hs_tw;
     wt_timestamp_t hs_start_ts;
-    uint64_t hs_counter;
-    uint32_t btree_id;
+    uint64_t btree_id, hs_counter;
     int cmp;
     char ts_string[2][WT_TS_INT_STRING_SIZE];
     bool check_data_store;
@@ -308,7 +307,7 @@ err:
  *     has never been checkpointed and there is nothing to verify against.
  */
 static int
-__hs_verify_cursor_open(WT_SESSION_IMPL *session, uint32_t btree_id, WT_CURSOR **hs_cursorp)
+__hs_verify_cursor_open(WT_SESSION_IMPL *session, uint64_t btree_id, WT_CURSOR **hs_cursorp)
 {
     WT_BTREE *btree;
 
@@ -332,7 +331,7 @@ __hs_verify_cursor_open(WT_SESSION_IMPL *session, uint32_t btree_id, WT_CURSOR *
  */
 int
 __wt_hs_verify_one(
-  WT_SESSION_IMPL *session, uint32_t btree_id, wt_timestamp_t stable_timestamp, bool per_key_checks)
+  WT_SESSION_IMPL *session, uint64_t btree_id, wt_timestamp_t stable_timestamp, bool per_key_checks)
 {
     WT_CURSOR *hs_cursor;
     WT_CURSOR_BTREE ds_cbt;
@@ -393,8 +392,7 @@ __hs_verify(WT_SESSION_IMPL *session, uint32_t hs_id)
     WT_DECL_RET;
     WT_ITEM key;
     wt_timestamp_t checkpoint_oldest_ts, hs_start_ts;
-    uint64_t hs_counter;
-    uint32_t btree_id;
+    uint64_t btree_id, hs_counter;
     char *uri_data;
     const char *ds_checkpoint_name, *hs_checkpoint_name, *hs_uri;
     bool is_follower;
@@ -457,7 +455,7 @@ __hs_verify(WT_SESSION_IMPL *session, uint32_t hs_id)
         if ((ret = __wt_metadata_btree_id_to_uri(session, btree_id, &uri_data)) != 0) {
             F_SET_ATOMIC_32(conn, WT_CONN_DATA_CORRUPTION);
             WT_ERR_PANIC(session, ret,
-              "Unable to find btree id %" PRIu32
+              "Unable to find btree id %" PRIu64
               " in the metadata file for the associated key '%s'.",
               btree_id, __wt_buf_set_printable(session, key.data, key.size, false, buf));
         }

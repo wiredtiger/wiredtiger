@@ -802,8 +802,8 @@ __wt_disagg_put_checkpoint_meta(WT_SESSION_IMPL *session, const char *checkpoint
     WT_DECL_RET;
     WT_DISAGGREGATED_STORAGE *disagg;
     wt_timestamp_t oldest_timestamp;
-    uint64_t lsn;
-    uint32_t checksum, max_table_id;
+    uint64_t lsn, max_table_id;
+    uint32_t checksum;
     char *checkpoint_root_copy, ts_string[3][WT_TS_INT_STRING_SIZE];
 
     checkpoint_root_copy = NULL;
@@ -845,7 +845,7 @@ __wt_disagg_put_checkpoint_meta(WT_SESSION_IMPL *session, const char *checkpoint
         "timestamp=%" PRIx64 ",\n"
         "oldest_timestamp=%" PRIx64 ",\n"
         "schema_epoch=%" PRIx64 ",\n"
-        "largest_file_id=%" PRIu32 ",\n"
+        "largest_file_id=%" PRIu64 ",\n"
         "max_write_gen=%" PRIu64,
         WT_DISAGG_CHECKPOINT_TURTLE_VERSION, WT_DISAGG_CHECKPOINT_TURTLE_COMPATIBLE_VERSION,
         checkpoint_root_copy, checkpoint_timestamp, oldest_timestamp, schema_epoch, max_table_id,
@@ -892,7 +892,7 @@ __wt_disagg_put_checkpoint_meta(WT_SESSION_IMPL *session, const char *checkpoint
 
     __wt_verbose_debug2(session, WT_VERB_DISAGGREGATED_STORAGE,
       "Wrote disaggregated checkpoint metadata: lsn=%" PRIu64 ", timestamp=%" PRIu64
-      " %s, oldest_timestamp=%" PRIu64 " %s, schema_epoch=%" PRIu64 " %s, largest_file_id=%" PRIu32
+      " %s, oldest_timestamp=%" PRIu64 " %s, schema_epoch=%" PRIu64 " %s, largest_file_id=%" PRIu64
       ", checksum=%" PRIx32 ", root=\"%s\"",
       lsn, checkpoint_timestamp, __wt_timestamp_to_string(checkpoint_timestamp, ts_string[0]),
       oldest_timestamp, __wt_timestamp_to_string(oldest_timestamp, ts_string[1]), schema_epoch,
@@ -1049,11 +1049,16 @@ __disagg_parse_meta(WT_SESSION_IMPL *session, const WT_ITEM *meta_buf, WT_DISAGG
         } else if (WT_CONFIG_LIT_MATCH("largest_file_id", cfg_key)) {
             WT_ASSERT_ALWAYS(session, metadata->largest_file_id == 0,
               "Duplicate largest file entry in disaggregated storage metadata: "
-              "metadata->largest_file_id=%" PRIu32,
+              "metadata->largest_file_id=%" PRIu64,
               metadata->largest_file_id);
 
-            if (cfg_value.len > 0)
-                metadata->largest_file_id = (uint32_t)cfg_value.val;
+            if (cfg_value.len > 0) {
+                if (cfg_value.type != WT_CONFIG_ITEM_NUM || cfg_value.val < 0 ||
+                  (uint64_t)cfg_value.val > WT_BTREE_ID_MAX_RAW)
+                    WT_ERR_MSG(session, EINVAL, "Invalid largest_file_id: %.*s", (int)cfg_value.len,
+                      cfg_value.str);
+                metadata->largest_file_id = (uint64_t)cfg_value.val;
+            }
         } else if (WT_CONFIG_LIT_MATCH("max_write_gen", cfg_key)) {
             WT_ASSERT_ALWAYS(session, metadata->max_write_gen == 0,
               "Duplicate max write generation entry in disaggregated storage metadata: "

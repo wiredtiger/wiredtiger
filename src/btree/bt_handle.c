@@ -520,7 +520,9 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
 
     /* Get the file ID. */
     WT_RET(__wt_config_gets(session, cfg, "id", &cval));
-    btree->id = (uint32_t)cval.val;
+    if (cval.type != WT_CONFIG_ITEM_NUM || cval.val < 0)
+        WT_RET_MSG(session, EINVAL, "invalid file ID: %" PRId64, cval.val);
+    btree->id = (uint64_t)cval.val;
 
     /* Validate file types and check the data format plan. */
     WT_RET(__wt_config_gets(session, cfg, "key_format", &cval));
@@ -529,7 +531,14 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
         btree->type = BTREE_COL_VAR;
     else
         btree->type = BTREE_ROW;
-    WT_RET(__wt_strndup(session, cval.str, cval.len, &btree->key_format));
+    /* Legacy history store keys have the same packed representation. */
+    if (WT_CONFIG_LIT_MATCH("IuQQ", cval) &&
+      (WT_STREQ(btree->dhandle->name, WT_HS_URI) ||
+        WT_STREQ(btree->dhandle->name, WT_HS_URI_SHARED) ||
+        WT_PREFIX_MATCH(btree->dhandle->name, WT_HS_URI_SHARED "/")))
+        WT_RET(__wt_strdup(session, WT_HS_KEY_FORMAT, &btree->key_format));
+    else
+        WT_RET(__wt_strndup(session, cval.str, cval.len, &btree->key_format));
 
     WT_RET(__wt_config_gets(session, cfg, "value_format", &cval));
     WT_RET(__wt_struct_confchk(session, &cval));
