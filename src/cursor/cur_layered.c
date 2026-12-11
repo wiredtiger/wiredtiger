@@ -782,10 +782,7 @@ __clayered_leave(WTI_CURSOR_LAYERED *clayered)
         __cursor_leave(session);
         F_CLR(clayered, WTI_CLAYERED_ACTIVE);
 
-        /*
-         * An operation that ends with no constituent positioned resets them first, so a table
-         * cursor's release of the snapshot ran while this cursor still counted as active.
-         */
+        /* Release the snapshot once the last active cursor leaves, as __cursor_reset does. */
         if (session->ncursors == 0)
             __wt_txn_read_last(session);
     }
@@ -1199,6 +1196,17 @@ __clayered_constituent_needs_reset(const WT_CURSOR *c)
 }
 
 /*
+ * __clayered_parked_on_stable --
+ *     Return true if the cursor holds a key position on the stable cursor.
+ */
+static bool
+__clayered_parked_on_stable(WTI_CURSOR_LAYERED *clayered)
+{
+    return (F_ISSET(&clayered->iface, WT_CURSTD_KEY_INT) &&
+      clayered->current_cursor == clayered->stable_cursor);
+}
+
+/*
  * __clayered_can_advance_stable --
  *     Return true if the stable cursor can be advanced to a newer checkpoint at this time.
  */
@@ -1231,8 +1239,7 @@ __clayered_can_advance_stable(
      */
     txn_shared = WT_SESSION_TXN_SHARED(session);
     if (txn_shared != NULL && txn_shared->read_timestamp != WT_TS_NONE) {
-        if (F_ISSET(&clayered->iface, WT_CURSTD_KEY_INT) &&
-          clayered->current_cursor == clayered->stable_cursor &&
+        if (__clayered_parked_on_stable(clayered) &&
           clayered->read_timestamp != txn_shared->read_timestamp)
             return (false);
         return (true);
@@ -1245,8 +1252,7 @@ __clayered_can_advance_stable(
          * Don't advance while parked on the stable cursor: without a read timestamp, a newer
          * snapshot may not see the parked key in the newer checkpoint, losing the position.
          */
-        if (F_ISSET(&clayered->iface, WT_CURSTD_KEY_INT) &&
-          clayered->current_cursor == clayered->stable_cursor)
+        if (__clayered_parked_on_stable(clayered))
             return (false);
 
         /*

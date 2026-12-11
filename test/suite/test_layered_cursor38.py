@@ -46,7 +46,11 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
         ('forward', dict(forward=True)),
         ('backward', dict(forward=False)),
     ]
-    scenarios = make_scenarios(disagg_storages, directions)
+    removals = [
+        ('mirrored', dict(mirror=True)),
+        ('leader_only', dict(mirror=False)),
+    ]
+    scenarios = make_scenarios(disagg_storages, directions, removals)
 
     # Keys are named by rank in walk order, so one layout serves both directions.
     def key(self, rank):
@@ -76,10 +80,21 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
         self.write(self.session, items, ts)
         self.write(self.session_follow, items, ts)
 
+    # A removal of a key in the stable table, either also written on the follower or only on the
+    # leader so that the follower learns about it solely from the adopted checkpoint.
+    def remove_stable(self, items, ts):
+        self.write(self.session, items, ts)
+        if self.mirror:
+            self.write(self.session_follow, items, ts)
+
     def drain(self, step, cursor):
         ranks = []
-        while step() == 0:
+        while True:
+            ret = step()
+            if ret != 0:
+                break
             ranks.append(self.rank(cursor.get_key()))
+        self.assertEqual(ret, wiredtiger.WT_NOTFOUND)
         return ranks
 
     def setup_follower(self, stable_ranks):
@@ -120,11 +135,11 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
                                        '/conflict with a prepared update/')
             session.commit_transaction()
 
-            self.write_both([(delete_rank, None)], delete_ts)
+            self.remove_stable([(delete_rank, None)], delete_ts)
             self.adopt_leader_checkpoint(delete_ts)
 
             session.begin_transaction('read_timestamp=' + self.timestamp_str(read_ts))
-            if retry_first and not reverse:
+            if retry_first:
                 self.assertRaisesException(wiredtiger.WiredTigerError,
                                            lambda: self.step(cursor),
                                            '/conflict with a prepared update/')
@@ -152,6 +167,10 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
         self.check_stall_then_adopt([4, 6], [1, 5], [1], 4, 20, 30, [5, 6], [1],
                                     reverse=True, retry_first=False)
 
+    def test_stall_parked_stable_key_deleted_reverse_retry_first(self):
+        self.check_stall_then_adopt([4, 6], [1, 5], [1], 4, 20, 30, [5, 6], [1],
+                                    reverse=True, retry_first=True)
+
     # The stable key behind the stall is deleted at a timestamp the later read timestamp sees.
     def test_stall_delete_visible_at_later_read(self):
         self.check_stall_then_adopt([2, 6], [1, 5], [1, 2], 6, 35, 40, [5], [2, 1],
@@ -170,6 +189,50 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
         self.check_stall_then_adopt([2, 6], [1, 5], [1, 2], 2, 35, 40, [5, 6], [1],
                                     reverse=True, retry_first=False)
 
+    # A walk against its natural direction stalls on a prepared ingest key while parked on a stable
+    # key, that key is removed by an adopted checkpoint, and the walk resumes under a later read
+    # timestamp, optionally stalling again first.
+    def check_stall_walking_back(self, retry_first):
+        self.setup_follower([4, 6])
+        self.write_both([(1, 'ingest'), (5, 'ingest')], 20)
+
+        prep_session = self.conn_follow.open_session()
+        with closing(prep_session.open_cursor(self.uri)) as prep_cursor:
+            prep_session.begin_transaction()
+            prep_cursor[self.key(3)] = 'prepared'
+        prep_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(25) +
+                                         ',prepared_id=' + self.prepared_id_str(1))
+
+        session = self.session_follow
+        with closing(session.open_cursor(self.uri)) as cursor:
+            session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
+            for rank in (6, 5, 4):
+                self.assertEqual(self.step_back(cursor), 0)
+                self.assertEqual(self.rank(cursor.get_key()), rank)
+            self.assertRaisesException(wiredtiger.WiredTigerError, lambda: self.step_back(cursor),
+                                       '/conflict with a prepared update/')
+            session.commit_transaction()
+
+            self.remove_stable([(4, None)], 35)
+            self.adopt_leader_checkpoint(35)
+
+            session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
+            if retry_first:
+                self.assertRaisesException(wiredtiger.WiredTigerError,
+                                           lambda: self.step_back(cursor),
+                                           '/conflict with a prepared update/')
+            prep_session.rollback_transaction()
+            prep_session.close()
+            actual = self.drain(lambda: self.step_back(cursor), cursor)
+            session.rollback_transaction()
+        self.assertEqual(actual, [1])
+
+    def test_stall_walking_back(self):
+        self.check_stall_walking_back(retry_first=False)
+
+    def test_stall_walking_back_retry_first(self):
+        self.check_stall_walking_back(retry_first=True)
+
     # A cursor left positioned on a stable key survives the transaction ending, the leader removing
     # that key and the follower adopting the resulting checkpoint, then stepping under a later read
     # timestamp that sees the removal.
@@ -184,10 +247,34 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
                 self.assertEqual(self.rank(cursor.get_key()), rank)
             session.commit_transaction()
 
-            self.write_both([(2, None)], 35)
+            self.remove_stable([(2, None)], 35)
             self.adopt_leader_checkpoint(35)
 
             session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
+            actual = self.drain(lambda: self.step(cursor), cursor)
+            session.rollback_transaction()
+        self.assertEqual(actual, [6])
+
+    # The first operation under the later read timestamp is a positioned update on the key the
+    # cursor is parked on, which does not step. The walk then continues from it.
+    def test_positioned_update_before_step(self):
+        self.setup_follower([2, 6])
+        self.write_both([(1, 'ingest')], 20)
+        session = self.session_follow
+        with closing(session.open_cursor(self.uri)) as cursor:
+            session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
+            for rank in (1, 2):
+                self.assertEqual(self.step(cursor), 0)
+                self.assertEqual(self.rank(cursor.get_key()), rank)
+            session.commit_transaction()
+
+            self.remove_stable([(2, None)], 35)
+            self.adopt_leader_checkpoint(35)
+
+            session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
+            cursor.set_value('updated')
+            self.assertEqual(cursor.update(), 0)
+            self.assertEqual(self.rank(cursor.get_key()), 2)
             actual = self.drain(lambda: self.step(cursor), cursor)
             session.rollback_transaction()
         self.assertEqual(actual, [6])
@@ -204,7 +291,7 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
             self.assertEqual(self.rank(cursor.get_key()), 1)
             session.commit_transaction()
 
-            self.write_both([(2, None)], 35)
+            self.remove_stable([(2, None)], 35)
             self.adopt_leader_checkpoint(35)
 
             session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
@@ -247,7 +334,7 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
                 self.assertEqual(self.rank(cursor.get_key()), rank)
             session.commit_transaction()
 
-            self.write_both([(2, None)], 35)
+            self.remove_stable([(2, None)], 35)
             self.adopt_leader_checkpoint(35)
 
             session.begin_transaction('read_timestamp=' + self.timestamp_str(32))
@@ -282,14 +369,12 @@ class test_layered_cursor38_snapshot(LayeredFastTruncateConfigMixin, wttest.Wire
     write = test_layered_cursor38.write
     setup_follower = test_layered_cursor38.setup_follower
 
-    def write_both(self, items, ts):
-        self.write(self.session, items, ts)
-        self.write(self.session_follow, items, ts)
-
     def find_nothing(self, cursor):
         if self.snapshot_op == 'walk':
-            while self.step(cursor) == 0:
-                pass
+            ret = self.step(cursor)
+            while ret == 0:
+                ret = self.step(cursor)
+            self.assertEqual(ret, wiredtiger.WT_NOTFOUND)
             return
         if self.snapshot_op == 'search_found':
             cursor.set_key(self.key(7))
