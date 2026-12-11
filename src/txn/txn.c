@@ -1685,7 +1685,7 @@ __txn_check_if_stable_has_moved_ahead_commit_ts(WT_SESSION_IMPL *session)
 static WT_INLINE bool
 __txn_stepdown_op_on_current_stable(WT_TXN_OP *op)
 {
-    return (WT_URI_IS_STABLE(op->btree->dhandle->name) &&
+    return (F_ISSET(op->btree, WT_BTREE_DISAGGREGATED) &&
       !__wt_btree_dhandle_is_outdated_disagg(op->btree->dhandle, op->btree));
 }
 
@@ -1701,7 +1701,7 @@ __txn_stepdown_has_ingest_op(WT_TXN *txn)
 
     for (i = 0, op = txn->mod; i < txn->mod_count; i++, op++)
         if (op->type != WT_TXN_OP_NONE && op->btree != NULL &&
-          WT_URI_IS_INGEST(op->btree->dhandle->name))
+          F_ISSET(op->btree, WT_BTREE_GARBAGE_COLLECT))
             return (true);
     return (false);
 }
