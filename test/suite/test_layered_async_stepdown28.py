@@ -173,49 +173,38 @@ class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestC
         self.write(60)
         self.assertEqual(self.step(cursor), 'conflict')
 
-    # Walk to the end, resolving the prepare at the first conflict. A second conflict after
-    # resolution would mean the walk is blocked on something else.
-    def walk(self, cursor):
-        outcomes = []
-        while True:
-            outcome = self.step(cursor)
-            outcomes.append(outcome)
-            if outcome == 'notfound':
-                return outcomes
-            if outcome == 'conflict':
-                self.assertIsNotNone(self.prepare_session,
-                    'the walk conflicted again after resolution')
-                if self.write_while_blocked:
-                    self.write_behind_blocked_key(cursor)
-                self.resolve()
-
-    # Key 50 comes first, and the conflict only when the walk reaches the prepared key.
-    def expected_walk(self):
-        expected = [(self.key(50), self.value(50))]
-        if self.ahead:
-            expected += ['conflict'] + [(self.key(r), self.value(r)) for r in (80, 90)]
-        return expected + ['notfound']
+    def check_step(self, cursor, rank):
+        self.assertEqual(self.step(cursor), (self.key(rank), self.value(rank)))
 
     def test_continue_past_repositioning_conflict(self):
         self.populate()
         cursor = self.session.open_cursor(self.uri)
         self.session.begin_transaction('read_timestamp=' + self.timestamp_str(35))
-        try:
-            self.enter_walk(self, cursor)
-            self.assertEqual((cursor.get_key(), cursor.get_value()),
-                (self.key(30), self.value(30)))
 
-            self.assertEqual(self.walk(cursor), self.expected_walk())
+        self.enter_walk(self, cursor)
+        self.assertEqual((cursor.get_key(), cursor.get_value()), (self.key(30), self.value(30)))
 
+        # The other constituent's next key comes first, before any conflict.
+        self.check_step(cursor, 50)
+
+        if self.ahead:
+            self.assertEqual(self.step(cursor), 'conflict')
             if self.write_while_blocked:
-                # The write is visible; the walk had already passed it.
-                cursor.set_key(self.key(60))
-                self.assertEqual(cursor.search(), 0)
-                self.assertEqual(cursor.get_value(), 'written')
-        finally:
-            self.session.rollback_transaction()
-            cursor.close()
+                self.write_behind_blocked_key(cursor)
             self.resolve()
+            for rank in (80, 90):
+                self.check_step(cursor, rank)
+
+        self.assertEqual(self.step(cursor), 'notfound')
+
+        if self.write_while_blocked:
+            # Continuing skipped the write, but it remains visible to this transaction.
+            cursor.set_key(self.key(60))
+            self.assertEqual(cursor.search(), 0)
+            self.assertEqual(cursor.get_value(), 'written')
+
+        # Resolve the prepared key that a behind-key walk never reached.
+        self.resolve()
 
 if __name__ == '__main__':
     wttest.run()
