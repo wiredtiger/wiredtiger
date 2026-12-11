@@ -71,8 +71,7 @@ err: {
 
 /*
  * __dlopen_handle --
- *     Open the DLL at the given path. If no path was given, open the current
- *     executable.
+ *     Open the DLL at the given path. If no path was given, open the current executable.
  */
 static int
 __dlopen_handle(WT_SESSION_IMPL *session, const char *path, void **handlep)
