@@ -1387,6 +1387,23 @@ __clayered_update_state(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
       clayered->read_timestamp != read_timestamp || clayered->txn_mod_count != txn_mod_count)
         __clayered_clear_iteration_context(clayered);
 
+    /*
+     * A walk ignoring prepared updates can park its alternate past an update that a prepared commit
+     * makes visible in the same snapshot. Sample before stepping so a commit racing the step still
+     * invalidates the cached position on the next call.
+     */
+    if (mode == WTI_CLAYERED_MODE_ITERATE && role == WTI_CLAYERED_ROLE_FOLLOWER &&
+      F_ISSET(session->txn, WT_TXN_IGNORE_PREPARE)) {
+        WT_TXN_GLOBAL *txn_global = &S2C(session)->txn_global;
+        __wt_spin_lock(session, &txn_global->prepared_commit_lock);
+        uint64_t prepared_commit_count = txn_global->prepared_commit_count;
+        __wt_spin_unlock(session, &txn_global->prepared_commit_lock);
+
+        if (clayered->prepared_commit_count != prepared_commit_count)
+            __clayered_clear_iteration_context(clayered);
+        clayered->prepared_commit_count = prepared_commit_count;
+    }
+
     clayered->snapshot_builds = snapshot_builds;
     clayered->read_timestamp = read_timestamp;
     clayered->last_role = role;

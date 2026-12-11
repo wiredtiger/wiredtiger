@@ -229,6 +229,9 @@ struct __wt_txn_global {
     /* Protects logging, checkpoints and transaction visibility. */
     WT_RWLOCK visibility_rwlock;
 
+    WT_SPINLOCK prepared_commit_lock; /* Protects the prepared commit count */
+    uint64_t prepared_commit_count;   /* Prepared write transactions committed on this node */
+
     /*
      * Protects the step-down timestamp and the step-down disaggregated schema epoch: writers set or
      * clear them together, readers sample the timestamp at transaction begin and check it when a

@@ -32,8 +32,8 @@ import wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from wtscenario import make_scenarios
 
-# A positioned follower walk that crosses a transaction boundary sees a commit or prepare made in
-# between, even when it lands between keys the walk has already passed through.
+# A positioned follower walk sees a commit or prepare across a transaction boundary, and a
+# prepared commit within the same ignore_prepare transaction.
 @disagg_test_class
 class test_layered_cursor37(wttest.WiredTigerTestCase):
     conn_config = 'disaggregated=(role="leader")'
@@ -45,8 +45,9 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
         ('backward', dict(forward=False, visited=[600, 400, 360], inserted=355)),
     ]
     resolutions = [
-        ('commit', dict(prepare=False)),
-        ('prepare', dict(prepare=True)),
+        ('commit', dict(resolution='commit')),
+        ('prepare', dict(resolution='prepare')),
+        ('prepared_commit', dict(resolution='prepared_commit')),
     ]
     scenarios = make_scenarios(disagg_storages, directions, resolutions)
 
@@ -56,20 +57,21 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
                 for key in keys:
                     cursor[key] = 'value'
 
-    # The intervening transaction either commits an insert or prepares a remove.
     def intervene(self, session):
         with closing(session.open_cursor(self.uri)) as cursor:
             session.begin_transaction()
-            if self.prepare:
+            if self.resolution == 'prepare':
                 cursor.set_key(350)
                 self.assertEqual(cursor.remove(), 0)
-                session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(30) +
-                                            ',prepared_id=' + self.prepared_id_str(1))
             else:
                 cursor[self.inserted] = 'value'
-                session.commit_transaction('commit_timestamp=' + self.timestamp_str(30))
+        if self.resolution == 'commit':
+            session.commit_transaction('commit_timestamp=' + self.timestamp_str(30))
+        else:
+            session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(30) +
+                                        ',prepared_id=' + self.prepared_id_str(1))
 
-    def test_new_snapshot_after_positioned_walk(self):
+    def test_positioned_walk_after_visibility_change(self):
         conn_follow = self.wiredtiger_open('follower', self.extensionsConfig() +
                                            ',create,statistics=(all),disaggregated=(role="follower")')
         session_follow = conn_follow.open_session()
@@ -78,22 +80,29 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
         self.write(self.session, [300, 340, 350, 360, 400], 10)
         self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(10))
         self.session.checkpoint()
-        self.disagg_advance_checkpoint(conn_follow)
+        self.disagg_advance_checkpoint_and_wait(conn_follow)
         self.write(session_follow, [100, 600], 20)
 
         other_session = conn_follow.open_session()
+        prepared_commit = self.resolution == 'prepared_commit'
+        if prepared_commit:
+            self.intervene(other_session)
         with closing(session_follow.open_cursor(self.uri)) as cursor:
             step = cursor.next if self.forward else cursor.prev
-            session_follow.begin_transaction()
+            session_follow.begin_transaction('ignore_prepare=true' if prepared_commit else None)
             for key in self.visited:
                 self.assertEqual(step(), 0)
                 self.assertEqual(cursor.get_key(), key)
 
-            # A read-only commit leaves the cursor positioned, and the next step builds a new
-            # snapshot that must see the intervening transaction.
-            session_follow.commit_transaction()
-            self.intervene(other_session)
-            if self.prepare:
+            if prepared_commit:
+                # The insert becomes readable before the next step, with the reader still open.
+                other_session.commit_transaction('commit_timestamp=' + self.timestamp_str(30) +
+                                                 ',durable_timestamp=' + self.timestamp_str(30))
+            else:
+                # A read-only commit leaves the cursor positioned for the next transaction.
+                session_follow.commit_transaction()
+                self.intervene(other_session)
+            if self.resolution == 'prepare':
                 self.assertRaisesException(wiredtiger.WiredTigerError, step,
                                            '/conflict with a prepared update/')
                 other_session.rollback_transaction()
@@ -102,3 +111,5 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
                 self.assertEqual(cursor.get_key(), self.inserted)
             self.assertEqual(step(), 0)
             self.assertEqual(cursor.get_key(), 350)
+            if prepared_commit:
+                session_follow.rollback_transaction()
