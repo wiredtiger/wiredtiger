@@ -70,38 +70,6 @@ err: {
 }
 
 /*
- * __resolve_absolute_path --
- *     Resolve a UTF-16 path to an absolute path.
- */
-static int
-__resolve_absolute_path(WT_SESSION_IMPL *session, const wchar_t *path, wchar_t **resultp)
-{
-    WT_DECL_RET;
-    *resultp = NULL;
-
-    /* Determine the required output buffer size. */
-    const DWORD size = GetFullPathNameW(path, 0, NULL, NULL);
-    if (size == 0)
-        return (__report_last_win32_error(session));
-
-    /* Allocate the buffer. */
-    wchar_t *full_path;
-    WT_RET(__wt_calloc_def(session, (size_t)size, &full_path));
-
-    /* Convert to an absolute path. */
-    const DWORD len = GetFullPathNameW(path, size, full_path, NULL);
-    if (len == 0)
-        WT_ERR(__report_last_win32_error(session));
-
-    *resultp = full_path;
-    return (0);
-
-err:
-    __wt_free(session, full_path);
-    return (ret);
-}
-
-/*
  * __dlopen_handle --
  *     Open the DLL at the given path. If no path was given, open the current
  *     executable.
@@ -114,20 +82,14 @@ __dlopen_handle(WT_SESSION_IMPL *session, const char *path, void **handlep)
     if (path == NULL)
         return (__get_current_exe_handle(session, handlep));
 
-    /* LoadLibraryExW requires the DLL path to be UTF-16 and absolute. */
     *handlep = NULL;
-    wchar_t *wide_path = NULL, *abs_path = NULL;
-    WT_ERR(__utf8_to_utf16(session, path, &wide_path));
-    WT_ERR(__resolve_absolute_path(session, wide_path, &abs_path));
+    wchar_t *wide_path;
+    WT_RET(__utf8_to_utf16(session, path, &wide_path));
 
-    *handlep = LoadLibraryExW(
-      abs_path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-
+    *handlep = LoadLibraryExW(wide_path, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (*handlep == NULL)
         ret = __report_last_win32_error(session);
 
-err:
-    __wt_free(session, abs_path);
     __wt_free(session, wide_path);
     return (ret);
 }
