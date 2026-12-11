@@ -1073,7 +1073,7 @@ conn_stats = [
     ##########################################
     # Verify statistics
     ##########################################
-    VerifyStat('verify_dsk_image_time', 'verify a single block as read from disk time (usecs)'),
+    VerifyStat('verify_dsk_image_time', 'verify disk image time (usecs)'),
     VerifyStat('verify_hs_time', 'history store verify time (usecs)'),
 
     ##########################################

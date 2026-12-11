@@ -4027,7 +4027,7 @@ static const char *const __stats_connection_desc[] = {
   "transaction: write transactions rolled back for straddling the step-down timestamp setting "
   "boundary",
   "verify: history store verify time (usecs)",
-  "verify: verify a single block as read from disk time (usecs)",
+  "verify: verify disk image time (usecs)",
 };
 
 int
