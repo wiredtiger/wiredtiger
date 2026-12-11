@@ -313,7 +313,7 @@ static const char *const __stats_dsrc_desc[] = {
   "cursor: cursor next calls that skip greater than or equal to 100 entries",
   "cursor: cursor next random calls that return an error",
   "cursor: cursor next raw key value batch calls",
-  "cursor: cursor next raw key value batch took layered cursor fast path",
+  "cursor: cursor next raw key value batch results returned from layered cursor fast path",
   "cursor: cursor next raw key value batch took slow path due to presence of blocked keys",
   "cursor: cursor next raw key value batch took slow path due to presence of ingest table",
   "cursor: cursor next raw key value batch took slow path due to presence of truncates",

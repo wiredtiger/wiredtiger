@@ -2419,9 +2419,13 @@ __clayered_next_raw_kv_batch_stable(
   WTI_CLAYERED_OP *op, WT_ITEM *keys, WT_ITEM *values, size_t count, size_t *returned_countp)
 {
     WT_CURSOR *stable = op->stable;
-    WT_RET(stable->next_raw_key_value_batch(stable, keys, values, count, returned_countp));
-
     WTI_CURSOR_LAYERED *clayered = op->clayered;
+    WT_DECL_RET;
+    ret = stable->next_raw_key_value_batch(stable, keys, values, count, returned_countp);
+    if (ret != 0 && ret != WT_PREPARE_CONFLICT)
+        WT_TRET(__clayered_reset_cursors(clayered, false));
+    WT_RET(ret);
+
     WT_SESSION_IMPL *session = CUR2S(clayered);
     const size_t nres = *returned_countp;
     WT_ASSERT(session, nres > 0);
@@ -2435,17 +2439,14 @@ __clayered_next_raw_kv_batch_stable(
     clayered->current_cursor = stable;
 
     WT_CURSOR *iface = &clayered->iface;
-    const WT_ITEM *last_key = keys == NULL ? &stable->key : &keys[nres - 1];
-    WT_ITEM_SET(iface->key, *last_key);
-    if (values != NULL)
+    WT_ITEM_SET(iface->key, keys == NULL ? stable->key : keys[nres - 1]);
+    if (values == NULL) {
         WT_ITEM_SET(iface->value, stable->value);
-    else {
-        WT_ITEM_SET(iface->value, stable->value);
-        __clayered_stable_read_value_stat(clayered, &iface->value);
         __clayered_decode_current(clayered, &iface->value);
-    }
+    } else
+        WT_ITEM_SET(iface->value, values[nres - 1]);
 
-    WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_stable_fastpath, count);
+    WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_stable_fastpath, nres);
 
     return (0);
 }
@@ -2471,8 +2472,6 @@ __clayered_next_raw_kv_batch(
     CURSOR_API_CHECK_SYSTEM_OVERLOAD(session, ret);
     __cursor_novalue(cursor);
     WT_ERR(__cursor_copy_release(cursor));
-    WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch);
-    WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_requested, count);
 
     *returned_countp = 0;
 
@@ -2483,7 +2482,6 @@ __clayered_next_raw_kv_batch(
     WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_ITERATE, false, &op));
 
     /* Check that the fast-truncate list is empty. */
-    layered = (WT_LAYERED_TABLE *)clayered->dhandle;
     __wt_readlock(session, &truncate_list->lock);
     has_truncates = !TAILQ_EMPTY(&truncate_list->qh);
     __wt_readunlock(session, &truncate_list->lock);
@@ -2501,6 +2499,8 @@ __clayered_next_raw_kv_batch(
             WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch_slow_truncates);
         if (has_blocked_key)
             WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch_slow_blocked_key);
+        WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch);
+        WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_requested, count);
 
         WT_ERR(__clayered_iterate_int(&op, WTI_CLAYERED_ITERATE_NEXT));
 
@@ -2515,12 +2515,12 @@ __clayered_next_raw_kv_batch(
             WT_ITEM_SET(values[0], cursor->value);
 
         *returned_countp = 1;
+        WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch_result);
     }
     F_CLR(iface, WT_CURSTD_KEY_SET | WT_CURSTD_VALUE_SET);
     F_SET(iface, WT_CURSTD_KEY_INT | WT_CURSTD_VALUE_INT);
 
     WT_STAT_CLAYERED_READ_CONSTITUENT_INCRV(session, clayered, layered_curs_next, *returned_countp);
-    WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_result, *returned_countp);
 
 err:
     __clayered_leave(clayered);

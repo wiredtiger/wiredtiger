@@ -10487,7 +10487,10 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
 #define	WT_STAT_DSRC_CURSOR_NEXT_RANDOM_ERROR		2286
 /*! cursor: cursor next raw key value batch calls */
 #define	WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH		2287
-/*! cursor: cursor next raw key value batch took layered cursor fast path */
+/*!
+ * cursor: cursor next raw key value batch results returned from layered
+ * cursor fast path
+ */
 #define	WT_STAT_DSRC_CURSOR_NEXT_RAW_KV_BATCH_STABLE_FASTPATH	2288
 /*!
  * cursor: cursor next raw key value batch took slow path due to presence

@@ -1257,7 +1257,7 @@ dsrc_stats = [
     CursorStat('cursor_next_raw_kv_batch_slow_blocked_key', 'cursor next raw key value batch took slow path due to presence of blocked keys'),
     CursorStat('cursor_next_raw_kv_batch_slow_ingest', 'cursor next raw key value batch took slow path due to presence of ingest table'),
     CursorStat('cursor_next_raw_kv_batch_slow_truncates', 'cursor next raw key value batch took slow path due to presence of truncates'),
-    CursorStat('cursor_next_raw_kv_batch_stable_fastpath', 'cursor next raw key value batch took layered cursor fast path'),
+    CursorStat('cursor_next_raw_kv_batch_stable_fastpath', 'cursor next raw key value batch results returned from layered cursor fast path'),
     CursorStat('cursor_prev', 'prev calls'),
     CursorStat('cursor_remove', 'remove calls'),
     CursorStat('cursor_remove_bytes', 'remove key bytes removed', 'size'),
