@@ -27,10 +27,7 @@
  */
 #include "test_util.h"
 
-#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
 #include <malloc.h>
-#define HAVE_ALLOCATED_BYTES 1
-#endif
 
 /*
  * Memory held by a scan of sparse index-like pages must stay near the cache size. Each leaf page
@@ -41,7 +38,6 @@
  */
 #define RECORDS_PER_CACHE_MB 62500
 
-#ifdef HAVE_ALLOCATED_BYTES
 #define KEEP_EVERY 13
 #define KEY_SIZE 300
 #define SAMPLE_INTERVAL 1000
@@ -60,7 +56,7 @@
 static size_t
 allocated_bytes(void)
 {
-#if __GLIBC_PREREQ(2, 33)
+#ifdef HAVE_MALLINFO2
     struct mallinfo2 info;
 
     info = mallinfo2();
@@ -184,7 +180,6 @@ get_stat(WT_SESSION *session, int stat)
     testutil_check(cursor->close(cursor));
     return (value);
 }
-#endif
 
 /*
  * main --
@@ -202,11 +197,6 @@ main(int argc, char *argv[])
     testutil_check(testutil_parse_opts(argc, argv, opts));
     testutil_recreate_dir(opts->home);
 
-#ifndef HAVE_ALLOCATED_BYTES
-    (void)printf("skipping: the allocator does not report allocated bytes\n");
-    testutil_cleanup(opts);
-    return (EXIT_SUCCESS);
-#else
     WT_CURSOR *cursor;
     WT_SESSION *session;
     size_t baseline, cache_size;
@@ -271,5 +261,4 @@ main(int argc, char *argv[])
 
     testutil_cleanup(opts);
     return (EXIT_SUCCESS);
-#endif
 }

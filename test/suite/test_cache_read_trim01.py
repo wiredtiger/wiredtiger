@@ -35,6 +35,7 @@ from wtscenario import make_scenarios
 
 # Small uncompressed pages stored in larger file blocks are copied into right-sized buffers when
 # they are read.
+@wttest.skip_for_hook("disagg", "disaggregated reads size their own page buffers")
 class test_cache_read_trim01(wttest.WiredTigerTestCase):
     uri = 'table:test_cache_read_trim01'
     value_size = 100
