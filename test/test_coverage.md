@@ -27,7 +27,6 @@
 |Cursors|Search Near|[test_bug008.py](../test/suite/test_bug008.py)
 |Cursors|Statistics|[test_stat03.py](../test/suite/test_stat03.py)
 |Encryption||[test_encrypt02.py](../test/suite/test_encrypt02.py)
-|Eviction||[test_cache_read_trim02.py](../test/suite/test_cache_read_trim02.py)
 |Eviction|Prepare|[test_prepare12.py](../test/suite/test_prepare12.py)
 |History Store||[test_hs09.py](../test/suite/test_hs09.py)
 |History Store|Eviction Checkpoint Interaction|[test_hs15.py](../test/suite/test_hs15.py)

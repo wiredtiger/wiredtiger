@@ -18,6 +18,14 @@ define_c_test(
 )
 
 define_c_test(
+    TARGET test_cache_read_trim
+    SOURCES cache_read_trim/main.c
+    DIR_NAME cache_read_trim
+    ARGUMENTS -h $<SHELL_PATH:$<TARGET_FILE_DIR:test_cache_read_trim>/WT_HOME> -n 6000000
+    DEPENDS "WT_POSIX"
+)
+
+define_c_test(
     TARGET test_config
     SOURCES config/main.c
     DIR_NAME config

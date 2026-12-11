@@ -173,8 +173,7 @@ class WiredTigerTestCase(abstract_test_case.AbstractWiredTigerTestCase):
     def globalSetup(command_line_vars, preserveFiles = False, removeAtStart = True, useTimestamp = False,
                     gdbSub = False, lldbSub = False, verbose = 1, builddir = None, dirarg = None,
                     longtest = False, extralongtest = False, zstdtest = False, ignoreStdout = False,
-                    printOutput = False, seedw = 0, seedz = 0, hookmgr = None, timeout = 0,
-                    largeworkloadtest = False):
+                    printOutput = False, seedw = 0, seedz = 0, hookmgr = None, timeout = 0):
         # Make a readonly view of the command line options passed in.
         # This view will be shared by all test cases.
         WiredTigerTestCase._command_line_vars = ReadonlySimpleNamespace(command_line_vars)
@@ -187,7 +186,6 @@ class WiredTigerTestCase(abstract_test_case.AbstractWiredTigerTestCase):
         WiredTigerTestCase._longtest = longtest
         WiredTigerTestCase._extralongtest = extralongtest
         WiredTigerTestCase._zstdtest = zstdtest
-        WiredTigerTestCase._largeworkloadtest = largeworkloadtest
         WiredTigerTestCase._concurrent = False
         WiredTigerTestCase._retriesAfterRollback = 0
         WiredTigerTestCase._testsRun = 0
@@ -1089,20 +1087,6 @@ def longtest(description):
         return func
     if not WiredTigerTestCase._longtest:
         return unittest.skip(description + ' (enable with --long)')
-    else:
-        return runit_decorator
-
-def largeworkloadtest(description):
-    """
-    Used as a function decorator, for example, @wttest.largeworkloadtest("description").
-    The decorator indicates that this test function runs a workload that is too large for the
-    regular suite, and should only be included when running with the --large-workload option.
-    The option is not implied by --long or --extra-long.
-    """
-    def runit_decorator(func):
-        return func
-    if not WiredTigerTestCase._largeworkloadtest:
-        return unittest.skip(description + ' (enable with --large-workload)')
     else:
         return runit_decorator
 
