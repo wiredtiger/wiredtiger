@@ -1221,11 +1221,11 @@ __btcur_seek_retain(WT_CURSOR_BTREE *cbt, bool next)
 }
 
 /*
- * __btcur_seek_wanted --
+ * __btcur_seek_requested_side --
  *     Return whether a record that compares to the seek key as given is on the requested side.
  */
 static WT_INLINE bool
-__btcur_seek_wanted(int cmp, bool next, bool inclusive)
+__btcur_seek_requested_side(int cmp, bool next, bool inclusive)
 {
     return ((cmp == 0 && inclusive) || (next && cmp > 0) || (!next && cmp < 0));
 }
@@ -1264,7 +1264,7 @@ __btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
     F_CLR(cursor, WT_CURSTD_KEY_SET);
 
     /* Read the landed record only if it is on the requested side of the key. */
-    if (__btcur_seek_wanted(cbt->compare, next, inclusive)) {
+    if (__btcur_seek_requested_side(cbt->compare, next, inclusive)) {
         ret = __wti_cursor_valid(cbt, &valid, true);
         if (ret == WT_PREPARE_CONFLICT) {
             WT_ERR(__btcur_seek_retain(cbt, next));
@@ -1326,7 +1326,7 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
         if (ret != 0 && ret != WT_PREPARE_CONFLICT)
             break;
         WT_ERR(__wt_compare(session, CUR2BT(cbt)->collator, &cursor->key, seek_key, &cmp));
-        if (__btcur_seek_wanted(cmp, next, inclusive))
+        if (__btcur_seek_requested_side(cmp, next, inclusive))
             break;
         F_CLR(cursor, WT_CURSTD_KEY_SET);
         WT_ERR(__wt_buf_set(session, &cursor->key, seek_key->data, seek_key->size));
