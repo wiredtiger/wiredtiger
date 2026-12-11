@@ -1414,6 +1414,8 @@ conn_dsrc_stats = [
     CacheStat('cache_read_leaf_delta', 'number of leaf pages read that had deltas attached'),
     CacheStat('cache_read_overflow', 'overflow pages read into cache'),
     CacheStat('cache_read_restored_tombstone_bytes', 'size of tombstones restored when reading a page'),
+    CacheStat('cache_read_trimmed', 'pages read into cache whose read buffer was trimmed to the page size'),
+    CacheStat('cache_read_trimmed_bytes', 'bytes released by trimming page read buffers', 'size'),
     CacheStat('cache_reverse_splits', 'reverse splits performed'),
     CacheStat('cache_reverse_splits_skipped_vlcs', 'reverse splits skipped because of VLCS namespace gap restrictions'),
     CacheStat('cache_scrub_restore', 'reconciled pages scrubbed and added back to the cache clean'),
