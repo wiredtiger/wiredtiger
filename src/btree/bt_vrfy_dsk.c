@@ -176,7 +176,7 @@ __wt_verify_dsk_image(WT_SESSION_IMPL *session, const char *tag, const WT_PAGE_H
               session, "%s page at %s has no data", __wt_page_type_string(dsk->type), tag);
         break;
     }
-    int ret;
+    WT_DECL_RET;
     switch (dsk->type) {
     case WT_PAGE_COL_INT:
         ret = __verify_dsk_col_int(&vi);
@@ -199,7 +199,7 @@ __wt_verify_dsk_image(WT_SESSION_IMPL *session, const char *tag, const WT_PAGE_H
     }
     uint64_t time_stop = __wt_clock(session);
     WT_STAT_CONN_INCRV(session, verify_dsk_image_time, WT_CLOCKDIFF_US(time_stop, time_start));
-    return ret;
+    return (ret);
 }
 
 /*
