@@ -39,13 +39,14 @@
  *
  * The record count sets the size of the workload, and the cache size scales with it.
  */
+#define RECORDS_PER_CACHE_MB 62500
+
+#ifdef HAVE_ALLOCATED_BYTES
 #define KEEP_EVERY 13
 #define KEY_SIZE 300
-#define RECORDS_PER_CACHE_MB 62500
 #define SAMPLE_INTERVAL 1000
 #define TABLE_URI "table:cache_read_trim"
 
-#ifdef HAVE_ALLOCATED_BYTES
 /*
  * allocated_bytes --
  *     Bytes currently allocated through malloc, including the allocator's per-block overhead and
@@ -91,7 +92,12 @@ allocated_growth(size_t baseline)
 /*
  * allocator_reports_usage --
  *     Whether the allocator accounts for small allocations, which it does not under a sanitizer.
- *     The buffers are allocated the way the page read path allocates them.
+ *
+ * The probe allocates the way WiredTiger allocates a page read buffer. The block read path sizes a
+ *     buffer with the buffer-init call, which grows it through the buffer-grow and realloc
+ *     routines, so the allocation reaches the allocator as a realloc of a null pointer. The probe
+ *     uses the same call, with blocks of the allocation size that the scan reads, and writes to
+ *     each buffer as a read does.
  */
 static bool
 allocator_reports_usage(WT_SESSION_IMPL *session)
