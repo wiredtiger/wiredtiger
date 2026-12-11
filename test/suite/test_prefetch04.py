@@ -145,37 +145,37 @@ class test_prefetch04(wttest.WiredTigerTestCase):
         self.assertEqual(c.next(), wiredtiger.WT_NOTFOUND)
         c.close()
 
-    # Pre-fetching on one cursor must not be starved by other cursors on the same session: a
-    # table of point lookups that always hit cache sits alongside a cold sequential scan, and
-    # each lookup would reset a session-wide read count before it reached the trigger.
+    # Point lookups that hit cache on another cursor in the same session must not stop a scan of an
+    # uncached table from pre-fetching, in either direction.
     def test_interference(self):
         cold, hot = 'file:cold', 'file:hot'
         self.populate(cold)
         self.populate(hot)
 
-        # Cold the cache, then warm only the point-lookup table, so every search on it is a
-        # cache hit while the scan table reads from disk.
-        self.reopen_conn('.', self.conn_config)
-        session = self.conn.open_session()
-        self.scan(session, hot, None)
-        queued_before = self.stat(wiredtiger.stat.conn.prefetch_pages_queued)
+        for backward in (False, True):
+            # Reopen to empty the cache, then warm only the lookup table, so every lookup is a cache
+            # hit while the scan reads from disk.
+            self.reopen_conn('.', self.conn_config)
+            session = self.conn.open_session()
+            self.scan(session, hot, None)
+            queued_before = self.stat(wiredtiger.stat.conn.prefetch_pages_queued)
 
-        scan_c = session.open_cursor(cold, None, self.ENABLED)
-        hot_c = session.open_cursor(hot)
-        while scan_c.next() == 0:
-            hot_c.set_key(1)
-            hot_c.search()
-            hot_c.reset()
-        scan_c.close()
-        hot_c.close()
-        session.close()
+            scan_c = session.open_cursor(cold, None, self.ENABLED)
+            hot_c = session.open_cursor(hot)
+            step = scan_c.prev if backward else scan_c.next
+            while step() == 0:
+                hot_c.set_key(1)
+                self.assertEqual(hot_c.search(), 0)
+                hot_c.reset()
+            scan_c.close()
+            hot_c.close()
+            session.close()
 
-        self.assertGreater(self.stat(wiredtiger.stat.conn.prefetch_pages_queued), queued_before,
-            'interleaved cache hits starved the scan cursor of pre-fetching')
+            self.assertGreater(self.stat(wiredtiger.stat.conn.prefetch_pages_queued),
+                queued_before, f'lookups starved the scan of pre-fetching, backward={backward}')
 
-    # Two pre-fetching cursors on cold tables must not break each other's throttle: the state
-    # deciding whether to skip repeats from the same parent page is per cursor, so alternating
-    # scans still skip rather than re-walking every parent's whole child list.
+    # Two pre-fetching scans alternating on one session must each remember the parent page they
+    # last queued from, so they skip queueing its children again.
     def test_interference_throttle(self):
         left, right = 'file:left', 'file:right'
         self.populate(left)
