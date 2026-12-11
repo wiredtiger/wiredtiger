@@ -91,30 +91,28 @@ allocated_growth(size_t baseline)
 /*
  * allocator_reports_usage --
  *     Whether the allocator accounts for small allocations, which it does not under a sanitizer.
+ *     The buffers are allocated the way the page read path allocates them.
  */
 static bool
-allocator_reports_usage(void)
+allocator_reports_usage(WT_SESSION_IMPL *session)
 {
-    size_t baseline, i, nblocks;
+    WT_ITEM *bufs;
+    size_t baseline, i, nbufs;
     int64_t grown;
-    bool reports;
-    void **blocks;
 
-    /* The scan allocates small buffers, so probe with small allocations. */
-    nblocks = (32 * WT_MEGABYTE) / (4 * WT_KILOBYTE);
-    blocks = dcalloc(nblocks, sizeof(void *));
+    nbufs = (32 * WT_MEGABYTE) / (4 * WT_KILOBYTE);
+    bufs = dcalloc(nbufs, sizeof(WT_ITEM));
     baseline = allocated_bytes();
-    for (i = 0; i < nblocks; ++i) {
-        blocks[i] = dmalloc(4 * WT_KILOBYTE);
-        memset(blocks[i], 0, 4 * WT_KILOBYTE);
+    for (i = 0; i < nbufs; ++i) {
+        testutil_check(__wt_buf_init(session, &bufs[i], 4 * WT_KILOBYTE));
+        memset(bufs[i].mem, 0, bufs[i].memsize);
     }
     grown = allocated_growth(baseline);
-    for (i = 0; i < nblocks; ++i)
-        free(blocks[i]);
-    free(blocks);
+    for (i = 0; i < nbufs; ++i)
+        __wt_buf_free(session, &bufs[i]);
+    free(bufs);
 
-    reports = grown >= (int64_t)(16 * WT_MEGABYTE);
-    return (reports);
+    return (grown >= (int64_t)(nbufs * 4 * WT_KILOBYTE / 10 * 9));
 }
 
 /*
@@ -213,12 +211,19 @@ main(int argc, char *argv[])
     int64_t evicted, peak, trimmed;
     uint64_t count;
     char config[128];
+    bool reports;
 
-    if (!allocator_reports_usage()) {
+    /* Check the allocator with a connection that is closed before the workload starts. */
+    testutil_check(wiredtiger_open(opts->home, NULL, "create", &opts->conn));
+    testutil_check(opts->conn->open_session(opts->conn, NULL, NULL, &session));
+    reports = allocator_reports_usage((WT_SESSION_IMPL *)session);
+    testutil_check(opts->conn->close(opts->conn, NULL));
+    if (!reports) {
         (void)printf("skipping: the allocator does not report allocated bytes\n");
         testutil_cleanup(opts);
         return (EXIT_SUCCESS);
     }
+    testutil_recreate_dir(opts->home);
 
     cache_size = (opts->nrecords / RECORDS_PER_CACHE_MB) * WT_MEGABYTE;
     testutil_assert(cache_size > 0);
