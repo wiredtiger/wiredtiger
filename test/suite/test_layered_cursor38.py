@@ -26,7 +26,7 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_fast_truncate import LayeredFastTruncateConfigMixin
@@ -104,84 +104,105 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
         self.session.checkpoint()
         self.disagg_advance_checkpoint_and_wait(self.conn_follow)
 
-    # A walk stalls on a prepared ingest key, then a newer checkpoint that deletes the key stable
-    # is parked on is adopted. The walk resumes under a new transaction at a later read timestamp
-    # and neither skips nor repeats a key.
-    def check_stall_then_adopt(self, stable, ingest, visited, delete_rank, delete_ts,
+    # A follower transaction holding a prepared update on the key of rank 3. The yielded function
+    # rolls it back and closes its session; the session is closed on exit if that was not called.
+    @contextmanager
+    def prepared_ingest_key(self):
+        prep_session = self.conn_follow.open_session()
+        released = False
+
+        def release():
+            nonlocal released
+            prep_session.rollback_transaction()
+            prep_session.close()
+            released = True
+
+        try:
+            with closing(prep_session.open_cursor(self.uri)) as prep_cursor:
+                prep_session.begin_transaction()
+                prep_cursor[self.key(3)] = 'prepared'
+            prep_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(25) +
+                                             ',prepared_id=' + self.prepared_id_str(1))
+            yield release
+        finally:
+            if not released:
+                prep_session.close()
+
+    # A walk stalls on a prepared ingest key (rank 3, prepared at 25), then a newer checkpoint that
+    # deletes the key stable is parked on is adopted. The walk resumes under a new transaction at a
+    # later read timestamp and neither skips nor repeats a key.
+    #
+    # The stable table holds the stable ranks at 10 and the ingest table the ingest ranks at 20. The
+    # first walk reads at 30 and returns the visited ranks before it stalls. The leader removes
+    # delete_rank at delete_ts and the follower adopts that checkpoint. The resumed walk reads at
+    # read_ts and must return expect_forward, or expect_reverse when walking against its direction.
+    def check_stall_then_adopt(self, *, stable, ingest, visited, delete_rank, delete_ts,
                                read_ts, expect_forward, expect_reverse, reverse, retry_first):
         self.setup_follower(stable)
         self.write_both([(r, 'ingest') for r in ingest], 20)
 
-        prep_session = self.conn_follow.open_session()
-        with closing(prep_session.open_cursor(self.uri)) as prep_cursor:
-            prep_session.begin_transaction()
-            prep_cursor[self.key(3)] = 'prepared'
-        prep_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(25) +
-                                         ',prepared_id=' + self.prepared_id_str(1))
-
         session = self.session_follow
-        with closing(session.open_cursor(self.uri)) as cursor:
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
-            for rank in visited:
-                self.assertEqual(self.step(cursor), 0)
-                self.assertEqual(self.rank(cursor.get_key()), rank)
-            self.assertRaisesException(wiredtiger.WiredTigerError, lambda: self.step(cursor),
-                                       '/conflict with a prepared update/')
-            session.commit_transaction()
-
-            self.remove_stable([(delete_rank, None)], delete_ts)
-            self.adopt_leader_checkpoint(delete_ts)
-
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(read_ts))
-            if retry_first:
-                self.assertRaisesException(wiredtiger.WiredTigerError,
-                                           lambda: self.step(cursor),
+        with self.prepared_ingest_key() as release_prepared:
+            with closing(session.open_cursor(self.uri)) as cursor:
+                session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
+                for rank in visited:
+                    self.assertEqual(self.step(cursor), 0)
+                    self.assertEqual(self.rank(cursor.get_key()), rank)
+                self.assertRaisesException(wiredtiger.WiredTigerError, lambda: self.step(cursor),
                                            '/conflict with a prepared update/')
-            prep_session.rollback_transaction()
-            prep_session.close()
-            if reverse:
-                actual = self.drain(lambda: self.step_back(cursor), cursor)
-                expected = expect_reverse
-            else:
-                actual = self.drain(lambda: self.step(cursor), cursor)
-                expected = expect_forward
-            session.rollback_transaction()
+                session.commit_transaction()
+
+                self.remove_stable([(delete_rank, None)], delete_ts)
+                self.adopt_leader_checkpoint(delete_ts)
+
+                session.begin_transaction('read_timestamp=' + self.timestamp_str(read_ts))
+                if retry_first:
+                    self.assertRaisesException(wiredtiger.WiredTigerError,
+                                               lambda: self.step(cursor),
+                                               '/conflict with a prepared update/')
+                release_prepared()
+                if reverse:
+                    actual = self.drain(lambda: self.step_back(cursor), cursor)
+                    expected = expect_reverse
+                else:
+                    actual = self.drain(lambda: self.step(cursor), cursor)
+                    expected = expect_forward
+                session.rollback_transaction()
         self.assertEqual(actual, expected)
+
+    parked_deleted = dict(stable=[4, 6], ingest=[1, 5], visited=[1], delete_rank=4, delete_ts=20,
+                          read_ts=30, expect_forward=[5, 6], expect_reverse=[1])
+    later_read_delete = dict(stable=[2, 6], ingest=[1, 5], visited=[1, 2], delete_rank=6,
+                             delete_ts=35, read_ts=40, expect_forward=[5], expect_reverse=[2, 1])
+    returned_deleted = dict(stable=[2, 6], ingest=[1, 5], visited=[1, 2], delete_rank=2,
+                            delete_ts=35, read_ts=40, expect_forward=[5, 6], expect_reverse=[1])
 
     # The stable key parked on is deleted by the adopted checkpoint.
     def test_stall_parked_stable_key_deleted(self):
-        self.check_stall_then_adopt([4, 6], [1, 5], [1], 4, 20, 30, [5, 6], [1],
-                                    reverse=False, retry_first=False)
+        self.check_stall_then_adopt(**self.parked_deleted, reverse=False, retry_first=False)
 
     def test_stall_parked_stable_key_deleted_retry_first(self):
-        self.check_stall_then_adopt([4, 6], [1, 5], [1], 4, 20, 30, [5, 6], [1],
-                                    reverse=False, retry_first=True)
+        self.check_stall_then_adopt(**self.parked_deleted, reverse=False, retry_first=True)
 
     def test_stall_parked_stable_key_deleted_reverse(self):
-        self.check_stall_then_adopt([4, 6], [1, 5], [1], 4, 20, 30, [5, 6], [1],
-                                    reverse=True, retry_first=False)
+        self.check_stall_then_adopt(**self.parked_deleted, reverse=True, retry_first=False)
 
     def test_stall_parked_stable_key_deleted_reverse_retry_first(self):
-        self.check_stall_then_adopt([4, 6], [1, 5], [1], 4, 20, 30, [5, 6], [1],
-                                    reverse=True, retry_first=True)
+        self.check_stall_then_adopt(**self.parked_deleted, reverse=True, retry_first=True)
 
     # The stable key behind the stall is deleted at a timestamp the later read timestamp sees.
     def test_stall_delete_visible_at_later_read(self):
-        self.check_stall_then_adopt([2, 6], [1, 5], [1, 2], 6, 35, 40, [5], [2, 1],
-                                    reverse=False, retry_first=False)
+        self.check_stall_then_adopt(**self.later_read_delete, reverse=False, retry_first=False)
 
     def test_stall_delete_visible_at_later_read_reverse(self):
-        self.check_stall_then_adopt([2, 6], [1, 5], [1, 2], 6, 35, 40, [5], [2, 1],
-                                    reverse=True, retry_first=False)
+        self.check_stall_then_adopt(**self.later_read_delete, reverse=True, retry_first=False)
 
     # The last stable key returned before the stall is the one deleted.
     def test_stall_returned_stable_key_deleted(self):
-        self.check_stall_then_adopt([2, 6], [1, 5], [1, 2], 2, 35, 40, [5, 6], [1],
-                                    reverse=False, retry_first=False)
+        self.check_stall_then_adopt(**self.returned_deleted, reverse=False, retry_first=False)
 
     def test_stall_returned_stable_key_deleted_reverse(self):
-        self.check_stall_then_adopt([2, 6], [1, 5], [1, 2], 2, 35, 40, [5, 6], [1],
-                                    reverse=True, retry_first=False)
+        self.check_stall_then_adopt(**self.returned_deleted, reverse=True, retry_first=False)
 
     # A walk against its natural direction stalls on a prepared ingest key while parked on a stable
     # key, that key is removed by an adopted checkpoint, and the walk resumes under a later read
@@ -190,35 +211,29 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
         self.setup_follower([4, 6])
         self.write_both([(1, 'ingest'), (5, 'ingest')], 20)
 
-        prep_session = self.conn_follow.open_session()
-        with closing(prep_session.open_cursor(self.uri)) as prep_cursor:
-            prep_session.begin_transaction()
-            prep_cursor[self.key(3)] = 'prepared'
-        prep_session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(25) +
-                                         ',prepared_id=' + self.prepared_id_str(1))
-
         session = self.session_follow
-        with closing(session.open_cursor(self.uri)) as cursor:
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
-            for rank in (6, 5, 4):
-                self.assertEqual(self.step_back(cursor), 0)
-                self.assertEqual(self.rank(cursor.get_key()), rank)
-            self.assertRaisesException(wiredtiger.WiredTigerError, lambda: self.step_back(cursor),
-                                       '/conflict with a prepared update/')
-            session.commit_transaction()
-
-            self.remove_stable([(4, None)], 35)
-            self.adopt_leader_checkpoint(35)
-
-            session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
-            if retry_first:
+        with self.prepared_ingest_key() as release_prepared:
+            with closing(session.open_cursor(self.uri)) as cursor:
+                session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
+                for rank in (6, 5, 4):
+                    self.assertEqual(self.step_back(cursor), 0)
+                    self.assertEqual(self.rank(cursor.get_key()), rank)
                 self.assertRaisesException(wiredtiger.WiredTigerError,
                                            lambda: self.step_back(cursor),
                                            '/conflict with a prepared update/')
-            prep_session.rollback_transaction()
-            prep_session.close()
-            actual = self.drain(lambda: self.step_back(cursor), cursor)
-            session.rollback_transaction()
+                session.commit_transaction()
+
+                self.remove_stable([(4, None)], 35)
+                self.adopt_leader_checkpoint(35)
+
+                session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
+                if retry_first:
+                    self.assertRaisesException(wiredtiger.WiredTigerError,
+                                               lambda: self.step_back(cursor),
+                                               '/conflict with a prepared update/')
+                release_prepared()
+                actual = self.drain(lambda: self.step_back(cursor), cursor)
+                session.rollback_transaction()
         self.assertEqual(actual, [1])
 
     def test_stall_walking_back(self):
