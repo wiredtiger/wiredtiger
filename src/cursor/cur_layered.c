@@ -1946,30 +1946,6 @@ __wt_layered_truncate(WT_TRUNCATE_INFO *trunc_info)
 }
 
 /*
- * __clayered_step_past_uncommitted --
- *     With read-uncommitted isolation a concurrent insert can appear on the wrong side of the key
- *     after a seek: step past it, or report it if it is blocked. The seek result is updated with
- *     that of the last step.
- */
-static int
-__clayered_step_past_uncommitted(WTI_CLAYERED_OP *op, const WT_ITEM *key, WT_CURSOR *constituent,
-  bool forward, bool inclusive, int *seek_retp)
-{
-    WT_SESSION_IMPL *session = CUR2S(op->clayered);
-    int cmp;
-
-    while ((*seek_retp == 0 || *seek_retp == WT_PREPARE_CONFLICT) &&
-      __clayered_constituent_positioned(constituent)) {
-        WT_RET(__wt_compare(session, op->collator, &constituent->key, key, &cmp));
-        if (forward ? (inclusive ? cmp >= 0 : cmp > 0) : (inclusive ? cmp <= 0 : cmp < 0))
-            break;
-        WT_RET(*seek_retp);
-        *seek_retp = forward ? constituent->next(constituent) : constituent->prev(constituent);
-    }
-    return (0);
-}
-
-/*
  * __clayered_position_constituent_at --
  *     Position a constituent cursor at, or strictly past, a key in the walk direction. A blocked
  *     record keeps its position and joins the merge.
@@ -1978,7 +1954,6 @@ static int
 __clayered_position_constituent_at(
   WTI_CLAYERED_OP *op, const WT_ITEM *key, WT_CURSOR *constituent, bool forward, bool inclusive)
 {
-    WT_SESSION_IMPL *session = CUR2S(op->clayered);
     WT_DECL_RET;
 
     if (constituent == op->ingest)
@@ -1988,8 +1963,6 @@ __clayered_position_constituent_at(
 
     constituent->set_key(constituent, key);
     ret = __wti_curfile_seek(constituent, forward, inclusive);
-    if (session->txn->isolation == WT_ISO_READ_UNCOMMITTED)
-        WT_RET(__clayered_step_past_uncommitted(op, key, constituent, forward, inclusive, &ret));
 
     if (ret == WT_PREPARE_CONFLICT && __clayered_constituent_positioned(constituent))
         return (0);
