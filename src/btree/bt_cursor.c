@@ -1231,57 +1231,11 @@ __btcur_seek_wanted(int cmp, bool next, bool inclusive)
 }
 
 /*
- * __btcur_seek_step_uncommitted --
- *     Step from the landed record with read-uncommitted isolation. A concurrent insert between the
- *     search and the step can be visible on the other side of the seek key: step past it, and reset
- *     rather than keep a blocked position there.
+ * __btcur_seek --
+ *     Search for the seek key, then read the landed record or step from it.
  */
 static int
-__btcur_seek_step_uncommitted(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
-{
-    WT_CURSOR *cursor;
-    WT_DECL_ITEM(seek_key);
-    WT_DECL_RET;
-    WT_SESSION_IMPL *session;
-    int cmp;
-
-    cursor = &cbt->iface;
-    session = CUR2S(cbt);
-
-    /* Stepping replaces the cursor's key. */
-    WT_RET(__wt_scr_alloc(session, cursor->key.size, &seek_key));
-    WT_ERR(__wt_buf_set(session, seek_key, cursor->key.data, cursor->key.size));
-
-    for (;;) {
-        ret = next ? __wt_btcur_next(cbt, false) : __wt_btcur_prev(cbt, false);
-        if (ret != 0 && ret != WT_PREPARE_CONFLICT)
-            break;
-        WT_ERR(__wt_compare(session, CUR2BT(cbt)->collator, &cursor->key, seek_key, &cmp));
-        if (__btcur_seek_wanted(cmp, next, inclusive))
-            break;
-        if (ret == WT_PREPARE_CONFLICT) {
-            WT_ERR(__cursor_reset(cbt));
-            ret = WT_PREPARE_CONFLICT;
-            break;
-        }
-    }
-
-    if (0) {
-err:
-        WT_TRET(__cursor_reset(cbt));
-    }
-    __wt_scr_free(session, &seek_key);
-    return (ret);
-}
-
-/*
- * __wt_btcur_seek --
- *     Position a row-store cursor on the first visible record within the cursor's bounds at or past
- *     the cursor's key in a direction, never reading records on the other side. The key must be
- *     within the bounds. On a prepare conflict the cursor stays on the blocked record.
- */
-int
-__wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
+__btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
 {
     WT_CURSOR *cursor;
     WT_DECL_RET;
@@ -1332,12 +1286,58 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
      * The landed record is excluded or not visible, so step from it. A prepare conflict while
      * stepping leaves the cursor on the blocked record, so no retry setup is needed here.
      */
-    if (session->txn->isolation == WT_ISO_READ_UNCOMMITTED)
-        return (__btcur_seek_step_uncommitted(cbt, next, inclusive));
     return (next ? __wt_btcur_next(cbt, false) : __wt_btcur_prev(cbt, false));
 
 err:
     WT_TRET(__cursor_reset(cbt));
+    return (ret);
+}
+
+/*
+ * __wt_btcur_seek --
+ *     Position a row-store cursor on the first visible record within the cursor's bounds at or past
+ *     the cursor's key in a direction, never reading records on the other side. The key must be
+ *     within the bounds. On a prepare conflict the cursor stays on the blocked record.
+ */
+int
+__wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
+{
+    WT_CURSOR *cursor;
+    WT_DECL_ITEM(seek_key);
+    WT_DECL_RET;
+    WT_SESSION_IMPL *session;
+    int cmp;
+
+    cursor = &cbt->iface;
+    session = CUR2S(cbt);
+
+    if (session->txn->isolation != WT_ISO_READ_UNCOMMITTED)
+        return (__btcur_seek(cbt, next, inclusive));
+
+    /*
+     * With read-uncommitted isolation, a concurrent insert between the search and the step can be
+     * visible on the other side of the key. Search again: the search lands on the insert or beyond
+     * it, and the step moves past it without reading it.
+     */
+    WT_RET(__wt_scr_alloc(session, cursor->key.size, &seek_key));
+    WT_ERR(__wt_buf_set(session, seek_key, cursor->key.data, cursor->key.size));
+    for (;;) {
+        ret = __btcur_seek(cbt, next, inclusive);
+        if (ret != 0 && ret != WT_PREPARE_CONFLICT)
+            break;
+        WT_ERR(__wt_compare(session, CUR2BT(cbt)->collator, &cursor->key, seek_key, &cmp));
+        if (__btcur_seek_wanted(cmp, next, inclusive))
+            break;
+        F_CLR(cursor, WT_CURSTD_KEY_SET);
+        WT_ERR(__wt_buf_set(session, &cursor->key, seek_key->data, seek_key->size));
+        F_SET(cursor, WT_CURSTD_KEY_EXT);
+    }
+
+    if (0) {
+err:
+        WT_TRET(__cursor_reset(cbt));
+    }
+    __wt_scr_free(session, &seek_key);
     return (ret);
 }
 

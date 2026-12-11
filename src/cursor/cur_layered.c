@@ -1954,24 +1954,16 @@ static int
 __clayered_position_constituent_at(
   WTI_CLAYERED_OP *op, const WT_ITEM *key, WT_CURSOR *constituent, bool forward, bool inclusive)
 {
-    WT_DECL_RET;
-
     if (constituent == op->ingest)
         op->ingest_refreshed = true;
     else
         op->stable_refreshed = true;
 
     constituent->set_key(constituent, key);
-    ret = __wti_curfile_seek(constituent, forward, inclusive);
+    WT_RET_ERROR_OK(__wti_curfile_seek(constituent, forward, inclusive), WT_PREPARE_CONFLICT);
+    WT_ASSERT(CUR2S(op->clayered), __clayered_constituent_positioned(constituent));
 
-    if (ret == WT_PREPARE_CONFLICT && __clayered_constituent_positioned(constituent))
-        return (0);
-    WT_RET(ret);
-
-    /*
-     * If the constituent is stable, advance past the keys that fall inside a committed truncate
-     * range.
-     */
+    /* Advance readable stable keys past committed truncate ranges. */
     if (constituent == op->stable && F_ISSET(constituent, WT_CURSTD_KEY_INT))
         WT_RET(__clayered_reposition_truncate_iterate(op, constituent, forward));
 
