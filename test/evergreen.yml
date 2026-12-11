@@ -2803,6 +2803,17 @@ tasks:
         vars:
           unit_test_args: -v 2 --extra-long
 
+  # Large workloads that must not run with the rest of the Python suite.
+  - name: unit-test-large-workload
+    tags: ["python"]
+    depends_on:
+    - name: compile
+    commands:
+      - func: "fetch artifacts"
+      - func: "unit test"
+        vars:
+          unit_test_args: -v 2 --timeout 3600 --large-workload test_cache_read_trim02
+
   - name: unit-test-hook-disagg-leader-extra-long
     tags: ["python"]
     depends_on:
@@ -7413,6 +7424,8 @@ buildvariants:
     - name: spinlock-pthread-adaptive-test
       distros: ubuntu2004-large
     - name: long-test
+      distros: ubuntu2004-large
+    - name: unit-test-large-workload
       distros: ubuntu2004-large
     - name: unit-test-extra-long
       distros: ubuntu2004-large

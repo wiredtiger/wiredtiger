@@ -93,6 +93,7 @@ Options:\n\
   -S      | --seed               run with two seeds that generates random numbers, \n\
                                  format "seed1.seed2", seed1 or seed2 can\'t be zero\n\
   -z      | --zstd               run the zstd tests\n\
+  -lw     | --large-workload      run the large workload tests, which are not part of --long\n\
 \n\
 Variables, via name=value, default listed in brackets:\n\
   page_log=[palite]              the Page and Log interface (PALI) implementation used\n\
@@ -332,7 +333,7 @@ def error(exitval, prefix, msg):
 
 if __name__ == '__main__':
     # Turn numbers and ranges into test module names
-    preserve = timestamp = debug = dryRun = gdbSub = lldbSub = longtest = zstdtest = ignoreStdout = printOutput = extralongtest = False
+    preserve = timestamp = debug = dryRun = gdbSub = lldbSub = longtest = zstdtest = ignoreStdout = printOutput = extralongtest = largeworkloadtest = False
     removeAtStart = True
     asan = False
     parallel = 0
@@ -428,6 +429,9 @@ if __name__ == '__main__':
                 continue
             if option == '-zstd' or option == 'z':
                 zstdtest = True
+                continue
+            if option == '-large-workload' or option == 'lw':
+                largeworkloadtest = True
                 continue
             if option == '-noremove':
                 removeAtStart = False
@@ -621,7 +625,7 @@ if __name__ == '__main__':
     wttest.WiredTigerTestCase.globalSetup(command_line_vars, preserve, removeAtStart, timestamp,
                                           gdbSub, lldbSub, verbose, wt_builddir, dirarg, longtest,
                                           extralongtest, zstdtest, ignoreStdout, printOutput,
-                                          seedw, seedz, hookmgr, timeout)
+                                          seedw, seedz, hookmgr, timeout, largeworkloadtest)
 
     skipTests = []
     if skipFileForTests:
