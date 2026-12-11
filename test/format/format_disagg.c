@@ -349,6 +349,7 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     WT_SESSION *session;
     wt_timestamp_t stable_after, step_down_ts;
     uint64_t drain_polls;
+    u_int prepare_waiting;
     char config[128];
 
     memset(&sap, 0, sizeof(sap));
@@ -375,6 +376,26 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     }
 
     /*
+     * Collect prepared layered writes without stopping the workload. The wait is bounded because
+     * some configurations may not generate layered writes.
+     */
+    prepare_waiting = 0;
+    if (GV(OPS_PREPARE)) {
+        lock_writelock(session, &g.timestamp_lock);
+        g.stepdown_prepare_waiting = 0;
+        g.stepdown_hold_prepared = true;
+        lock_writeunlock(session, &g.timestamp_lock);
+        for (drain_polls = 0; drain_polls < 20; ++drain_polls) {
+            lock_readlock(session, &g.timestamp_lock);
+            prepare_waiting = g.stepdown_prepare_waiting;
+            lock_readunlock(session, &g.timestamp_lock);
+            if (prepare_waiting >= WT_MAX(1, GV(RUNS_THREADS) / 2))
+                break;
+            __wt_sleep(0, 100 * WT_THOUSAND);
+        }
+    }
+
+    /*
      * Write lock: prevents any new timestamp from being allocated while we capture step_down_ts,
      * bump g.timestamp past it, and notify WT. Holding the lock through the set_timestamp call
      * ensures WT begins enforcing the boundary before any new allocations are handed out. Threads
@@ -390,8 +411,12 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     g.timestamp += 2;
     testutil_snprintf(config, sizeof(config), "step_down_timestamp=%" PRIx64, step_down_ts);
     testutil_check(g.wts_conn->set_timestamp(g.wts_conn, config));
+    prepare_waiting = g.stepdown_prepare_waiting;
+    g.stepdown_hold_prepared = false;
     lock_writeunlock(session, &g.timestamp_lock);
 
+    if (GV(OPS_PREPARE))
+        track_msg("[stepdown] released %u prepared worker transactions", prepare_waiting);
     track_msg(
       "[stepdown] notified WT at ts=%" PRIu64 "; draining in-flight transactions", step_down_ts);
 
