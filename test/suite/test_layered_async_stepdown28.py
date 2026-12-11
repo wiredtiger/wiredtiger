@@ -63,7 +63,6 @@ def _enter_by_search_near(test, cursor):
 @disagg_test_class
 class test_layered_async_stepdown28(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     conn_config = 'statistics=(all),precise_checkpoint=true,' \
-        'debug_mode=(disagg_stepdown_prepare=true),' \
         'disaggregated=(role="leader",stepdown_write_mirroring=false)'
 
     directions = [
