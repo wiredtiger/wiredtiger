@@ -122,12 +122,6 @@ config_bool(
 )
 
 config_bool(
-    HAVE_UNITTEST
-    "Enable C++ Catch2 based WiredTiger unit tests"
-    DEFAULT OFF
-)
-
-config_bool(
     HAVE_UNITTEST_ASSERTS
     "Enable C++ Catch2 based WiredTiger unit tests. Special configuration for testing assertions"
     DEFAULT OFF
