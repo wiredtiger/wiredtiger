@@ -36,15 +36,26 @@ add_subdirectory(test/key_provider)
 # can add_dependencies on this target instead of maintaining their own per-consumer lists.
 add_custom_target(wiredtiger_ext)
 foreach(_ext
-        wiredtiger_lz4 wiredtiger_snappy wiredtiger_zlib wiredtiger_zstd
-        wiredtiger_reverse_collator wiredtiger_reverse_int_collator
-        wiredtiger_rotn wiredtiger_sodium
-        wiredtiger_palite
         wiredtiger_fail_fs
-        wiredtiger_key_provider)
+        wiredtiger_iaa
+        wiredtiger_key_provider
+        wiredtiger_lz4
+        wiredtiger_nop_compress
+        wiredtiger_nop_encrypt
+        wiredtiger_palite
+        wiredtiger_reverse_collator
+        wiredtiger_reverse_int_collator
+        wiredtiger_rotn
+        wiredtiger_snappy
+        wiredtiger_sodium
+        wiredtiger_zlib
+        wiredtiger_zstd)
     if(TARGET ${_ext})
         get_target_property(_type ${_ext} TYPE)
         if(_type STREQUAL "MODULE_LIBRARY")
+            if(WT_WIN)
+                target_sources(${_ext} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/windows_extension.def)
+            endif()
             add_dependencies(wiredtiger_ext ${_ext})
         endif()
     endif()

@@ -1,5 +1,5 @@
 set(sources "nop_compress.c")
-add_library(wiredtiger_nop_compress SHARED ${sources})
+add_library(wiredtiger_nop_compress MODULE ${sources})
 
 target_include_directories(
     wiredtiger_nop_compress
