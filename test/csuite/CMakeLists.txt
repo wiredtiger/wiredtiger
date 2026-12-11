@@ -21,6 +21,8 @@ define_c_test(
     TARGET test_cache_read_trim
     SOURCES cache_read_trim/main.c
     DIR_NAME cache_read_trim
+    # The malloc information call returns a structure.
+    FLAGS "$<$<C_COMPILER_ID:GNU>:-Wno-aggregate-return>"
     ARGUMENTS -h $<SHELL_PATH:$<TARGET_FILE_DIR:test_cache_read_trim>/WT_HOME> -n 6000000
     DEPENDS "WT_POSIX"
 )

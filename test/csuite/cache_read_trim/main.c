@@ -60,9 +60,6 @@
 static size_t
 allocated_bytes(void)
 {
-/* The malloc information is returned as a structure. */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Waggregate-return"
 #if __GLIBC_PREREQ(2, 33)
     struct mallinfo2 info;
 
@@ -75,7 +72,6 @@ allocated_bytes(void)
     info = mallinfo();
     return ((size_t)(unsigned int)info.uordblks + (size_t)(unsigned int)info.hblkhd);
 #endif
-#pragma GCC diagnostic pop
 }
 
 /*
