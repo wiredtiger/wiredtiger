@@ -84,11 +84,11 @@ def write_allowed(txn):
 # The default Weights() below are a balanced starting point; the tuned per-theme mixes live in
 # WORKLOAD_PROFILES and are what the suite actually runs.
 # FIXME-WT-18563: there is no modify op; add one, including modify on a just-removed slot.
-# FIXME-WT-17825: add prepared transactions once fixed (prepare misbehaves on the follower layered cursor).
-# FIXME-WT-19087: a layered cursor can report a prepare conflict while repositioning the alternate where
-# the reference does not (a premature conflict). The test counts these and abandons the prepared
-# state rather than failing, so only a wrong key or value, or a conflict the layered cursor misses,
-# fails the comparison. Remove the tolerance once fixed.
+# FIXME-WT-17825 FIXME-WT-19087: prepare misbehaves on the follower layered cursor: a layered cursor
+# can report a prepare conflict while repositioning the alternate where the reference does not (a
+# premature conflict). The test counts these and abandons the prepared state rather than failing, so
+# only a wrong key or value, or a conflict the layered cursor misses, fails the comparison. Remove
+# the tolerance once fixed.
 
 @dataclass(frozen=True)
 class TxnModeWeights:
