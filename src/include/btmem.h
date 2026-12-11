@@ -393,10 +393,16 @@ struct __wt_ovfl_track {
  */
 struct __wt_page_modify {
     /*
-     * When the page last went from clean to dirty. A tree only ever uses one of the fields: history
-     * store pages record the history store pass generation, where zero, also set by a split, is
-     * never a pass generation, so such a page is always written. All other pages record the first
-     * unwritten transaction ID (approximate).
+     * Recorded when the page goes from clean to dirty, so checkpoint can skip pages whose changes
+     * cannot be included. A tree only uses one of the two fields.
+     *
+     * Pages of trees other than the history store record the last_running (approximate). If that ID
+     * is larger than the checkpoint snapshot's maximum transaction ID, every change on the page is
+     * too new for the checkpoint, and the page can be skipped.
+     *
+     * For History store, checkpoint bumps the hs pass generation when history store pass starts
+     * after data store pass is completed. If a page's hs pass generation is equal to that
+     * generation, the page was first dirtied after the pass started, and the page can be skipped.
      */
     union {
         wt_shared uint64_t txn;

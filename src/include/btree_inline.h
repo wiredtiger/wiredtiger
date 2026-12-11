@@ -1299,10 +1299,16 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
     uint64_t hs_pass_gen = WT_HS_GEN_NONE;
     if (page_state == WT_PAGE_CLEAN) {
         /*
-         * Read the history store pass generation before the increment below, for the same reason as
-         * the oldest running ID: a value read after winning the increment could belong to a pass
-         * that started after the page became dirty, and that pass would wrongly treat content
-         * inserted before it started as new. Only fuzzy checkpoints use it.
+         * Read the value recorded as the time the page became dirty before the atomic increment of
+         * the page state below, which is what marks the page dirty. Only the thread that wins that
+         * increment records the value; threads that add content later see the page already dirty
+         * and record nothing. So the value must not be newer than the moment the page became dirty.
+         * Read after the increment, the oldest running ID could have moved past a transaction that
+         * modified the page in between, and a checkpoint whose snapshot includes that transaction
+         * would skip the page. Likewise the history store pass generation could belong to a pass
+         * started in between, and that pass would skip the page, dropping content other threads
+         * added before it started. A relaxed read is enough, the sequentially consistent increment
+         * keeps it before the page becomes dirty. Only fuzzy checkpoints use the generation.
          */
         if (!WT_IS_HS(session->dhandle))
             last_running =

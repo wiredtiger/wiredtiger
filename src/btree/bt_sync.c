@@ -460,8 +460,7 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
 
         /*
          * Start a new history store pass generation so pages first dirtied during this pass can be
-         * skipped. This optimization has only been validated for local history store pages under
-         * fuzzy checkpoints.
+         * skipped. This only applies to the local history store under fuzzy checkpoints.
          */
         if (is_hs && !WT_IS_SHARED_HS(btree) && !F_ISSET(conn, WT_CONN_PRECISE_CHECKPOINT))
             hs_pass_gen = __wt_atomic_add_uint64(&conn->hs_pass_gen, 1);
