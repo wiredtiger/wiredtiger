@@ -118,6 +118,16 @@ struct __wt_cursor_prepare_discovered {
     size_t list_next;
 };
 
+/*
+ * WT_PREFETCH --
+ *	Pre-fetch heuristic state, owned by a btree cursor or, for other traversals, a session.
+ */
+struct __wt_prefetch {
+    WT_PAGE *prefetch_prev_ref_home;
+    uint64_t prefetch_disk_read_count; /* Sequential cache requests that caused a leaf read */
+    uint64_t prefetch_skipped_with_parent;
+};
+
 struct __wt_cursor_btree {
     WT_CURSOR iface;
 
@@ -142,6 +152,9 @@ struct __wt_cursor_btree {
     WT_INSERT *next_stack[WT_SKIP_MAXDEPTH];
 
     uint64_t recno; /* Record number */
+
+    /* Per-cursor so other cursors on the session cannot disturb this cursor's pre-fetching. */
+    WT_PREFETCH pf;
 
     /*
      * Next-random cursors can optionally be configured to step through a percentage of the total
