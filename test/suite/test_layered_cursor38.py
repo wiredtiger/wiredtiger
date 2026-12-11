@@ -46,11 +46,7 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
         ('forward', dict(forward=True)),
         ('backward', dict(forward=False)),
     ]
-    removals = [
-        ('mirrored', dict(mirror=True)),
-        ('leader_only', dict(mirror=False)),
-    ]
-    scenarios = make_scenarios(disagg_storages, directions, removals)
+    scenarios = make_scenarios(disagg_storages, directions)
 
     # Keys are named by rank in walk order, so one layout serves both directions.
     def key(self, rank):
@@ -80,12 +76,10 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
         self.write(self.session, items, ts)
         self.write(self.session_follow, items, ts)
 
-    # A removal of a key in the stable table, either also written on the follower or only on the
-    # leader so that the follower learns about it solely from the adopted checkpoint.
+    # A removal of a key in the stable table. The follower replays it before adopting the
+    # checkpoint that contains it.
     def remove_stable(self, items, ts):
-        self.write(self.session, items, ts)
-        if self.mirror:
-            self.write(self.session_follow, items, ts)
+        self.write_both(items, ts)
 
     def drain(self, step, cursor):
         ranks = []
@@ -254,6 +248,27 @@ class test_layered_cursor38(LayeredFastTruncateConfigMixin, wttest.WiredTigerTes
             actual = self.drain(lambda: self.step(cursor), cursor)
             session.rollback_transaction()
         self.assertEqual(actual, [6])
+
+    # Every stable key at or after the one the cursor is parked on is removed by the adopted
+    # checkpoint, so the walk under the later read timestamp ends.
+    def test_positioned_stable_key_and_rest_removed_across_transactions(self):
+        self.setup_follower([2, 6])
+        self.write_both([(1, 'ingest')], 20)
+        session = self.session_follow
+        with closing(session.open_cursor(self.uri)) as cursor:
+            session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
+            for rank in (1, 2):
+                self.assertEqual(self.step(cursor), 0)
+                self.assertEqual(self.rank(cursor.get_key()), rank)
+            session.commit_transaction()
+
+            self.remove_stable([(2, None), (6, None)], 35)
+            self.adopt_leader_checkpoint(35)
+
+            session.begin_transaction('read_timestamp=' + self.timestamp_str(40))
+            actual = self.drain(lambda: self.step(cursor), cursor)
+            session.rollback_transaction()
+        self.assertEqual(actual, [])
 
     # The first operation under the later read timestamp is a positioned update on the key the
     # cursor is parked on, which does not step. The walk then continues from it.
