@@ -680,9 +680,18 @@ read:
 
                 /* Waiting on another thread's read, stall. */
                 WT_STAT_CONN_INCR(session, page_read_blocked);
-            } else
+            } else {
                 /* Waiting on eviction, stall. */
                 WT_STAT_CONN_INCR(session, page_locked_blocked);
+
+                if (!F_ISSET(session, WT_SESSION_INTERNAL) && !LF_ISSET(WT_READ_PREFETCH)) {
+                    WT_EVENT_HANDLER *event_handler = session->event_handler;
+                    if (event_handler->handle_general != NULL &&
+                      event_handler->handle_general(event_handler, &S2C(session)->iface,
+                        &session->iface, WT_EVENT_INTERRUPT_EVICTION, NULL) != 0)
+                        return (WT_ROLLBACK);
+                }
+            }
 
             stalled = true;
             break;

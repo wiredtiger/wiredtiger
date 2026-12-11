@@ -3743,6 +3743,10 @@ typedef enum {
     WT_EVENT_CONN_READY,    /*!< Connection is ready. */
     WT_EVENT_EVICTION,      /*!< The user session is about to be involved into eviction.
                              *   Non-zero return code stops eviction loop. */
+    WT_EVENT_INTERRUPT_EVICTION, /*!< Check whether a user operation should abort at an eviction
+                                  *   checkpoint, such as a page wait or application assistance.
+                                  *   A non-zero return code aborts the operation with
+                                  *   WT_ROLLBACK. */
 } WT_EVENT_TYPE;
 
 /*!

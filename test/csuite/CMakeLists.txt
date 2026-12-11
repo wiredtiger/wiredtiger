@@ -412,6 +412,14 @@ define_c_test(
 )
 
 define_c_test(
+    TARGET test_wt19266_page_wait_rollback
+    SOURCES wt19266_page_wait_rollback/main.c
+    DIR_NAME wt19266_page_wait_rollback
+    ARGUMENTS
+    DEPENDS "WT_POSIX"
+)
+
+define_c_test(
     TARGET test_wt15907_conn_stat_race
     SOURCES wt15907_conn_stat_race/main.c
     DIR_NAME wt15907_conn_stat_race
