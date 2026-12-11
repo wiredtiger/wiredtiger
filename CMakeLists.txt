@@ -5,6 +5,7 @@ if(WT_USE_VCPKG)
     include(cmake/setup_vcpkg.cmake)
 endif()
 
+option(HAVE_UNITTEST "Enable C++ Catch2 based WiredTiger unit tests" OFF)
 if(HAVE_UNITTEST)
     list(APPEND VCPKG_MANIFEST_FEATURES unit-tests)
 endif()
