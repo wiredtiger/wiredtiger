@@ -153,6 +153,9 @@ struct __wt_cursor_btree {
 
     uint64_t recno; /* Record number */
 
+    /* Per-cursor so other cursors on the session cannot disturb this cursor's pre-fetching. */
+    WT_PREFETCH pf;
+
     /*
      * Next-random cursors can optionally be configured to step through a percentage of the total
      * leaf pages to their next value. Note the configured value and the calculated number of leaf
@@ -160,9 +163,6 @@ struct __wt_cursor_btree {
      */
     uint64_t next_random_leaf_skip;
     u_int next_random_sample_size;
-
-    /* Per-cursor so other cursors on the session cannot disturb this cursor's pre-fetching. */
-    WT_PREFETCH pf;
 
     /*
      * The search function sets compare to:
