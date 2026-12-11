@@ -73,21 +73,43 @@ allocated_bytes(void)
 }
 
 /*
+ * allocated_growth --
+ *     Bytes allocated since the baseline. This is signed because memory allocated before the
+ *     baseline can be freed afterwards.
+ */
+static int64_t
+allocated_growth(size_t baseline)
+{
+    return ((int64_t)allocated_bytes() - (int64_t)baseline);
+}
+
+/*
  * allocator_reports_usage --
- *     Whether the allocator accounts for allocations, which it does not under a sanitizer.
+ *     Whether the allocator accounts for small allocations, which it does not under a sanitizer.
  */
 static bool
 allocator_reports_usage(void)
 {
-    void *volatile block;
-    size_t before, grown;
+    size_t baseline, i, nblocks;
+    int64_t grown;
+    bool reports;
+    void **blocks;
 
-    before = allocated_bytes();
-    block = malloc(32 * WT_MEGABYTE);
-    testutil_assert(block != NULL);
-    grown = allocated_bytes() - before;
-    free(block);
-    return (grown >= 16 * WT_MEGABYTE);
+    /* The scan allocates small buffers, so probe with small allocations. */
+    nblocks = (32 * WT_MEGABYTE) / (4 * WT_KILOBYTE);
+    blocks = dcalloc(nblocks, sizeof(void *));
+    baseline = allocated_bytes();
+    for (i = 0; i < nblocks; ++i) {
+        blocks[i] = dmalloc(4 * WT_KILOBYTE);
+        memset(blocks[i], 0, 4 * WT_KILOBYTE);
+    }
+    grown = allocated_growth(baseline);
+    for (i = 0; i < nblocks; ++i)
+        free(blocks[i]);
+    free(blocks);
+
+    reports = grown >= (int64_t)(16 * WT_MEGABYTE);
+    return (reports);
 }
 
 /*
@@ -182,9 +204,9 @@ main(int argc, char *argv[])
 #else
     WT_CURSOR *cursor;
     WT_SESSION *session;
-    size_t baseline, cache_size, peak;
+    size_t baseline, cache_size;
+    int64_t evicted, peak, trimmed;
     uint64_t count;
-    int64_t evicted, trimmed;
     char config[128];
 
     if (!allocator_reports_usage()) {
@@ -203,8 +225,8 @@ main(int argc, char *argv[])
     testutil_check(opts->conn->close(opts->conn, NULL));
 
     /* Reopen so that every page is read from disk into a small cache. */
-    testutil_snprintf(
-      config, sizeof(config), "cache_size=%" WT_SIZET_FMT ",mmap=false,statistics=(all)", cache_size);
+    testutil_snprintf(config, sizeof(config),
+      "cache_size=%" WT_SIZET_FMT ",mmap=false,statistics=(all)", cache_size);
     testutil_check(wiredtiger_open(opts->home, NULL, config, &opts->conn));
     testutil_check(opts->conn->open_session(opts->conn, NULL, NULL, &session));
 
@@ -214,21 +236,21 @@ main(int argc, char *argv[])
     testutil_check(session->open_cursor(session, TABLE_URI, NULL, NULL, &cursor));
     while (cursor->next(cursor) == 0) {
         if (++count % SAMPLE_INTERVAL == 0)
-            peak = WT_MAX(peak, allocated_bytes() - baseline);
+            peak = WT_MAX(peak, allocated_growth(baseline));
     }
     testutil_check(cursor->close(cursor));
-    peak = WT_MAX(peak, allocated_bytes() - baseline);
+    peak = WT_MAX(peak, allocated_growth(baseline));
     testutil_assert(count == (opts->nrecords + KEEP_EVERY - 1) / KEEP_EVERY);
 
     trimmed = get_stat(session, WT_STAT_CONN_CACHE_READ_TRIMMED);
     evicted = get_stat(session, WT_STAT_CONN_CACHE_EVICTION_PAGES_SEEN);
-    (void)printf("peak=%" WT_SIZET_FMT " cache_size=%" WT_SIZET_FMT " evicted=%" PRId64
+    (void)printf("peak=%" PRId64 " cache_size=%" WT_SIZET_FMT " evicted=%" PRId64
                  " trimmed=%" PRId64 "\n",
       peak, cache_size, evicted, trimmed);
 
     /* Read buffers left at the block size would hold several times what the cache accounts for. */
-    testutil_assertfmt(peak < cache_size + cache_size / 2,
-      "peak memory growth %" WT_SIZET_FMT " is not within 1.5x the cache size %" WT_SIZET_FMT, peak,
+    testutil_assertfmt(peak < (int64_t)(cache_size + cache_size / 2),
+      "peak memory growth %" PRId64 " is not within 1.5x the cache size %" WT_SIZET_FMT, peak,
       cache_size);
 
     /* The pages must have been read and evicted, or the bound proves nothing. */
