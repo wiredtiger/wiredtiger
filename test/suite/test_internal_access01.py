@@ -132,7 +132,7 @@ access_matrix = {
 }
 
 # Checks compiled only into diagnostic builds.
-diagnostic_only = (op_open_cursor, op_publish)
+diagnostic_only = (op_open_cursor,)
 
 # Debug sessions may open any cursor on any well-formed object.
 debug_operations = (op_open_cursor, op_statistics, op_release_evict)

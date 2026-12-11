@@ -167,7 +167,7 @@ class LayeredStepdownMixin:
 
     # The set of keys visible through a cursor on uri at read_ts.
     def read_keys_at(self, uri, read_ts):
-        return set(self.read_kvs_at(uri, read_ts))
+        return set(self.read_kvs_at(uri, read_ts).keys())
 
     # Whether the connection currently has a step-down timestamp set. This is the only external
     # view of the timestamp, so it is also the only way to see that the demotion cleared it.

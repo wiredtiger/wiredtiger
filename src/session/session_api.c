@@ -1506,9 +1506,7 @@ __session_publish(WT_SESSION *wt_session, const char *uri, const char *config)
     session = (WT_SESSION_IMPL *)wt_session;
     SESSION_API_CALL(session, ret, publish, config, cfg, true);
 
-#ifdef HAVE_DIAGNOSTIC
     WT_ERR(__wt_uri_name_check(session, uri, false));
-#endif
     WT_WITH_SCHEMA_LOCK(
       session, WT_WITH_TABLE_WRITE_LOCK(session, ret = __wt_schema_publish(session, uri, cfg)));
 err:

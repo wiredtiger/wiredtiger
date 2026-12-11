@@ -107,7 +107,7 @@ TEST_CASE("Internal access: application URIs", "[internal_access]")
     s.check_uri(c, false);
 }
 
-TEST_CASE("Internal access: maintenance URIs may use the name space", "[internal_access]")
+TEST_CASE("Internal access: callers allowed to use the WiredTiger name space", "[internal_access]")
 {
     access_session s;
     const name_case c = GENERATE(values<name_case>({
