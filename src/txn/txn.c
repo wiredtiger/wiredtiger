@@ -1986,8 +1986,7 @@ __txn_stepdown_resolve_straddler(WT_SESSION_IMPL *session, WT_TXN_OP *op, WT_ITE
     WT_DECL_RET;
 
     /* Prepared straddler relocation supports only row-store tables. */
-    WT_ASSERT_ALWAYS(session, op->type == WT_TXN_OP_BASIC_ROW,
-      "a prepared straddler on a column-store layered table has no relocation support");
+    WT_ASSERT(session, op->type == WT_TXN_OP_BASIC_ROW);
 
     WT_RET(__txn_stepdown_copy_op(session, session->txn, op->btree, key, stable_cursorp,
       ingest_cursorp, ingest_cursor_stable_idp, NULL));
