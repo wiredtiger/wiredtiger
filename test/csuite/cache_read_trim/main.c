@@ -48,8 +48,13 @@
 #ifdef HAVE_ALLOCATED_BYTES
 /*
  * allocated_bytes --
- *     Bytes currently allocated through malloc. Memory freed but held by the allocator does not
- *     count.
+ *     Bytes currently allocated through malloc, including the allocator's per-block overhead and
+ *     rounding.
+ *
+ * This is the memory handed out to callers and not yet freed. It excludes memory the allocator has
+ *     reserved but not handed out and freed memory it keeps for reuse, so it is not the resident
+ *     size of the process. Read buffers are allocated and written, so they are counted here and are
+ *     resident.
  */
 static size_t
 allocated_bytes(void)
