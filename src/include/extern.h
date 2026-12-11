@@ -1638,8 +1638,6 @@ extern int __wti_page_merge_deltas_with_base_image_leaf(WT_SESSION_IMPL *session
   WT_TIME_AGGREGATE *ta
 #endif
   ) WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
-extern int __wti_page_read_trim_image(WT_SESSION_IMPL *session, WT_ITEM *image)
-  WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
 extern int __wti_prefetch_create(WT_SESSION_IMPL *session, const char *cfg[])
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
 extern int __wti_prefetch_destroy(WT_SESSION_IMPL *session)

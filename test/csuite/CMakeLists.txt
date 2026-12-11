@@ -17,21 +17,6 @@ define_c_test(
     DEPENDS "WT_POSIX"
 )
 
-# The cache read trim test measures live heap bytes through the C library's malloc information.
-include(CheckSymbolExists)
-check_symbol_exists(mallinfo "malloc.h" WT_HAVE_MALLINFO)
-check_symbol_exists(mallinfo2 "malloc.h" WT_HAVE_MALLINFO2)
-
-define_c_test(
-    TARGET test_cache_read_trim
-    SOURCES cache_read_trim/main.c
-    DIR_NAME cache_read_trim
-    # The malloc information call returns a structure.
-    FLAGS "$<$<C_COMPILER_ID:GNU>:-Wno-aggregate-return>" "$<$<BOOL:${WT_HAVE_MALLINFO2}>:-DHAVE_MALLINFO2>"
-    ARGUMENTS -h $<SHELL_PATH:$<TARGET_FILE_DIR:test_cache_read_trim>/WT_HOME> -n 6000000
-    DEPENDS "WT_HAVE_MALLINFO"
-)
-
 define_c_test(
     TARGET test_config
     SOURCES config/main.c
