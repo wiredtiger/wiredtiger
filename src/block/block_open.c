@@ -190,6 +190,20 @@ __block_open_file(WT_SESSION_IMPL *session, WT_CONNECTION_IMPL *conn, WT_BLOCK *
 }
 
 /*
+ * __block_matches --
+ *     Return whether a block handle is the one a lookup for this file and object ID wants. The
+ *     connection's block list is shared with other block types, so only a lookup for this type can
+ *     match.
+ */
+static bool
+__block_matches(WT_BLOCK *block, const WT_BLOCK_OPS *ops, const char *name, uint64_t id)
+{
+    return (ops == block->ops && block->objectid == id && strcmp(name, block->name) == 0);
+}
+
+static const WT_BLOCK_OPS __block_ops = {__block_matches};
+
+/*
  * __wt_block_open --
  *     Open a block handle.
  */
@@ -218,7 +232,7 @@ __wt_block_open(WT_SESSION_IMPL *session, const char *filename, uint32_t objecti
     bucket = hash & (conn->hash_size - 1);
     __wt_spin_lock(session, &conn->block_lock);
     TAILQ_FOREACH (block, &conn->blockhash[bucket], hashq)
-        if (block->objectid == objectid && strcmp(filename, block->name) == 0) {
+        if (block->ops->matches(block, &__block_ops, filename, objectid)) {
             ++block->ref;
             *blockp = block;
             __wt_spin_unlock(session, &conn->block_lock);
@@ -229,6 +243,7 @@ __wt_block_open(WT_SESSION_IMPL *session, const char *filename, uint32_t objecti
     WT_ERR(__wt_calloc_one(session, &block));
     WT_ERR(__wt_strdup(session, filename, &block->name));
     block->compact_session_id = WT_SESSION_ID_INVALID;
+    block->ops = &__block_ops;
     block->objectid = objectid;
     block->ref = 1;
 

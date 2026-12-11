@@ -93,6 +93,8 @@ struct __wt_block_disagg_header;
 typedef struct __wt_block_disagg_header WT_BLOCK_DISAGG_HEADER;
 struct __wt_block_header;
 typedef struct __wt_block_header WT_BLOCK_HEADER;
+struct __wt_block_ops;
+typedef struct __wt_block_ops WT_BLOCK_OPS;
 struct __wt_bm;
 typedef struct __wt_bm WT_BM;
 struct __wt_btree;

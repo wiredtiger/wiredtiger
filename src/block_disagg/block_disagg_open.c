@@ -61,6 +61,25 @@ __block_disagg_destroy(WT_SESSION_IMPL *session, WT_BLOCK_DISAGG *block_disagg)
 }
 
 /*
+ * __block_disagg_matches --
+ *     Return whether a block handle is the one a lookup for this file and table ID wants. The
+ *     connection's block list is shared with other block types, so only a lookup for this type can
+ *     match. Matching the table as well as the name stops a recreated table, which takes the name
+ *     of the table it replaced, from adopting a handle that outlived the drop.
+ */
+static bool
+__block_disagg_matches(WT_BLOCK *block, const WT_BLOCK_OPS *ops, const char *name, uint64_t id)
+{
+    /* Only disaggregated handles install this comparator, so the cast is safe. */
+    WT_BLOCK_DISAGG *block_disagg = (WT_BLOCK_DISAGG *)block;
+
+    return (ops == block_disagg->ops && block_disagg->tableid == id &&
+      strcmp(name, block_disagg->name) == 0);
+}
+
+static const WT_BLOCK_OPS __block_disagg_ops = {__block_disagg_matches};
+
+/*
  * __wti_block_disagg_open --
  *     Open a block handle.
  */
@@ -91,21 +110,13 @@ __wti_block_disagg_open(WT_SESSION_IMPL *session, const char *filename, const ch
     hash = __wt_hash_city64(filename, strlen(filename));
     bucket = hash & (conn->hash_size - 1);
     __wt_spin_lock(session, &conn->block_lock);
-    TAILQ_FOREACH (block, &conn->blockhash[bucket], hashq) {
-        /*
-         * Match the table as well as the name: a recreated table takes the name of the table it
-         * replaced but addresses a new table, so it must not adopt a handle that outlived the drop.
-         *
-         * FIXME-WT-18453: the list holds both block types and nothing here tells them apart, so a
-         * plain block reads its own fields as a table ID.
-         */
-        if (strcmp(filename, block->name) == 0 && ((WT_BLOCK_DISAGG *)block)->tableid == tableid) {
+    TAILQ_FOREACH (block, &conn->blockhash[bucket], hashq)
+        if (block->ops->matches(block, &__block_disagg_ops, filename, tableid)) {
             ++block->ref;
             *blockp = block;
             __wt_spin_unlock(session, &conn->block_lock);
             return (0);
         }
-    }
 
     /*
      * Basic structure allocation, initialization.
@@ -115,6 +126,7 @@ __wti_block_disagg_open(WT_SESSION_IMPL *session, const char *filename, const ch
      * lists.
      */
     WT_ERR(__wt_calloc_one(session, &block_disagg));
+    block_disagg->ops = &__block_disagg_ops;
     block_disagg->ref = 1;
 
     WT_ERR(__wt_strdup(session, filename, &block_disagg->name));
