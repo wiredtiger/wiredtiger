@@ -596,6 +596,7 @@ Unreferenced
 Unvalued
 Uryyb
 VARCHAR
+VCPKG
 VLCS
 VPM
 VR
@@ -1369,6 +1370,7 @@ lexically
 lexicographically
 lf
 libdatasource
+libdl
 libmagic
 libpthread
 libpython
@@ -1638,6 +1640,7 @@ posix
 postrun
 postsize
 powershell
+ppc
 pragma
 pre
 pread
@@ -2094,6 +2097,7 @@ valuep
 valuesize
 valuev
 variadic
+vcpkg
 vcvars
 vd
 vdata
