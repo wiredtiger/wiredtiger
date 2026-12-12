@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.21)
 
+option(WT_USE_VCPKG "Use vcpkg to manage dependencies" OFF)
+if(WT_USE_VCPKG)
+    include(cmake/setup_vcpkg.cmake)
+endif()
+
+option(HAVE_UNITTEST "Enable C++ Catch2 based WiredTiger unit tests" OFF)
 if(HAVE_UNITTEST)
     list(APPEND VCPKG_MANIFEST_FEATURES unit-tests)
 endif()
@@ -127,23 +133,6 @@ if(ENABLE_STRICT)
         include(cmake/strict/clangxx_strict.cmake)
     elseif(MSVC_CXX_COMPILER)
         include(cmake/strict/clxx_strict.cmake)
-    endif()
-endif()
-
-if(HAVE_UNITTEST)
-    find_package(Catch2 CONFIG QUIET)
-
-    if(NOT Catch2_FOUND)
-        include(FetchContent)
-
-        FetchContent_Declare(
-            Catch2
-            GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-            GIT_TAG        v2.13.10
-            GIT_SHALLOW    TRUE
-        )
-
-        FetchContent_MakeAvailable(Catch2)
     endif()
 endif()
 

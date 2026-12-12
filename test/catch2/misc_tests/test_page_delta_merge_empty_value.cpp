@@ -15,7 +15,7 @@
  * entry's time window. The logic that skips globally visible deletes must not consult that stale
  * window for an empty-value cell, or it drops the live key.
  */
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <cstring>
 #include "wrappers/mock_session.h"
 

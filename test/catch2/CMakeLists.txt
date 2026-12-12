@@ -1,3 +1,5 @@
+find_package(Catch2 3 CONFIG REQUIRED)
+
 # Assertion unit tests require overriding wt_abort such that WiredTiger no longer crashes.
 # This change will break assertions for all other testing so these tests must be run on their own.
 if(HAVE_UNITTEST_ASSERTS)
@@ -180,11 +182,6 @@ create_test_executable(catch2-unittests
     LIBS
         Catch2::Catch2
     CXX
-)
-
-# FIXME-WT-18597: Catch2 v2 uses std::nothrow without including <new>.
-target_compile_options(catch2-unittests
-    PRIVATE $<IF:$<BOOL:${MSVC_CXX_COMPILER}>,/FInew,-include new>
 )
 
 if(NOT HAVE_BUILTIN_EXTENSION_KEY_PROVIDER)
