@@ -1,7 +1,17 @@
 cmake_minimum_required(VERSION 3.21)
 
+option(WT_USE_VCPKG "Use vcpkg to manage dependencies" OFF)
+if(WT_USE_VCPKG)
+    include(cmake/setup_vcpkg.cmake)
+endif()
+
 if(HAVE_UNITTEST)
     list(APPEND VCPKG_MANIFEST_FEATURES unit-tests)
+endif()
+
+option(ENABLE_ZLIB "Build the zlib compressor" ON)
+if(ENABLE_ZLIB)
+    list(APPEND VCPKG_MANIFEST_FEATURES zlib)
 endif()
 
 project(WiredTiger C CXX)
@@ -81,7 +91,6 @@ endif()
 include(cmake/third_party/pthread.cmake)
 include(cmake/third_party/lz4.cmake)
 include(cmake/third_party/snappy.cmake)
-include(cmake/third_party/zlib.cmake)
 include(cmake/third_party/zstd.cmake)
 include(cmake/third_party/sodium.cmake)
 include(cmake/third_party/iaa.cmake)
@@ -151,6 +160,15 @@ endif()
 enable_testing()
 include(test/ctest_helpers.cmake)
 
+if(ENABLE_ZLIB)
+    find_package(ZLIB CONFIG REQUIRED)
+    if(TARGET ZLIB::ZLIBSTATIC)
+        set(zlib_target ZLIB::ZLIBSTATIC)
+    else()
+        set(zlib_target ZLIB::ZLIB)
+    endif()
+endif()
+
 # Include the extensions to the build.
 add_subdirectory(ext)
 
@@ -175,7 +193,7 @@ if(HAVE_BUILTIN_EXTENSION_SODIUM)
     list(APPEND builtin_objs $<TARGET_OBJECTS:wiredtiger_sodium>)
 endif()
 
-if(HAVE_BUILTIN_EXTENSION_ZLIB)
+if(ENABLE_ZLIB AND HAVE_BUILTIN_EXTENSION_ZLIB)
     list(APPEND builtin_objs $<TARGET_OBJECTS:wiredtiger_zlib>)
 endif()
 
