@@ -7,6 +7,12 @@
       "dependencies": [
         "catch2"
       ]
+    },
+    "zstd": {
+      "description": "Zstandard block compression",
+      "dependencies": [
+        "zstd"
+      ]
     }
   },
   "overrides": [
