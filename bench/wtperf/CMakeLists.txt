@@ -8,8 +8,8 @@ endif()
 if(ENABLE_ZLIB)
     list(APPEND wt_perf_flags "-DZLIB_PATH=\"zlib/libwiredtiger_zlib.so\"")
 endif()
-if(ENABLE_ZSTD)
-    list(APPEND wt_perf_flags "-DZSTD_PATH=\"zstd/libwiredtiger_zstd.so\"")
+if(ENABLE_ZSTD AND NOT HAVE_BUILTIN_EXTENSION_ZSTD)
+    list(APPEND wt_perf_flags "-DZSTD_PATH=\"$<TARGET_FILE:wiredtiger_zstd>\"")
 endif()
 
 create_test_executable(wtperf

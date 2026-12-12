@@ -209,7 +209,7 @@ if(ENABLE_SNAPPY)
     add_dependencies(catch2-unittests wiredtiger_snappy)
 endif()
 
-if(ENABLE_ZSTD)
+if(ENABLE_ZSTD AND NOT HAVE_BUILTIN_EXTENSION_ZSTD)
     target_compile_definitions(catch2-unittests
         PRIVATE
             ZSTD_EXTENSION="$<TARGET_FILE:wiredtiger_zstd>"
