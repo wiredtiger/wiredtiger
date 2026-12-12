@@ -7,6 +7,12 @@
       "dependencies": [
         "catch2"
       ]
+    },
+    "zlib": {
+      "description": "zlib block compression",
+      "dependencies": [
+        "zlib"
+      ]
     }
   },
   "overrides": [

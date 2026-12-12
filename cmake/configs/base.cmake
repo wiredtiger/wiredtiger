@@ -38,9 +38,6 @@ endif()
 if(NOT HAVE_BUILTIN_EXTENSION_SNAPPY)
     set(default_enable_snappy ${HAVE_LIBSNAPPY})
 endif()
-if(NOT HAVE_BUILTIN_EXTENSION_ZLIB)
-    set(default_enable_zlib ${HAVE_LIBZ})
-endif()
 if(NOT HAVE_BUILTIN_EXTENSION_ZSTD)
     set(default_enable_zstd ${HAVE_LIBZSTD})
 endif()
@@ -245,16 +242,6 @@ config_bool(
     # Specifically throw a fatal error if a user tries to enable the snappy compressor without
     # actually having the library available (as opposed to silently defaulting to OFF).
     DEPENDS_ERROR ON "Failed to find snappy library"
-)
-
-config_bool(
-    ENABLE_ZLIB
-    "Build the zlib compressor extension"
-    DEFAULT ${default_enable_zlib}
-    DEPENDS "HAVE_LIBZ"
-    # Specifically throw a fatal error if a user tries to enable the zlib compressor without
-    # actually having the library available (as opposed to silently defaulting to OFF).
-    DEPENDS_ERROR ON "Failed to find zlib library"
 )
 
 config_bool(
