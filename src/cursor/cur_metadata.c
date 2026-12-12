@@ -29,12 +29,47 @@
     } while (0)
 
 /*
+ * __schema_layered_config --
+ *     A layered entry holds only layered settings; the file settings the table was created with are
+ *     stored on its constituents. Look up the stable constituent's metadata, or derive it from the
+ *     ingest constituent when the stable constituent has not been created yet (a follower, or a
+ *     table created inside the step-down window).
+ */
+static int
+__schema_layered_config(
+  WT_SESSION_IMPL *session, WT_CURSOR *srch, const char *layered_cfg, const char **result)
+{
+    WT_CONFIG_ITEM cval;
+    WT_DECL_ITEM(buf);
+    WT_DECL_RET;
+    char *v;
+
+    WT_ERR(__wt_config_getones(session, layered_cfg, "stable", &cval));
+    WT_ERR(__wt_scr_alloc(session, cval.len + 1, &buf));
+    WT_ERR(__wt_buf_fmt(session, buf, "%.*s", (int)cval.len, cval.str));
+    srch->set_key(srch, buf->data);
+    if ((ret = srch->search(srch)) == 0) {
+        WT_ERR(srch->get_value(srch, &v));
+        WT_ERR(__wt_strdup(session, v, result));
+    } else {
+        WT_ERR_NOTFOUND_OK(ret, false);
+        WT_ERR(__wt_layered_stable_config_from_ingest(session, layered_cfg, result));
+    }
+
+err:
+    __wt_scr_free(session, &buf);
+    return (ret);
+}
+
+/*
  * __schema_source_config --
- *     Extract the "source" configuration key, lookup its metadata.
+ *     Extract the "source" configuration key, lookup its metadata and push it onto the
+ *     configuration stack. A layered source is followed by its constituent's configuration, which
+ *     holds the file settings.
  */
 static int
 __schema_source_config(
-  WT_SESSION_IMPL *session, WT_CURSOR *srch, const char *config, const char **result)
+  WT_SESSION_IMPL *session, WT_CURSOR *srch, const char *config, const char ***cfgp)
 {
     WT_CONFIG_ITEM cval;
     WT_DECL_ITEM(buf);
@@ -49,7 +84,10 @@ __schema_source_config(
         WT_ERR_MSG(session, ret, "metadata information for source configuration \"%s\" not found",
           (const char *)buf->data);
     WT_ERR(srch->get_value(srch, &v));
-    WT_ERR(__wt_strdup(session, v, result));
+    WT_ERR(__wt_strdup(session, v, --*cfgp));
+
+    if (WT_PREFIX_MATCH((const char *)buf->data, "layered:"))
+        WT_ERR(__schema_layered_config(session, srch, **cfgp, --*cfgp));
 
 err:
     __wt_scr_free(session, &buf);
@@ -61,8 +99,9 @@ err:
  *     Discard any configuration information from a schema entry that is not applicable to an
  *     session.create call. For a table URI that contains no named column groups, fold in the
  *     configuration from the implicit column group and its source. For a named column group or
- *     index URI, fold in its source. For a table URI that contains named column groups, we return
- *     only the table portion.
+ *     index URI, fold in its source. A layered source, or a layered URI, also folds in its
+ *     constituent's configuration, since the layered entry holds no file settings. For a table URI
+ *     that contains named column groups, we return only the table portion.
  */
 static int
 __schema_create_collapse(WT_SESSION_IMPL *session, WT_CURSOR_METADATA *mdc, const char *key,
@@ -106,13 +145,16 @@ __schema_create_collapse(WT_SESSION_IMPL *session, WT_CURSOR_METADATA *mdc, cons
               (const char *)buf->data);
         WT_ERR(c->get_value(c, &v));
         WT_ERR(__wt_strdup(session, v, --cfg));
-        WT_ERR(__schema_source_config(session, c, v, --cfg));
+        WT_ERR(__schema_source_config(session, c, v, &cfg));
     } else if (key != NULL && (WT_PREFIX_SKIP(key, "colgroup:") || WT_PREFIX_SKIP(key, "index:"))) {
         if (strchr(key, ':') != NULL) {
             c = mdc->create_cursor;
             WT_ERR(__wt_strdup(session, value, --cfg));
-            WT_ERR(__schema_source_config(session, c, value, --cfg));
+            WT_ERR(__schema_source_config(session, c, value, &cfg));
         }
+    } else if (key != NULL && WT_PREFIX_MATCH(key, "layered:")) {
+        c = mdc->create_cursor;
+        WT_ERR(__schema_layered_config(session, c, value, --cfg));
     }
 
     firstcfg = cfg;

@@ -96,12 +96,12 @@ err:
 }
 
 /*
- * __layered_stable_config_from_ingest --
+ * __wt_layered_stable_config_from_ingest --
  *     Build the stable constituent's configuration by adding stable-specific settings to the file
  *     configuration derived from the ingest constituent.
  */
-static int
-__layered_stable_config_from_ingest(
+int
+__wt_layered_stable_config_from_ingest(
   WT_SESSION_IMPL *session, const char *layered_cfg, const char **stable_cfgp)
 {
     WT_DECL_RET;
@@ -147,7 +147,7 @@ __layered_create_missing_stable_table(
      * configuration from ingest metadata instead.
      */
     if (config == NULL) {
-        WT_RET(__layered_stable_config_from_ingest(session, layered_cfg, &derived_config));
+        WT_RET(__wt_layered_stable_config_from_ingest(session, layered_cfg, &derived_config));
         config = derived_config; /* config now points to locally allocated memory. */
     }
 
