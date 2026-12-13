@@ -1389,19 +1389,15 @@ __clayered_update_state(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
 
     /*
      * A walk ignoring prepared updates can park its alternate past an update that a prepared commit
-     * makes visible in the same snapshot. Sample before stepping so a commit racing the step still
-     * invalidates the cached position on the next call.
+     * makes visible in the same snapshot. Commit advances the connection snapshot generation after
+     * resolving its updates. A change triggers a recheck, but the walk does not rewind.
      */
     if (mode == WTI_CLAYERED_MODE_ITERATE && role == WTI_CLAYERED_ROLE_FOLLOWER &&
       F_ISSET(session->txn, WT_TXN_IGNORE_PREPARE)) {
-        WT_TXN_GLOBAL *txn_global = &S2C(session)->txn_global;
-        __wt_spin_lock(session, &txn_global->prepared_commit_lock);
-        uint64_t prepared_commit_count = txn_global->prepared_commit_count;
-        __wt_spin_unlock(session, &txn_global->prepared_commit_lock);
-
-        if (clayered->prepared_commit_count != prepared_commit_count)
+        const uint64_t snapshot_gen = __wt_gen(session, WT_GEN_HAS_SNAPSHOT);
+        if (clayered->snapshot_gen != snapshot_gen)
             __clayered_clear_iteration_context(clayered);
-        clayered->prepared_commit_count = prepared_commit_count;
+        clayered->snapshot_gen = snapshot_gen;
     }
 
     clayered->snapshot_builds = snapshot_builds;

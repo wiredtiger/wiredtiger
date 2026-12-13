@@ -45,9 +45,11 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
         ('backward', dict(forward=False, visited=[600, 400, 360], inserted=355)),
     ]
     resolutions = [
-        ('commit', dict(resolution='commit')),
-        ('prepare', dict(resolution='prepare')),
-        ('prepared_commit', dict(resolution='prepared_commit')),
+        ('commit', dict(resolution='commit', reader_config=None)),
+        ('prepare', dict(resolution='prepare', reader_config=None)),
+        ('prepared_commit', dict(resolution='prepared_commit', reader_config='ignore_prepare=true')),
+        ('prepared_commit_force',
+         dict(resolution='prepared_commit', reader_config='ignore_prepare=force')),
     ]
     scenarios = make_scenarios(disagg_storages, directions, resolutions)
 
@@ -89,7 +91,7 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
             self.intervene(other_session)
         with closing(session_follow.open_cursor(self.uri)) as cursor:
             step = cursor.next if self.forward else cursor.prev
-            session_follow.begin_transaction('ignore_prepare=true' if prepared_commit else None)
+            session_follow.begin_transaction(self.reader_config)
             for key in self.visited:
                 self.assertEqual(step(), 0)
                 self.assertEqual(cursor.get_key(), key)
