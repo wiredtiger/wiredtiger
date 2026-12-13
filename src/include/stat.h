@@ -1562,6 +1562,7 @@ struct __wt_connection_stats {
     int64_t txn_rollback_stepdown;
     int64_t verify_hs_time;
     int64_t verify_dsk_image_time;
+    int64_t verify_row_key_order_checks_time;
 };
 
 /*

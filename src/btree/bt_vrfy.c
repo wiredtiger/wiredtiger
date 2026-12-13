@@ -965,6 +965,7 @@ __verify_tree(
     size_t my_stack_level, next_stack_level;
     uint32_t entry;
     bool from_delta;
+    uint64_t vrfy_key_order_time = 0;
 
     btree = S2BT(session);
     bm = btree->bm;
@@ -1077,7 +1078,11 @@ __verify_tree(
      */
     switch (page->type) {
     case WT_PAGE_ROW_LEAF:
+        uint64_t time_start = __wt_clock(session);
         WT_RET(__verify_row_leaf_key_order(session, ref, vs));
+        uint64_t time_stop = __wt_clock(session);
+        WT_STAT_CONN_INCRV(
+          session, verify_row_key_order_checks_time, WT_CLOCKDIFF_US(time_stop, time_start));
         break;
     }
 
@@ -1271,8 +1276,12 @@ celltype_err:
              *
              * The 0th key of any internal page is magic, and we can't test against it.
              */
-            if (entry != 1)
+            if (entry != 1) {
+                uint64_t time_start = __wt_clock(session);
                 WT_RET(__verify_row_int_key_order(session, page, child_ref, entry, vs));
+                uint64_t time_stop = __wt_clock(session);
+                vrfy_key_order_time += WT_CLOCKDIFF_US(time_stop, time_start);
+            }
 
             /* Unpack the address block and check timestamps */
             __wt_cell_unpack_addr(session,
@@ -1319,6 +1328,7 @@ celltype_err:
             vs->val_sz_stack[my_stack_level] += vs->val_sz_stack[next_stack_level];
         }
         WT_INTL_FOREACH_END;
+        WT_STAT_CONN_INCRV(session, verify_row_key_order_checks_time, vrfy_key_order_time);
         if (vs->dump_tree_shape)
             printf("%s  =  children: %" PRIu64 "  keys: %" PRIu64 "  keys_size: %" PRIu64
                    "  values_size: %" PRIu64 "  total_size: %" PRIu64 "\n",
