@@ -210,6 +210,7 @@ main(int argc, char *argv[])
     testutil_check(opts->conn->open_session(opts->conn, NULL, NULL, &session));
     reports = allocator_reports_usage((WT_SESSION_IMPL *)session);
     testutil_check(opts->conn->close(opts->conn, NULL));
+    opts->conn = NULL;
     if (!reports) {
         (void)printf("skipping: the allocator does not report allocated bytes\n");
         testutil_cleanup(opts);

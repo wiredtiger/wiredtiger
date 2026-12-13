@@ -26,7 +26,7 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-import os, wiredtiger, wttest
+import wiredtiger, wttest
 from wtscenario import make_scenarios
 
 # [TEST_TAGS]
@@ -91,8 +91,6 @@ class test_cache_read_trim01(wttest.WiredTigerTestCase):
         self.assertEqual(n, self.nrows // self.keep_every)
 
     def test_read_trim(self):
-        if self.mmap and os.name == 'nt':
-            self.skipTest('reads are not served from a memory mapping on Windows')
         self.populate()
 
         # Reopen so that every page is read back from disk into the cache. Only a read-only
@@ -115,6 +113,10 @@ class test_cache_read_trim01(wttest.WiredTigerTestCase):
                 (trimmed, released, leaf_pages, image))
 
         if self.mmap:
+            # Some platforms cannot memory map data files, so there is nothing to check there.
+            mapped = self.stat(wiredtiger.stat.conn.block_map_read)
+            if mapped == 0:
+                self.skipTest('reads are not served from a memory mapping on this platform')
             # Mapped reads have no buffer to trim.
             self.assertEqual(trimmed, 0)
             return
