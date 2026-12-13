@@ -129,12 +129,33 @@ err:
 }
 
 /*
- * __layered_create_missing_stable_table --
+ * __wt_disagg_check_stable_config --
+ *     Check that a stable constituent's settings were preserved.
+ */
+int
+__wt_disagg_check_stable_config(WT_SESSION_IMPL *session, const char *uri, const char *config)
+{
+    /* block_manager != disagg is the clearest sign that settings were stripped. */
+    WT_CONFIG_ITEM cval;
+    if (__wt_config_getones(session, config, "block_manager", &cval) != 0)
+        WT_RET_MSG(session, EINVAL,
+          "Stable settings for \"%s\" stripped: missing or malformed block_manager", uri);
+
+    if (!WT_CONFIG_LIT_MATCH("disagg", cval))
+        WT_RET_MSG(session, EINVAL,
+          "Stable settings for \"%s\" stripped: block_manager=\"%.*s\" (expected disagg)", uri,
+          (int)cval.len, cval.str);
+
+    return (0);
+}
+
+/*
+ * __wti_layered_create_missing_stable_table --
  *     Create a missing stable table, using the caller-provided configuration or deriving one from
  *     the ingest constituent.
  */
-static int
-__layered_create_missing_stable_table(
+int
+__wti_layered_create_missing_stable_table(
   WT_SESSION_IMPL *session, const char *uri, const char *layered_cfg, const char *stable_create_cfg)
 {
     WT_DECL_RET;
@@ -151,9 +172,11 @@ __layered_create_missing_stable_table(
         config = derived_config; /* config now points to locally allocated memory. */
     }
 
+    WT_ERR(__wt_disagg_check_stable_config(session, uri, config));
     WT_WITH_SCHEMA_LOCK(session, ret = __wt_schema_create(session, uri, config));
-    __wt_free(session, derived_config);
 
+err:
+    __wt_free(session, derived_config);
     return (ret);
 }
 
@@ -240,7 +263,7 @@ __layered_create_missing_stable_tables_legacy(WT_SESSION_IMPL *session, uint64_t
          */
         if (ret == WT_NOTFOUND) {
             WT_ERR_MSG_CHK(session,
-              __layered_create_missing_stable_table(session, stable_uri, layered_cfg, NULL),
+              __wti_layered_create_missing_stable_table(session, stable_uri, layered_cfg, NULL),
               "Failed to create missing stable table \"%s\" from \"%s\"", stable_uri, layered_cfg);
 
             /*
@@ -352,7 +375,7 @@ __layered_create_missing_stable_tables_helper(WT_SESSION_IMPL *session, uint64_t
 
         /* The table hasn't been dropped, so create it. */
         WT_ERR_MSG_CHK(session,
-          __layered_create_missing_stable_table(
+          __wti_layered_create_missing_stable_table(
             session, entry->stable_uri, entry->layered_value, entry->stable_create_config),
           "Failed to create missing stable table \"%s\" with schema epoch %" PRIu64
           " from layered config \"%s\"",

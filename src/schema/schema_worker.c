@@ -95,19 +95,12 @@ __verify_stable_config(WT_SESSION_IMPL *session, const char *uri)
     const char *config;
     WT_ERR(cursor->get_value(cursor, &config));
 
-    /* Check the block manager as a proxy for preserved file settings. */
-    WT_CONFIG_ITEM cval;
-    WT_ERR_MSG_CHK(session, __wt_config_getones(session, config, "block_manager", &cval),
-      "Missing or malformed block_manager in shared stable metadata for \"%s\"", uri);
-
-    if (!WT_CONFIG_LIT_MATCH("disagg", cval))
-        WT_ERR_MSG(session, EINVAL,
-          "Shared stable metadata for \"%s\" has block_manager=\"%.*s\", expected \"disagg\"", uri,
-          (int)cval.len, cval.str);
+    WT_ERR(__wt_disagg_check_stable_config(session, uri, config));
 
 err:
     if (cursor != NULL)
         WT_TRET(cursor->close(cursor));
+
     return (ret);
 }
 

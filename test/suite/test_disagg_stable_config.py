@@ -26,9 +26,8 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-# Creating a missing stable constituent during step-up must preserve the
-# table's file settings. Check that verification fails when shared metadata
-# indicates those settings were lost.
+# Check that follower verification detects stripped stable settings in shared
+# metadata and succeeds when those settings are preserved.
 
 import wiredtiger
 import wttest
@@ -37,58 +36,40 @@ from wtscenario import make_scenarios
 
 @disagg_test_class
 class test_disagg_stable_config(wttest.WiredTigerTestCase):
-    table = __qualname__
-    uri = f"layered:{table}"
-    stable_uri = f"file:{table}.wt_stable"
-    shared_uri = "file:WiredTigerShared.wt_stable"
+    table_name = __qualname__
+    uri = f"layered:{table_name}"
 
     disagg_storages = gen_disagg_storages(disagg_only=True)
     scenarios = make_scenarios(disagg_storages)
+    conn_config = 'disaggregated=(role="leader")'
 
-    def conn_config(self, role="leader", checkpoint_meta=None):
-        disagg_config = f'role="{role}"'
-        if checkpoint_meta is not None:
-            disagg_config += f',checkpoint_meta="{checkpoint_meta}"'
-
-        return f"{self.extensionsConfig()},create,disaggregated=({disagg_config})"
-
-    def test_persisted_bad_config_fails(self):
-        """Check that verification fails with invalid persisted stable configuration."""
-        # Begin with a valid stable config.
+    def setUp(self):
+        super().setUp()
         self.session.create(self.uri, "key_format=S,value_format=S")
         self.conn.set_timestamp("stable_timestamp=" + self.timestamp_str(10))
         self.session.checkpoint()
 
-        # Change the stored config directly, bypassing normal table creation.
-        with wttest.open_cursor(self.session, self.shared_uri) as c:
-            config = c[self.stable_uri]
-            self.assertIn("block_manager=disagg", config)
-            c[self.stable_uri] = config.replace("block_manager=disagg", "block_manager=default")
-        self.session.checkpoint()
+    def test_persisted_bad_config_fails(self):
+        """Verification reports an error when persisted stable settings are stripped."""
+        shared_uri = "file:WiredTigerShared.wt_stable"
+        stable_uri = f"file:{self.table_name}.wt_stable"
 
-        # The follower reports an error when it verifies the invalid stable config.
-        meta = self.disagg_get_complete_checkpoint_meta()
-        follow_conn = self.wiredtiger_open(
-            "follower", self.conn_config(role="follower", checkpoint_meta=meta)
-        )
-        follow_session = follow_conn.open_session("")
+        # Strip a required stable setting.
+        with wttest.open_cursor(self.session, shared_uri) as c:
+            stripped_cfg = c[stable_uri].replace("block_manager=disagg", "block_manager=default")
+            c[stable_uri] = stripped_cfg
+            self.session.checkpoint()
+
+        # Verify should fail due to the stripped config.
+        self.reopen_disagg_conn('disaggregated=(role="follower"),')
+        expected_msg = f'/Stable settings for "{stable_uri}" stripped/'
         self.assertRaisesWithMessage(
             wiredtiger.WiredTigerError,
-            lambda: follow_session.verify(self.uri),
-            f'/Shared stable metadata for "{self.stable_uri}" has '
-            'block_manager="default", expected "disagg"/',
+            lambda: self.session.verify(self.uri), expected_msg
         )
 
     def test_healthy_config_verifies(self):
-        """Check that verification succeeds with valid persisted stable configuration."""
-        # Begin with a valid stable config.
-        self.session.create(self.uri, "key_format=S,value_format=S")
-        self.conn.set_timestamp("stable_timestamp=" + self.timestamp_str(10))
-        self.session.checkpoint()
-
-        # The follower verifies successfully.
-        meta = self.disagg_get_complete_checkpoint_meta()
-        follow_conn = self.wiredtiger_open(
-            "follower", self.conn_config(role="follower", checkpoint_meta=meta)
-        )
-        self.assertEqual(follow_conn.open_session("").verify(self.uri), 0)
+        """Verification succeeds when persisted stable settings are preserved."""
+        # Without stripping settings, call verify().
+        self.reopen_disagg_conn('disaggregated=(role="follower"),')
+        self.assertEqual(self.session.verify(self.uri), 0)

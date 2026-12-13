@@ -29,6 +29,7 @@ else()
         misc_tests/test_disagg_block_read_checksum.cpp
         misc_tests/test_disagg_meta_config.cpp
         misc_tests/test_disagg_replace_checkpoint.cpp
+        misc_tests/test_disagg_stable_config.cpp
         misc_tests/test_error.cpp
         misc_tests/test_evict_bool_options_reconfigure.cpp
         misc_tests/test_evict_bounded_wait.cpp
