@@ -225,3 +225,79 @@ TEST_CASE(
     close_and_drop(session, ingest, ingest_uri);
     close_and_drop(session, stable, stable_uri);
 }
+
+TEST_CASE("Layered op: stable-only batch decodes each value once", "[layered][layered_op]")
+{
+    connection_wrapper conn(DB_HOME);
+    WT_SESSION_IMPL *session_impl = conn.create_session();
+    WT_SESSION *session = &session_impl->iface;
+
+    const char *uri = "file:layered_op_batch.wt";
+    REQUIRE(session->create(session, uri, "key_format=S,value_format=u") == 0);
+    WT_CURSOR *stable = nullptr;
+    REQUIRE(session->open_cursor(session, uri, nullptr, nullptr, &stable) == 0);
+
+    /*
+     * The stored bytes: an ordinary value, and a value that starts with the tombstone bytes plus
+     * the escape byte appended on encode. Decoded, the second is three bytes.
+     */
+    const uint8_t plain[] = {'p', 'l', 'a', 'i', 'n'};
+    const uint8_t escaped[] = {0x14, 0x14, 0x14, 0x14};
+    auto insert = [&](const char *key, const uint8_t *data, size_t size) {
+        WT_ITEM value{};
+        value.data = data;
+        value.size = size;
+        stable->set_key(stable, key);
+        stable->set_value(stable, &value);
+        REQUIRE(stable->insert(stable) == 0);
+    };
+    insert("a", plain, sizeof(plain));
+    insert("b", escaped, sizeof(escaped));
+    REQUIRE(stable->reset(stable) == 0);
+
+    WTI_CLAYERED_OP op;
+    WTI_CURSOR_LAYERED clayered;
+    make_op(op, clayered, session_impl);
+    op.stable = stable;
+    clayered.stable_cursor = stable;
+
+    WT_ITEM keys[2] = {}, values[2] = {};
+    size_t n = 0;
+
+    SECTION("with stable tombstone encoding, each value is decoded exactly once")
+    {
+        F_SET(&S2C(session_impl)->disaggregated_storage, WT_DISAGG_STABLE_TOMBSTONE_ENCODING);
+        REQUIRE(__clayered_next_raw_kv_batch_stable(&op, keys, values, 2, &n) == 0);
+        REQUIRE(n == 2);
+
+        REQUIRE(values[0].size == sizeof(plain));
+        REQUIRE(memcmp(values[0].data, plain, sizeof(plain)) == 0);
+        REQUIRE(values[1].size == 3);
+
+        /* The layered cursor reports the last row, decoded once more than the stable cursor. */
+        REQUIRE(clayered.current_cursor == stable);
+        REQUIRE(clayered.iface.key.size == keys[1].size);
+        REQUIRE(memcmp(clayered.iface.key.data, keys[1].data, keys[1].size) == 0);
+        REQUIRE(clayered.iface.value.size == 3);
+        REQUIRE(memcmp(clayered.iface.value.data, escaped, 3) == 0);
+    }
+
+    SECTION("without stable tombstone encoding, nothing is stripped")
+    {
+        F_CLR(&S2C(session_impl)->disaggregated_storage, WT_DISAGG_STABLE_TOMBSTONE_ENCODING);
+        REQUIRE(__clayered_next_raw_kv_batch_stable(&op, keys, values, 2, &n) == 0);
+        REQUIRE(n == 2);
+        REQUIRE(values[1].size == sizeof(escaped));
+        REQUIRE(clayered.iface.value.size == sizeof(escaped));
+    }
+
+    SECTION("with no values requested, the layered cursor value is still decoded")
+    {
+        F_SET(&S2C(session_impl)->disaggregated_storage, WT_DISAGG_STABLE_TOMBSTONE_ENCODING);
+        REQUIRE(__clayered_next_raw_kv_batch_stable(&op, keys, nullptr, 2, &n) == 0);
+        REQUIRE(n == 2);
+        REQUIRE(clayered.iface.value.size == 3);
+    }
+
+    close_and_drop(session, stable, uri);
+}
