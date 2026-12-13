@@ -2380,7 +2380,6 @@ __disagg_mark_btrees_outdated_then_step_down(WT_SESSION_IMPL *session)
     return (0);
 }
 
-#ifdef HAVE_DIAGNOSTIC
 /*
  * __disagg_assert_no_active_writes_callback --
  *     Check that application writers have finished or are waiting for prepared resolution.
@@ -2399,7 +2398,6 @@ __disagg_assert_no_active_writes_callback(
       "application write transaction is active during disaggregated step-down");
     return (0);
 }
-#endif
 
 /*
  * __disagg_step_down_int --
@@ -2426,7 +2424,6 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
     tsp.tv_nsec = 0;
     __wt_timing_stress(session, WT_TIMING_STRESS_DISAGG_ROLE_TRANSITION, &tsp);
 
-#ifdef HAVE_DIAGNOSTIC
     /*
      * WT_TXN structures are allocated and freed as sessions are activated and closed. Lock the
      * session open/close to ensure we don't race.
@@ -2436,7 +2433,6 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
     ret = __wt_session_array_walk(session, __disagg_assert_no_active_writes_callback, true, NULL);
     __wt_spin_unlock(session, &conn->api_lock);
     WT_ERR(ret);
-#endif
 
     /*
      * Mark disaggregated btrees outdated before switching role to follower so eviction discards
