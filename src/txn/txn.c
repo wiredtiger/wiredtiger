@@ -1835,7 +1835,11 @@ __txn_stepdown_copy_op(WT_SESSION_IMPL *session, WT_TXN *txn, WT_BTREE *stable_b
     WT_DECL_RET;
     WT_UPDATE *orig;
 
-    /* Look up the update rather than use the saved pointer: eviction may have replaced it. */
+    /*
+     * Look up the update rather than use the saved pointer: eviction may have replaced it. The
+     * search adjusts flags on the calling session's transaction, which has no effect at step-down:
+     * that session is internal and runs no transaction.
+     */
     WT_RET(
       __txn_search_prepared_op(session, stable_btree, key, WT_RECNO_OOB, stable_cursorp, &orig));
     WT_ASSERT_ALWAYS(session, orig != NULL && orig->prepare_state == WT_PREPARE_INPROGRESS,
@@ -1921,9 +1925,6 @@ __wt_txn_stepdown_copy_prepared(WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_s
     saved_dhandle = session->dhandle;
     ingest_cursor = stable_cursor = NULL;
     ingest_cursor_stable_id = 0;
-
-    if (!F_ISSET(txn, WT_TXN_PREPARE))
-        return (0);
 
     /* The copies are appended to the array being walked, stop at the original operations. */
     mod_count = txn->mod_count;
