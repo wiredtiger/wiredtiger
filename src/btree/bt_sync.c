@@ -463,7 +463,7 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
          * skipped. This only applies to the local history store under fuzzy checkpoints.
          */
         if (is_hs && !WT_IS_SHARED_HS(btree) && !F_ISSET(conn, WT_CONN_PRECISE_CHECKPOINT))
-            hs_pass_gen = __wt_atomic_add_uint64(&conn->hs_pass_gen, 1);
+            hs_pass_gen = __wt_atomic_add_uint64_relaxed(&conn->hs_pass_gen, 1);
 
         /* Add in history store reconciliation for standard files. */
         rec_flags = WT_REC_CHECKPOINT;
