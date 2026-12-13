@@ -154,15 +154,8 @@ __sync_checkpoint_can_skip(WT_SESSION_IMPL *session, WT_REF *ref, uint64_t hs_pa
     if (F_ISSET(ref, WT_REF_FLAG_INTERNAL))
         return (false);
 
-    /*
-     * This is the history store btree. As part of the checkpointing the data store, we will move
-     * the older values into the history store without using any transactions, we shouldn't ignore
-     * them for consistency, unless the page was first dirtied after the history store pass started
-     * (see below). That is only done for the local history store with fuzzy checkpoints; the pass
-     * generation stays zero for the shared history store, which is never skipped.
-     */
-    if (is_hs &&
-      (F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT) || hs_pass_gen == WT_HS_GEN_NONE))
+    /* Never skip a history store page without an active pass generation. */
+    if (is_hs && (!__wt_btree_uses_hs_pass_gen(session) || hs_pass_gen == WT_HS_GEN_NONE))
         return (false);
 
     /* Always write disaggregated storage metadata for consistency. */
@@ -458,11 +451,8 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
         __wt_atomic_store_uint32_relaxed(&btree->checkpoint_cleanup_obsolete_tw_pages, 0);
         is_hs = WT_IS_HS(btree->dhandle);
 
-        /*
-         * Start a new history store pass generation so pages first dirtied during this pass can be
-         * skipped. This only applies to the local history store under fuzzy checkpoints.
-         */
-        if (is_hs && !WT_IS_SHARED_HS(btree) && !F_ISSET(conn, WT_CONN_PRECISE_CHECKPOINT))
+        /* Start a new generation so pages first dirtied during this pass can be skipped. */
+        if (__wt_btree_uses_hs_pass_gen(session))
             hs_pass_gen = __wt_atomic_add_uint64_relaxed(&conn->hs_pass_gen, 1);
 
         /* Add in history store reconciliation for standard files. */

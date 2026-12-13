@@ -1228,6 +1228,17 @@ __wt_page_modify_init(WT_SESSION_IMPL *session, WT_PAGE *page)
 }
 
 /*
+ * __wt_btree_uses_hs_pass_gen --
+ *     Only fuzzy checkpoints use the pass generation, and only for the local history store.
+ */
+static WT_INLINE bool
+__wt_btree_uses_hs_pass_gen(WT_SESSION_IMPL *session)
+{
+    return (WT_IS_HS(session->dhandle) && !WT_IS_SHARED_HS(S2BT(session)) &&
+      !F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT));
+}
+
+/*
  * __wt_page_modify_mark_first_dirty --
  *     Mark the page's first dirty information with a value that checkpoint never skips.
  */
@@ -1313,7 +1324,7 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
         if (!WT_IS_HS(session->dhandle))
             last_running =
               __wt_atomic_load_uint64_v_relaxed(&S2C(session)->txn_global.last_running);
-        else if (!F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT))
+        else if (__wt_btree_uses_hs_pass_gen(session))
             hs_pass_gen = __wt_atomic_load_uint64_relaxed(&S2C(session)->hs_pass_gen);
     }
 
