@@ -102,7 +102,7 @@ __gen_drain_callback(
 
     for (;;) {
         /* Ensure we only read the value once. */
-        v = __wt_atomic_load_uint64_v(&array_session->generations[cookie->base.which]);
+        v = __wt_atomic_load_uint64_v_relaxed(&array_session->generations[cookie->base.which]);
 
         /*
          * The generation argument is newer than the limit. Wait for threads in generations older
@@ -233,7 +233,7 @@ __gen_oldest_callback(
     WT_UNUSED(exit_walkp);
     cookie = (WT_GENERATION_COOKIE *)cookiep;
 
-    v = __wt_atomic_load_uint64_v(&array_session->generations[cookie->which]);
+    v = __wt_atomic_load_uint64_v_relaxed(&array_session->generations[cookie->which]);
     if (v != 0 && v < cookie->ret_oldest_gen)
         cookie->ret_oldest_gen = v;
 
@@ -283,7 +283,7 @@ __gen_active_callback(
     WT_UNUSED(session);
     cookie = (WT_GENERATION_COOKIE *)cookiep;
 
-    v = __wt_atomic_load_uint64_v(&array_session->generations[cookie->which]);
+    v = __wt_atomic_load_uint64_v_relaxed(&array_session->generations[cookie->which]);
     if (v != 0 && cookie->target_generation >= v) {
         cookie->ret_active = true;
         *exit_walkp = true;
