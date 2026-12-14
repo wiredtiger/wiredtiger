@@ -101,7 +101,12 @@ __gen_drain_callback(
     timeout_triggered = false;
 
     for (;;) {
-        /* Ensure we only read the value once. */
+        /*
+         * Read the value once. The read is sequentially consistent, as are a session's publish and
+         * re-check on entering a generation: either this read observes the published generation, or
+         * the session's re-check is ordered after this read and observes the advanced generation. A
+         * weaker read could return a stale zero for a session that passed its re-check.
+         */
         v = __wt_atomic_load_uint64_v(&array_session->generations[cookie->base.which]);
 
         /*
@@ -233,6 +238,11 @@ __gen_oldest_callback(
     WT_UNUSED(exit_walkp);
     cookie = (WT_GENERATION_COOKIE *)cookiep;
 
+    /*
+     * Sequentially consistent and ordered after the read of the connection generation: a session
+     * whose published generation is missed here re-checks after that read, so it enters a
+     * generation at least as new as the one read.
+     */
     v = __wt_atomic_load_uint64_v(&array_session->generations[cookie->which]);
     if (v != 0 && v < cookie->ret_oldest_gen)
         cookie->ret_oldest_gen = v;
@@ -279,6 +289,10 @@ __gen_active_callback(
     WT_UNUSED(session);
     cookie = (WT_GENERATION_COOKIE *)cookiep;
 
+    /*
+     * Sequentially consistent: a session entering concurrently either has its published generation
+     * observed here or re-checks the connection generation after this read.
+     */
     v = __wt_atomic_load_uint64_v(&array_session->generations[cookie->which]);
     if (v != 0 && cookie->target_generation >= v) {
         cookie->ret_active = true;
