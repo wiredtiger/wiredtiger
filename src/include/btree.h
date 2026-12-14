@@ -237,9 +237,12 @@ struct __wt_btree {
  * WT_SESSION_BTREE_SYNC indicates if the session is performing a sync on its current tree.
  * WT_SESSION_BTREE_SYNC_SAFE checks whether it is safe to perform an operation that would conflict
  * with a sync.
+ *
+ * WT_BTREE_SYNCING is a sequentially consistent read: an eviction marks the tree busy and then
+ * reads the sync state, while a sync sets the state and then reads the busy count, see
+ * __wt_sync_file.
  */
-#define WT_BTREE_SYNCING(btree) \
-    (__wt_atomic_load_enum_acquire(&(btree)->syncing) != WT_BTREE_SYNC_OFF)
+#define WT_BTREE_SYNCING(btree) (__wt_atomic_load_enum(&(btree)->syncing) != WT_BTREE_SYNC_OFF)
 #define WT_SESSION_BTREE_SYNC(session) ((session)->syncing && WT_BTREE_SYNCING(S2BT(session)))
 #define WT_SESSION_BTREE_SYNC_SAFE(session) \
     ((session)->syncing ||                  \

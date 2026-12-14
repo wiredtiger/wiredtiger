@@ -444,6 +444,8 @@ __wt_atomic_store_double_relaxed(double *vp, double v)
     __atomic_store(vp, &v, __ATOMIC_RELAXED);
 }
 
+#define __wt_atomic_load_enum(vp) __atomic_load_n(vp, __ATOMIC_SEQ_CST)
+#define __wt_atomic_store_enum(vp, v) __atomic_store_n(vp, v, __ATOMIC_SEQ_CST)
 #define __wt_atomic_load_enum_relaxed(vp) __atomic_load_n(vp, __ATOMIC_RELAXED)
 #define __wt_atomic_load_enum_acquire(vp) __atomic_load_n(vp, __ATOMIC_ACQUIRE)
 #define __wt_atomic_store_enum_relaxed(vp, v) __atomic_store_n(vp, v, __ATOMIC_RELAXED)

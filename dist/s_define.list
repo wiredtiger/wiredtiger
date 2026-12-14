@@ -147,6 +147,7 @@ __WT_TRET_DOMINANT
 __WT_TRET_SOFT
 __WT_TRET_WINS
 __wt_atomic_and_generic_relaxed
+__wt_atomic_load_enum
 __wt_atomic_load_enum_acquire
 __wt_atomic_load_generic_relaxed
 __wt_atomic_or_generic_relaxed

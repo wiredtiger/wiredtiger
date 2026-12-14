@@ -411,14 +411,15 @@ __wt_sync_file(WT_SESSION_IMPL *session, WT_CACHE_OP syncop)
         WT_ASSERT(session, __wt_atomic_load_enum_relaxed(&btree->syncing) == WT_BTREE_SYNC_OFF);
 
         session->syncing = true;
-        __wt_atomic_store_enum_release(&btree->syncing, WT_BTREE_SYNC_WAIT);
+        __wt_atomic_store_enum(&btree->syncing, WT_BTREE_SYNC_WAIT);
 
         /*
-         * Wait for evictions only if this tree has one in progress. The full barrier makes sure
-         * that an eviction this check misses sees the sync state.
+         * Wait for evictions only if this tree has one in progress. We write the sync state and
+         * then read the busy count, while an eviction increments the busy count and then reads the
+         * sync state. These are two different variables, so only sequentially consistent operations
+         * guarantee that an eviction this check misses sees the sync state.
          */
-        WT_FULL_BARRIER();
-        if (__wt_atomic_load_uint32_v_acquire(&btree->evict_busy) > 0)
+        if (__wt_atomic_load_uint32_v(&btree->evict_busy) > 0)
             __wt_gen_next_drain(session, WT_GEN_EVICT);
         __wt_atomic_store_enum_release(&btree->syncing, WT_BTREE_SYNC_RUNNING);
 
