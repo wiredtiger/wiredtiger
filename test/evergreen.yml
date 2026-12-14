@@ -7800,8 +7800,6 @@ buildvariants:
   expansions:
     REQUIRE_MDB_TOOLCHAIN: "1"
     ENABLE_TCMALLOC: 0
-    # Must disable ZSTD as its not available on the big endian platform (we generate the data files used for those tests here).
-    posix_configure_flags: -DENABLE_ZSTD=0
     num_jobs: $(echo "`grep -c ^processor /proc/cpuinfo`" | bc)
   tasks:
     - name: compile
@@ -7822,7 +7820,6 @@ buildvariants:
     additional_env_vars: |
       export VCPKG_FORCE_SYSTEM_BINARIES=1
       export LDFLAGS="$LDFLAGS -ldl"
-    posix_configure_flags: -DENABLE_ZSTD=0
     num_jobs: $(echo "`grep -c ^processor /proc/cpuinfo`" | bc)
   tasks:
     - name: compile
