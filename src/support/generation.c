@@ -363,7 +363,12 @@ __wt_session_gen_leave(WT_SESSION_IMPL *session, int which)
     WT_ASSERT(
       session, session->id < __wt_atomic_load_uint32_relaxed(&S2C(session)->session_array.cnt));
 
-    /* The release pairs with the scans' reads, ordering this thread's accesses ahead of them. */
+    /*
+     * A release store is enough. Paired with the scans' reads it orders this thread's accesses
+     * under the generation ahead of anything a scan frees. Unlike entering, nothing this thread
+     * does next depends on a scan observing the store: a scan that misses it sees the previous
+     * generation and waits.
+     */
     __wt_atomic_store_uint64_v_release(&session->generations[which], 0);
 }
 
