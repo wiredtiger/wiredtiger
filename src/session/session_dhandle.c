@@ -682,7 +682,6 @@ __wt_session_get_btree_ckpt(WT_SESSION_IMPL *session, const char *uri, const cha
          * possible in this loop, acquire reads encourage this.
          */
         ckpt_gen = __wt_gen(session, WT_GEN_CHECKPOINT);
-        WT_ACQUIRE_BARRIER();
         WT_ACQUIRE_READ_WITH_BARRIER(ckpt_running, S2C(session)->txn_global.checkpoint_running);
 
         if (!is_unnamed_ckpt)
