@@ -9580,13 +9580,16 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
  * down timestamp setting boundary
  */
 #define	WT_STAT_CONN_TXN_ROLLBACK_STEPDOWN		2136
-/*! verify: history store verify time (usecs) */
-#define	WT_STAT_CONN_VERIFY_HS_TIME			2137
-/*! verify: verify disaggregated storage block manager time (usecs) */
-#define	WT_STAT_CONN_VERIFY_DISAGG_BM_TIME		2138
-/*! verify: verify disk image time (usecs) */
-#define	WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME		2139
-/*! verify: verify row key order time (usecs) */
+/*!
+ * verify: disaggregated storage block manager time (usecs), OTel type:
+ * otel_counter
+ */
+#define	WT_STAT_CONN_VERIFY_DISAGG_BM_TIME		2137
+/*! verify: disk image time (usecs), OTel type: otel_counter */
+#define	WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME		2138
+/*! verify: history store time (usecs), OTel type: otel_counter */
+#define	WT_STAT_CONN_VERIFY_HS_TIME			2139
+/*! verify: row key order time (usecs), OTel type: otel_counter */
 #define	WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME		2140
 
 /*!

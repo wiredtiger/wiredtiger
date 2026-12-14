@@ -1073,10 +1073,10 @@ conn_stats = [
     ##########################################
     # Verify statistics
     ##########################################
-    VerifyStat('verify_disagg_bm_time', 'verify disaggregated storage block manager time (usecs)'),
-    VerifyStat('verify_dsk_image_time', 'verify disk image time (usecs)'),
-    VerifyStat('verify_hs_time', 'history store verify time (usecs)'),
-    VerifyStat('verify_row_key_order_time', 'verify row key order time (usecs)'),
+    VerifyStat('verify_disagg_bm_time', 'disaggregated storage block manager time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_dsk_image_time', 'disk image time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_hs_time', 'history store time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_row_key_order_time', 'row key order time (usecs)', otel_type='otel_counter'),
 
     ##########################################
     # Yield statistics
