@@ -62,8 +62,8 @@ macro(define_wiredtiger_library target type)
         target_link_libraries(${target} PRIVATE wt::lz4)
     endif()
 
-    if(HAVE_BUILTIN_EXTENSION_SNAPPY)
-        target_link_libraries(${target} PRIVATE wt::snappy)
+    if(ENABLE_SNAPPY AND HAVE_BUILTIN_EXTENSION_SNAPPY)
+        target_link_libraries(${target} PRIVATE Snappy::snappy)
     endif()
 
     if(HAVE_BUILTIN_EXTENSION_SODIUM)

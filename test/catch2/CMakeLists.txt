@@ -229,7 +229,7 @@ target_compile_definitions(catch2-unittests
 )
 add_dependencies(catch2-unittests wiredtiger_nop_compress)
 
-if(ENABLE_SNAPPY)
+if(ENABLE_SNAPPY AND NOT HAVE_BUILTIN_EXTENSION_SNAPPY)
     target_compile_definitions(catch2-unittests
         PRIVATE
             SNAPPY_EXTENSION="$<TARGET_FILE:wiredtiger_snappy>"
