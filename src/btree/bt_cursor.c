@@ -1258,7 +1258,8 @@ __btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
     /* Stepping only checks the bound ahead of it, so a key outside the bounds would escape them. */
     WT_ERR(__btcur_bounds_contains_key(
       session, cursor, &cursor->key, WT_RECNO_OOB, &key_out_of_bounds, &upper));
-    WT_ASSERT_ALWAYS(session, !key_out_of_bounds, "Seek key is outside the cursor's bounds");
+    WT_ERR_ASSERT(session, WT_DIAGNOSTIC_CURSOR_CHECK, !key_out_of_bounds, EINVAL,
+      "Seek key is outside the cursor's bounds");
 
     WT_ERR(__cursor_row_search(cbt, false, NULL, NULL));
     F_CLR(cursor, WT_CURSTD_KEY_SET);
