@@ -54,6 +54,7 @@ else()
         misc_tests/test_ref_page_type.cpp
         misc_tests/test_rwlock_api.cpp
         misc_tests/test_rwlock_writer_waiting.cpp
+        misc_tests/test_layered_ingest_prune_walk.cpp
         misc_tests/test_layered_ingest_uri.cpp
         misc_tests/test_layered_missing_stable.cpp
         misc_tests/test_layered_prepare_stepdown.cpp
@@ -106,6 +107,7 @@ else()
         ext/test_key_provider_header.cpp
         ext/test_checkpoint_meta_version.cpp
         ext/test_compressor_stored_length.cpp
+        ext/test_load_extension.cpp
         sub_level_error/api/test_sub_level_error_session_get_last_error.cpp
         sub_level_error/api/test_sub_level_error_strerror.cpp
         sub_level_error/unit/test_sub_level_error_api_end.cpp
@@ -196,6 +198,11 @@ if(NOT HAVE_BUILTIN_EXTENSION_KEY_PROVIDER)
 endif()
 
 # The compressor tests load whichever compressors this build has, and skip the rest.
+target_compile_definitions(catch2-unittests
+    PRIVATE NOP_COMPRESSOR_EXTENSION="$<TARGET_FILE:wiredtiger_nop_compress>"
+)
+add_dependencies(catch2-unittests wiredtiger_nop_compress)
+
 if(ENABLE_SNAPPY)
     target_compile_definitions(catch2-unittests
         PRIVATE
