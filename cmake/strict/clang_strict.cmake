@@ -6,6 +6,8 @@ get_clang_base_flags(clang_flags C)
 
 # Specific C flags:
 list(APPEND clang_flags "-Weverything")
+list(APPEND clang_flags "-Wno-c++-compat")
+list(APPEND clang_flags "-Wno-switch-default")
 
 # Set our common compiler flags that can be used by the rest of our build.
 set(COMPILER_DIAGNOSTIC_C_FLAGS ${clang_flags})
