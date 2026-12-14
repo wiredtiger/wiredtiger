@@ -752,6 +752,7 @@ commit_transaction(TINFO *tinfo, bool prepared)
     } else
         ret = session->commit_transaction(session, NULL);
 
+    tinfo->layered_write = false;
     if (ret == WT_ROLLBACK) {
         ++tinfo->rollback;
         trace_uri_op(tinfo, NULL, "commit rolled back read-ts=%" PRIu64 ", commit-ts=%" PRIu64,
@@ -798,6 +799,7 @@ rollback_transaction(TINFO *tinfo, bool prepared)
         testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_ROLLBACK, ts));
     }
     testutil_check(session->rollback_transaction(session, NULL));
+    tinfo->layered_write = false;
     replay_rollback(tinfo);
 
     trace_uri_op(
@@ -852,17 +854,7 @@ prepare_transaction(TINFO *tinfo)
 static void
 __stepdown_hold_prepared(WT_SESSION *session)
 {
-    WT_TXN *txn;
-    u_int i;
     bool hold;
-
-    txn = ((WT_SESSION_IMPL *)session)->txn;
-    for (i = 0; i < txn->mod_count; ++i)
-        if (txn->mod[i].btree != NULL && txn->mod[i].btree->type == BTREE_ROW &&
-          WT_URI_IS_STABLE(txn->mod[i].btree->dhandle->name))
-            break;
-    if (i == txn->mod_count)
-        return;
 
     lock_writelock(session, &g.timestamp_lock);
     hold = g.stepdown_hold_prepared && g.stepdown_prepare_waiting < WT_MAX(1, GV(RUNS_THREADS) / 2);
@@ -1169,6 +1161,10 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
     /* Track the return, our caller needs it for modify cleanup. */
     tinfo->op_ret = ret;
 
+    if (intxn && ret == 0 && (op == INSERT || op == MODIFY || op == REMOVE || op == UPDATE) &&
+      table->type == ROW && DATASOURCE(table, "layered"))
+        tinfo->layered_write = true;
+
     /*
      * If the cursor is positioned, do a small number of next/prev cursor operations in a random
      * direction.
@@ -1363,6 +1359,7 @@ ops(void *arg)
     table_lock_state_t lock_state;
 
     tinfo = arg;
+    tinfo->layered_write = false;
     mirrored_truncate = false;
     prepared = false;
     memset(&lock_state, 0, sizeof(lock_state));
@@ -1841,7 +1838,8 @@ skip_operation:
             else if (ret != ENOTSUP) {
                 testutil_assert(ret == 0);
                 prepared = true;
-                if (!pause_writes && GV(DISAGG_STEPDOWN_ASYNC) && disagg_is_mode_switch())
+                if (tinfo->layered_write && !pause_writes && GV(DISAGG_STEPDOWN_ASYNC) &&
+                  disagg_is_mode_switch())
                     __stepdown_hold_prepared(session);
             }
             /* ENOTSUP: prepare was skipped (no valid timestamp), treat as unprepared. */

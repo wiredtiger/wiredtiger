@@ -464,6 +464,7 @@ typedef struct {
     WT_ITEM *lastkey, _lastkey;
 
     bool ignore_prepare;      /* read with ignore_prepare */
+    bool layered_write;       /* Successful row-store layered write in the current transaction */
     bool repeatable_reads;    /* if read ops repeatable */
     bool repeatable_wrap;     /* if circular buffer wrapped */
     uint64_t opid;            /* Operation ID */
