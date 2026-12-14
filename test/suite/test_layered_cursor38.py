@@ -49,22 +49,13 @@ class test_layered_cursor38(wttest.WiredTigerTestCase):
     ]
     scenarios = make_scenarios(disagg_storages, sizes)
 
-    calls = stat.conn.cursor_next_raw_kv_batch
-    requested = stat.conn.cursor_next_raw_kv_batch_requested
-    returned = stat.conn.cursor_next_raw_kv_batch_result
-    fast = stat.conn.cursor_next_raw_kv_batch_stable_fastpath
-    slow_ingest = stat.conn.cursor_next_raw_kv_batch_slow_ingest
-    slow_truncates = stat.conn.cursor_next_raw_kv_batch_slow_truncates
-    slow_blocked_key = stat.conn.cursor_next_raw_kv_batch_slow_blocked_key
-    batch_stats = [calls, requested, returned, fast, slow_ingest, slow_truncates, slow_blocked_key]
-
     def conn_config(self):
         return self.extensionsConfig() + self.conn_base_config + 'disaggregated=(role="leader")'
 
     def make_key(self, i):
         return f'key{i:08d}'
 
-    # Stable keys are even numbers, so odd keys can be added to the follower interleaved.
+    # Stable keys are even numbers, so odd keys can be added to the follower interleaved
     def setUp(self):
         super().setUp()
         self.session.create(self.uri, self.table_config)
@@ -76,9 +67,6 @@ class test_layered_cursor38(wttest.WiredTigerTestCase):
         cursor.close()
         self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(10))
         self.session.checkpoint()
-
-    def step_down(self):
-        self.conn.reconfigure('disaggregated=(role="follower")')
 
     def decode(self, raw):
         return raw.rstrip(b'\x00').decode()
@@ -96,112 +84,119 @@ class test_layered_cursor38(wttest.WiredTigerTestCase):
             batches.append(batch)
         return batches
 
-    def stats(self):
-        return self.get_stats(self.batch_stats, '', self.session)
-
-    def deltas(self, before):
-        after = self.stats()
-        return {s: after[s] - before[s] for s in self.batch_stats}
-
-    # Read the whole table in batches, returning the rows.
     def read_table(self):
-        before = self.stats()
-
         cursor = self.session.open_cursor(self.uri)
         batches = self.read_batches(cursor)
         cursor.close()
-
-        rows = [row for batch in batches for row in batch]
-        return rows, self.deltas(before)
+        return [row for batch in batches for row in batch]
 
     def test_leader_reads_stable_directly(self):
         fast = self.get_stat(stat.conn.cursor_next_raw_kv_batch_stable_fastpath)
-        rows, _ = self.read_table()
+        rows = self.read_table()
         self.assertEqual(rows, sorted(self.rows.items()))
 
         self.assertStatGreaterSoon(stat.conn.cursor_next_raw_kv_batch_stable_fastpath, fast)
-        self.assertEqual(self.get_stat(stat.conn.cursor_next_raw_kv_batch_slow_ingest), 0)
-        self.assertEqual(self.get_stat(stat.conn.cursor_next_raw_kv_batch_slow_truncates), 0)
-        self.assertEqual(self.get_stat(stat.conn.cursor_next_raw_kv_batch_slow_blocked_key), 0)
+        self.assertStatEqualSoon(stat.conn.cursor_next_raw_kv_batch_slow_ingest, 0)
+        self.assertStatEqualSoon(stat.conn.cursor_next_raw_kv_batch_slow_truncates, 0)
+        self.assertStatEqualSoon(stat.conn.cursor_next_raw_kv_batch_slow_blocked_key, 0)
 
-    # A follower always merges with its ingest table, even when nothing has been written to it.
+    # A follower always merges with its ingest table, even when nothing has been written to it
     def test_follower_without_ingest_writes(self):
-        self.step_down()
-        rows, delta = self.read_table()
+        self.conn.reconfigure('disaggregated=(role="follower")')
+
+        slow = self.get_stat(stat.conn.cursor_next_raw_kv_batch_slow_ingest)
+        rows = self.read_table()
+
         self.assertEqual(rows, sorted(self.rows.items()))
-        self.assertEqual(delta[self.fast], 0)
-        self.assertGreater(delta[self.slow_ingest], 0)
+        self.assertStatEqualSoon(stat.conn.cursor_next_raw_kv_batch_stable_fastpath, 0)
+        self.assertStatGreaterSoon(stat.conn.cursor_next_raw_kv_batch_slow_ingest, slow)
 
-    # Overwritten, removed and newly inserted keys all show up correctly in the batches.
+    # Overwritten, removed and newly inserted keys all show up correctly
     def test_follower_merges_ingest(self):
-        self.step_down()
+        self.conn.reconfigure('disaggregated=(role="follower")')
         expected = dict(self.rows)
-        with closing(self.session.open_cursor(self.uri)) as cursor:
-            with self.transaction(commit_timestamp=20):
-                for i in (10, 20):
-                    key = self.make_key(i)
-                    expected[key] = cursor[key] = f'ingest{i}'
-                for i in (30, 40):
-                    key = self.make_key(i)
-                    cursor.set_key(key)
-                    self.assertEqual(cursor.remove(), 0)
-                    del expected[key]
-                for i in (1, 15, 2 * self.nrows + 1):
-                    key = self.make_key(i)
-                    expected[key] = cursor[key] = f'new{i}'
+        cursor = self.session.open_cursor(self.uri)
+        with self.transaction(commit_timestamp=20):
+            for i in (10, 20):
+                key = self.make_key(i)
+                expected[key] = cursor[key] = f'ingest{i}'
+            for i in (30, 40):
+                key = self.make_key(i)
+                cursor.set_key(key)
+                self.assertEqual(cursor.remove(), 0)
+                del expected[key]
 
-        rows, delta = self.read_table()
+            # Insert a couple of random ingest keys -- beginning, middle, end.
+            for i in (1, 15, 2 * self.nrows + 1):
+                key = self.make_key(i)
+                expected[key] = cursor[key] = f'new{i}'
+        cursor.close()
+
+        fast = self.get_stat(stat.conn.cursor_next_raw_kv_batch_stable_fastpath)
+        slow = self.get_stat(stat.conn.cursor_next_raw_kv_batch_slow_ingest)
+        rows = self.read_table()
         self.assertEqual(rows, sorted(expected.items()))
-        self.assertEqual(delta[self.fast], 0)
-        self.assertGreater(delta[self.slow_ingest], 0)
 
-    # Keys inside a truncated range are not returned.
+        self.assertStatEqualSoon(stat.conn.cursor_next_raw_kv_batch_stable_fastpath, fast)
+        self.assertStatGreaterSoon(stat.conn.cursor_next_raw_kv_batch_slow_ingest, slow)
+
+    # Keys inside a truncated range are not returned
     def test_follower_truncate(self):
-        self.step_down()
+        self.conn.reconfigure('disaggregated=(role="follower")')
         inserted = self.get_stat(stat.conn.layered_truncate_list_entries_inserted)
+
         start, stop = self.make_key(100), self.make_key(200)
-        with closing(self.session.open_cursor(self.uri)) as c1, \
-             closing(self.session.open_cursor(self.uri)) as c2:
-            c1.set_key(start)
-            c2.set_key(stop)
-            with self.transaction(commit_timestamp=20):
-                self.session.truncate(None, c1, c2, None)
-        self.assertGreater(self.get_stat(stat.conn.layered_truncate_list_entries_inserted), inserted)
+        begin = self.session.open_cursor(self.uri)
+        end = self.session.open_cursor(self.uri)
+        begin.set_key(start)
+        end.set_key(stop)
+        with self.transaction(commit_timestamp=20):
+            self.session.truncate(None, begin, end, None)
+        begin.close()
+        end.close()
+
+        self.assertStatGreaterSoon(stat.conn.layered_truncate_list_entries_inserted, inserted)
 
         expected = sorted((k, v) for k, v in self.rows.items() if not start <= k <= stop)
-        rows, delta = self.read_table()
+        fast = self.get_stat(stat.conn.cursor_next_raw_kv_batch_stable_fastpath)
+        truncates = self.get_stat(stat.conn.cursor_next_raw_kv_batch_slow_truncates)
+        rows = self.read_table()
         self.assertEqual(rows, expected)
-        self.assertEqual(delta[self.fast], 0)
-        self.assertGreater(delta[self.slow_truncates], 0)
 
-    # A walk positioned on the leader cannot carry its snapshot over a step-down, so the next batch
-    # is refused. After a reset the cursor returns the follower's rows, including writes made after
+        self.assertStatEqualSoon(stat.conn.cursor_next_raw_kv_batch_stable_fastpath, fast)
+        self.assertStatGreaterSoon(stat.conn.cursor_next_raw_kv_batch_slow_truncates, truncates)
+
+    # A cursor positioned on the leader cannot carry its position across a step-down, so the next batch
+    # fails. After a reset the cursor returns the follower's rows, including writes made after
     # the step-down.
     def test_step_down_mid_walk(self):
         expected = dict(self.rows)
-        before = self.stats()
-        with closing(self.session.open_cursor(self.uri)) as cursor:
-            rows = self.read_batch(cursor)
-            self.assertGreater(len(rows), 0)
-            self.assertEqual(rows, sorted(self.rows.items())[:len(rows)])
-            self.assertGreater(self.deltas(before)[self.fast], 0)
+        slow_ingest = self.get_stat(stat.conn.cursor_next_raw_kv_batch_slow_ingest)
+        cursor = self.session.open_cursor(self.uri)
+        fast = self.get_stat(stat.conn.cursor_next_raw_kv_batch_stable_fastpath)
+        rows = self.read_batch(cursor)
+        self.assertGreater(len(rows), 0)
+        self.assertEqual(rows, sorted(self.rows.items())[:len(rows)])
+        self.assertStatGreaterSoon(stat.conn.cursor_next_raw_kv_batch_stable_fastpath, fast)
 
-            self.step_down()
-            writer = self.conn.open_session('')
-            with closing(writer.open_cursor(self.uri)) as wcursor:
-                with self.transaction(session=writer, commit_timestamp=20):
-                    ingest_key = self.make_key(300)
-                    expected[ingest_key] = wcursor[ingest_key] = 'ingest300'
+        self.conn.reconfigure('disaggregated=(role="follower")')
+        write_session = self.conn.open_session('')
+        write_cursor = write_session.open_cursor(self.uri)
+        with self.transaction(session=write_session, commit_timestamp=20):
+            ingest_key = self.make_key(300)
+            expected[ingest_key] = write_cursor[ingest_key] = 'ingest300'
 
-                    new_key = self.make_key(301)
-                    expected[new_key] = wcursor[new_key] = 'new301'
-            writer.close()
+            new_key = self.make_key(301)
+            expected[new_key] = write_cursor[new_key] = 'new301'
+        write_cursor.close()
+        write_session.close()
 
-            self.assertRaisesException(wiredtiger.WiredTigerError,
-                lambda: self.read_batch(cursor), '/conflict between concurrent operations/')
+        self.assertRaisesException(wiredtiger.WiredTigerError,
+            lambda: self.read_batch(cursor), '/conflict between concurrent operations/')
 
-            cursor.reset()
-            rows = [row for batch in self.read_batches(cursor) for row in batch]
+        cursor.reset()
+        rows = [row for batch in self.read_batches(cursor) for row in batch]
+        cursor.close()
 
         self.assertEqual(rows, sorted(expected.items()))
-        self.assertGreater(self.deltas(before)[self.slow_ingest], 0)
+        self.assertStatGreaterSoon(stat.conn.cursor_next_raw_kv_batch_slow_ingest, slow_ingest)
