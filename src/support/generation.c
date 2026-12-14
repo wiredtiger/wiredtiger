@@ -248,10 +248,8 @@ __gen_oldest_callback(
 uint64_t
 __wt_gen_oldest(WT_SESSION_IMPL *session, int which)
 {
-    WT_CONNECTION_IMPL *conn;
     WT_GENERATION_COOKIE cookie;
 
-    conn = S2C(session);
     WT_CLEAR(cookie);
     cookie.which = which;
 
