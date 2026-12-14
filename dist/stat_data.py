@@ -1073,6 +1073,7 @@ conn_stats = [
     ##########################################
     # Verify statistics
     ##########################################
+    VerifyStat('verify_disagg_bm_time', 'verify disaggregated storage block manager time (usecs)'),
     VerifyStat('verify_dsk_image_time', 'verify disk image time (usecs)'),
     VerifyStat('verify_hs_time', 'history store verify time (usecs)'),
     VerifyStat('verify_row_key_order_time', 'verify row key order time (usecs)'),

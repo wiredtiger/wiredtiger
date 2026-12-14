@@ -4039,6 +4039,7 @@ static const char *const __stats_connection_desc[] = {
   "transaction: write transactions rolled back for straddling the step-down timestamp setting "
   "boundary",
   "verify: history store verify time (usecs)",
+  "verify: verify disaggregated storage block manager time (usecs)",
   "verify: verify disk image time (usecs)",
   "verify: verify row key order time (usecs)",
 };
@@ -5199,6 +5200,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_TXN_UPDATE_CONFLICT,
   WT_STAT_CONN_TXN_ROLLBACK_STEPDOWN,
   WT_STAT_CONN_VERIFY_HS_TIME,
+  WT_STAT_CONN_VERIFY_DISAGG_BM_TIME,
   WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME,
   WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME,
 };
@@ -6414,6 +6416,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->txn_update_conflict = 0;
     stats->txn_rollback_stepdown = 0;
     stats->verify_hs_time = 0;
+    stats->verify_disagg_bm_time = 0;
     stats->verify_dsk_image_time = 0;
     stats->verify_row_key_order_time = 0;
 }
@@ -7965,6 +7968,7 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->txn_update_conflict += WT_STAT_CONN_READ(from, txn_update_conflict);
     to->txn_rollback_stepdown += WT_STAT_CONN_READ(from, txn_rollback_stepdown);
     to->verify_hs_time += WT_STAT_CONN_READ(from, verify_hs_time);
+    to->verify_disagg_bm_time += WT_STAT_CONN_READ(from, verify_disagg_bm_time);
     to->verify_dsk_image_time += WT_STAT_CONN_READ(from, verify_dsk_image_time);
     to->verify_row_key_order_time += WT_STAT_CONN_READ(from, verify_row_key_order_time);
 }
