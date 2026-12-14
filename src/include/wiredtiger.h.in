@@ -9583,9 +9583,9 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
 /*! verify: history store verify time (usecs) */
 #define	WT_STAT_CONN_VERIFY_HS_TIME			2137
 /*! verify: verify disk image time (usecs) */
-#define	WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME		2136
+#define	WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME		2138
 /*! verify: verify row key order time (usecs) */
-#define	WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME		2137
+#define	WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME		2139
 
 /*!
  * @}
