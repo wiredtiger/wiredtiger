@@ -6742,7 +6742,12 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
  * cache: eviction server push pages to queue failed because of racing
  * with setting flag
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_PUSH_PAGES_FAILED_WHEN_FLAGING	1128
+#define	WT_STAT_CONN_EVICTION_SERVER_PUSH_PAGES_FAILED_WHEN_FLAGING	1127
+/*!
+ * cache: eviction server queued pages holding updates above the
+ * checkpoint timestamp so the running checkpoint can adopt the image
+ */
+#define	WT_STAT_CONN_EVICTION_SERVER_PAGES_QUEUED_AHEAD_OF_CHECKPOINT	1128
 /*! cache: eviction server refills that ended after visiting every handle */
 #define	WT_STAT_CONN_EVICTION_SERVER_REFILL_END_LAP_COMPLETE	1129
 /*!
@@ -6813,885 +6818,885 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
 #define	WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_PRUNE_TIMESTAMP	1147
 /*!
  * cache: eviction server skips pages that have been reconciled
+ * previously at the same checkpoint timestamp
+ */
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_CHECKPOINT_TIMESTAMP_NOT_MOVE	1148
+/*!
+ * cache: eviction server skips pages that have been reconciled
  * previously at the same prune timestamp
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_PRUNE_TIMESTAMP_NOT_MOVE	1148
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_PRUNE_TIMESTAMP_NOT_MOVE	1149
 /*!
  * cache: eviction server skips pages that previously failed eviction and
  * likely will again
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_RETRY	1149
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_RETRY	1150
 /*! cache: eviction server skips pages that we do not want to evict */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_UNWANTED_PAGES	1150
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_UNWANTED_PAGES	1151
 /*!
  * cache: eviction server skips restored pages whose pinned stable
  * timestamp and oldest transaction ID have not moved since the last
  * eviction
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_RESTORED_UNCHANGED	1151
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_RESTORED_UNCHANGED	1152
 /*!
  * cache: eviction server skips resuming trees whose walk already
  * traversed the whole tree
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_WALK_COMPLETE	1152
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_WALK_COMPLETE	1153
 /*! cache: eviction server skips stable btrees in disagg */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_STABLE_TREES	1153
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_STABLE_TREES	1154
 /*! cache: eviction server skips tree that we do not want to evict */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_UNWANTED_TREE	1154
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_UNWANTED_TREE	1155
 /*!
  * cache: eviction server skips tree that we do not want to evict before
  * releasing the handle list lock
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_UNWANTED_TREE_EARLY	1155
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_UNWANTED_TREE_EARLY	1156
 /*!
  * cache: eviction server skips trees because there are too many active
  * walks
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_TOO_MANY_ACTIVE_WALKS	1156
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_TOO_MANY_ACTIVE_WALKS	1157
 /*! cache: eviction server skips trees that are being checkpointed */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_CHECKPOINTING_TREES	1157
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_CHECKPOINTING_TREES	1158
 /*!
  * cache: eviction server skips trees that are configured to stick in
  * cache
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_STICK_IN_CACHE	1158
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_STICK_IN_CACHE	1159
 /*! cache: eviction server skips trees that disable eviction */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_EVICTION_DISABLED	1159
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_EVICTION_DISABLED	1160
 /*! cache: eviction server skips trees that were not useful before */
-#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_NOT_USEFUL_BEFORE	1160
+#define	WT_STAT_CONN_EVICTION_SERVER_SKIP_TREES_NOT_USEFUL_BEFORE	1161
 /*!
  * cache: eviction server slept, because we did not make progress with
  * eviction
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_SLEPT		1161
+#define	WT_STAT_CONN_EVICTION_SERVER_SLEPT		1162
 /*!
  * cache: eviction server time in eviction passes, including backoff
  * waits and server-driven eviction (usecs)
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_PASS_TIME		1162
+#define	WT_STAT_CONN_EVICTION_SERVER_PASS_TIME		1163
 /*! cache: eviction server time refilling eviction queues (usecs) */
-#define	WT_STAT_CONN_EVICTION_SERVER_REFILL_TIME	1163
+#define	WT_STAT_CONN_EVICTION_SERVER_REFILL_TIME	1164
 /*!
  * cache: eviction server time sleeping because eviction made no progress
  * (usecs)
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_SLEPT_TIME		1164
+#define	WT_STAT_CONN_EVICTION_SERVER_SLEPT_TIME		1165
 /*!
  * cache: eviction server time updating the pinned timestamp and oldest
  * transaction ID (usecs)
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_OLDEST_ID_TIME	1165
+#define	WT_STAT_CONN_EVICTION_SERVER_OLDEST_ID_TIME	1166
 /*!
  * cache: eviction server time waiting for the handle list lock during
  * queue refills (usecs)
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_REFILL_HANDLE_LOCK_TIME	1166
+#define	WT_STAT_CONN_EVICTION_SERVER_REFILL_HANDLE_LOCK_TIME	1167
 /*! cache: eviction server time walking trees during queue refills (usecs) */
-#define	WT_STAT_CONN_EVICTION_SERVER_REFILL_TREE_WALK_TIME	1167
+#define	WT_STAT_CONN_EVICTION_SERVER_REFILL_TREE_WALK_TIME	1168
 /*! cache: eviction server unable to reach eviction goal */
-#define	WT_STAT_CONN_EVICTION_SLOW			1168
+#define	WT_STAT_CONN_EVICTION_SLOW			1169
 /*! cache: eviction server waiting for a leaf page */
-#define	WT_STAT_CONN_EVICTION_WALK_LEAF_NOTFOUND	1169
+#define	WT_STAT_CONN_EVICTION_WALK_LEAF_NOTFOUND	1170
 /*!
  * cache: eviction server walks trees that queue no pages for a one-page
  * target
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_WALK_ONE_PAGE_TARGET_UNPRODUCTIVE	1170
+#define	WT_STAT_CONN_EVICTION_SERVER_WALK_ONE_PAGE_TARGET_UNPRODUCTIVE	1171
 /*!
  * cache: eviction server walks trees within their walk period because
  * they dominate the cache
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_WALK_DOMINATING_CACHE	1171
+#define	WT_STAT_CONN_EVICTION_SERVER_WALK_DOMINATING_CACHE	1172
 /*!
  * cache: eviction server walks trees within their walk period because
  * they dominate the cache but queues no pages
  */
-#define	WT_STAT_CONN_EVICTION_SERVER_WALK_DOMINATING_CACHE_UNPRODUCTIVE	1172
+#define	WT_STAT_CONN_EVICTION_SERVER_WALK_DOMINATING_CACHE_UNPRODUCTIVE	1173
 /*! cache: eviction state */
-#define	WT_STAT_CONN_EVICTION_STATE			1173
+#define	WT_STAT_CONN_EVICTION_STATE			1174
 /*!
  * cache: eviction threshold cache full target multiplied by 100 for
  * precision
  */
-#define	WT_STAT_CONN_EVICTION_THRESHOLD_CACHE_FULL_TARGET	1174
+#define	WT_STAT_CONN_EVICTION_THRESHOLD_CACHE_FULL_TARGET	1175
 /*!
  * cache: eviction threshold cache full trigger multiplied by 100 for
  * precision
  */
-#define	WT_STAT_CONN_EVICTION_THRESHOLD_CACHE_FULL_TRIGGER	1175
+#define	WT_STAT_CONN_EVICTION_THRESHOLD_CACHE_FULL_TRIGGER	1176
 /*! cache: eviction threshold dirty target multiplied by 100 for precision */
-#define	WT_STAT_CONN_EVICTION_THRESHOLD_DIRTY_TARGET	1176
+#define	WT_STAT_CONN_EVICTION_THRESHOLD_DIRTY_TARGET	1177
 /*!
  * cache: eviction threshold dirty trigger multiplied by 100 for
  * precision
  */
-#define	WT_STAT_CONN_EVICTION_THRESHOLD_DIRTY_TRIGGER	1177
+#define	WT_STAT_CONN_EVICTION_THRESHOLD_DIRTY_TRIGGER	1178
 /*!
  * cache: eviction threshold updates target multiplied by 100 for
  * precision
  */
-#define	WT_STAT_CONN_EVICTION_THRESHOLD_UPDATES_TARGET	1178
+#define	WT_STAT_CONN_EVICTION_THRESHOLD_UPDATES_TARGET	1179
 /*!
  * cache: eviction threshold updates trigger multiplied by 100 for
  * precision
  */
-#define	WT_STAT_CONN_EVICTION_THRESHOLD_UPDATES_TRIGGER	1179
+#define	WT_STAT_CONN_EVICTION_THRESHOLD_UPDATES_TRIGGER	1180
 /*!
  * cache: eviction walk most recent sleeps for checkpoint handle
  * gathering
  */
-#define	WT_STAT_CONN_EVICTION_WALK_SLEEPS		1180
+#define	WT_STAT_CONN_EVICTION_WALK_SLEEPS		1181
 /*! cache: eviction walk pages queued that had updates */
-#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_QUEUED_UPDATES	1181
+#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_QUEUED_UPDATES	1182
 /*! cache: eviction walk pages queued that were clean */
-#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_QUEUED_CLEAN	1182
+#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_QUEUED_CLEAN	1183
 /*! cache: eviction walk pages queued that were dirty */
-#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_QUEUED_DIRTY	1183
+#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_QUEUED_DIRTY	1184
 /*! cache: eviction walk pages seen that had updates */
-#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_SEEN_UPDATES	1184
+#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_SEEN_UPDATES	1185
 /*! cache: eviction walk pages seen that were clean */
-#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_SEEN_CLEAN	1185
+#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_SEEN_CLEAN	1186
 /*! cache: eviction walk pages seen that were dirty */
-#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_SEEN_DIRTY	1186
+#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_SEEN_DIRTY	1187
 /*! cache: eviction walk restored - had to walk this many pages */
-#define	WT_STAT_CONN_NPOS_EVICT_WALK_MAX		1187
+#define	WT_STAT_CONN_NPOS_EVICT_WALK_MAX		1188
 /*! cache: eviction walk restored position */
-#define	WT_STAT_CONN_EVICTION_RESTORED_POS		1188
+#define	WT_STAT_CONN_EVICTION_RESTORED_POS		1189
 /*! cache: eviction walk restored position differs from the saved one */
-#define	WT_STAT_CONN_EVICTION_RESTORED_POS_DIFFER	1189
+#define	WT_STAT_CONN_EVICTION_RESTORED_POS_DIFFER	1190
 /*! cache: eviction walk target pages histogram - 0-9 */
-#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_LT10	1190
+#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_LT10	1191
 /*! cache: eviction walk target pages histogram - 10-31 */
-#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_LT32	1191
+#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_LT32	1192
 /*! cache: eviction walk target pages histogram - 128 and higher */
-#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_GE128	1192
+#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_GE128	1193
 /*! cache: eviction walk target pages histogram - 32-63 */
-#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_LT64	1193
+#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_LT64	1194
 /*! cache: eviction walk target pages histogram - 64-128 */
-#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_LT128	1194
+#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_LT128	1195
 /*!
  * cache: eviction walk target pages reduced due to history store cache
  * pressure
  */
-#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_REDUCED	1195
+#define	WT_STAT_CONN_CACHE_EVICTION_TARGET_PAGE_REDUCED	1196
 /*! cache: eviction walk target strategy clean pages */
-#define	WT_STAT_CONN_EVICTION_TARGET_STRATEGY_CLEAN	1196
+#define	WT_STAT_CONN_EVICTION_TARGET_STRATEGY_CLEAN	1197
 /*! cache: eviction walk target strategy dirty pages */
-#define	WT_STAT_CONN_EVICTION_TARGET_STRATEGY_DIRTY	1197
+#define	WT_STAT_CONN_EVICTION_TARGET_STRATEGY_DIRTY	1198
 /*! cache: eviction walk target strategy pages with updates */
-#define	WT_STAT_CONN_EVICTION_TARGET_STRATEGY_UPDATES	1198
+#define	WT_STAT_CONN_EVICTION_TARGET_STRATEGY_UPDATES	1199
 /*! cache: eviction walks abandoned */
-#define	WT_STAT_CONN_EVICTION_WALKS_ABANDONED		1199
+#define	WT_STAT_CONN_EVICTION_WALKS_ABANDONED		1200
 /*! cache: eviction walks gave up because they restarted their walk twice */
-#define	WT_STAT_CONN_EVICTION_WALKS_STOPPED		1200
+#define	WT_STAT_CONN_EVICTION_WALKS_STOPPED		1201
 /*!
  * cache: eviction walks gave up because they saw too many pages and
  * found no candidates
  */
-#define	WT_STAT_CONN_EVICTION_WALKS_GAVE_UP_NO_TARGETS	1201
+#define	WT_STAT_CONN_EVICTION_WALKS_GAVE_UP_NO_TARGETS	1202
 /*!
  * cache: eviction walks gave up because they saw too many pages and
  * found too few candidates
  */
-#define	WT_STAT_CONN_EVICTION_WALKS_GAVE_UP_RATIO	1202
+#define	WT_STAT_CONN_EVICTION_WALKS_GAVE_UP_RATIO	1203
 /*!
  * cache: eviction walks random search fails to locate a page, results in
  * a null position
  */
-#define	WT_STAT_CONN_EVICTION_WALK_RANDOM_RETURNS_NULL_POSITION	1203
+#define	WT_STAT_CONN_EVICTION_WALK_RANDOM_RETURNS_NULL_POSITION	1204
 /*! cache: eviction walks reached end of tree */
-#define	WT_STAT_CONN_EVICTION_WALKS_ENDED		1204
+#define	WT_STAT_CONN_EVICTION_WALKS_ENDED		1205
 /*! cache: eviction walks restarted */
-#define	WT_STAT_CONN_EVICTION_WALK_RESTART		1205
+#define	WT_STAT_CONN_EVICTION_WALK_RESTART		1206
 /*! cache: eviction walks started from root of tree */
-#define	WT_STAT_CONN_EVICTION_WALK_FROM_ROOT		1206
+#define	WT_STAT_CONN_EVICTION_WALK_FROM_ROOT		1207
 /*! cache: eviction walks started from saved location in tree */
-#define	WT_STAT_CONN_EVICTION_WALK_SAVED_POS		1207
+#define	WT_STAT_CONN_EVICTION_WALK_SAVED_POS		1208
 /*! cache: eviction worker thread active, OTel type: otel_gauge */
-#define	WT_STAT_CONN_EVICTION_ACTIVE_WORKERS		1208
+#define	WT_STAT_CONN_EVICTION_ACTIVE_WORKERS		1209
 /*! cache: eviction worker thread stable number, OTel type: otel_gauge */
-#define	WT_STAT_CONN_EVICTION_STABLE_STATE_WORKERS	1209
+#define	WT_STAT_CONN_EVICTION_STABLE_STATE_WORKERS	1210
 /*!
  * cache: evictions that found no snapshot published by the running
  * checkpoint
  */
-#define	WT_STAT_CONN_EVICTION_CKPT_SNAPSHOT_DECLINED	1210
+#define	WT_STAT_CONN_EVICTION_CKPT_SNAPSHOT_DECLINED	1211
 /*! cache: files with active eviction walks */
-#define	WT_STAT_CONN_EVICTION_WALKS_ACTIVE		1211
+#define	WT_STAT_CONN_EVICTION_WALKS_ACTIVE		1212
 /*! cache: files with new eviction walks started */
-#define	WT_STAT_CONN_EVICTION_WALKS_STARTED		1212
+#define	WT_STAT_CONN_EVICTION_WALKS_STARTED		1213
 /*!
  * cache: forced eviction - do not retry count to evict pages selected to
  * evict during reconciliation
  */
-#define	WT_STAT_CONN_EVICTION_FORCE_NO_RETRY		1213
+#define	WT_STAT_CONN_EVICTION_FORCE_NO_RETRY		1214
 /*!
  * cache: forced eviction - history store pages failed to evict while
  * session has history store cursor open
  */
-#define	WT_STAT_CONN_EVICTION_FORCE_HS_FAIL		1214
+#define	WT_STAT_CONN_EVICTION_FORCE_HS_FAIL		1215
 /*!
  * cache: forced eviction - history store pages selected while session
  * has history store cursor open
  */
-#define	WT_STAT_CONN_EVICTION_FORCE_HS			1215
+#define	WT_STAT_CONN_EVICTION_FORCE_HS			1216
 /*!
  * cache: forced eviction - history store pages successfully evicted
  * while session has history store cursor open
  */
-#define	WT_STAT_CONN_EVICTION_FORCE_HS_SUCCESS		1216
+#define	WT_STAT_CONN_EVICTION_FORCE_HS_SUCCESS		1217
 /*!
  * cache: forced eviction - pages evicted belonging to ingest btrees
  * count
  */
-#define	WT_STAT_CONN_EVICTION_FORCE_INGEST_SUCCESS	1217
+#define	WT_STAT_CONN_EVICTION_FORCE_INGEST_SUCCESS	1218
 /*! cache: forced eviction - pages evicted that were clean count */
-#define	WT_STAT_CONN_EVICTION_FORCE_CLEAN		1218
+#define	WT_STAT_CONN_EVICTION_FORCE_CLEAN		1219
 /*! cache: forced eviction - pages evicted that were dirty count */
-#define	WT_STAT_CONN_EVICTION_FORCE_DIRTY		1219
+#define	WT_STAT_CONN_EVICTION_FORCE_DIRTY		1220
 /*!
  * cache: forced eviction - pages selected because of a large number of
  * updates to a single item
  */
-#define	WT_STAT_CONN_EVICTION_FORCE_LONG_UPDATE_LIST	1220
+#define	WT_STAT_CONN_EVICTION_FORCE_LONG_UPDATE_LIST	1221
 /*!
  * cache: forced eviction - pages selected because of too many deleted
  * items count
  */
-#define	WT_STAT_CONN_EVICTION_FORCE_DELETE		1221
+#define	WT_STAT_CONN_EVICTION_FORCE_DELETE		1222
 /*!
  * cache: forced eviction - pages selected belonging to ingest btrees
  * unable to be evicted count
  */
-#define	WT_STAT_CONN_EVICTION_FORCE_INGEST_FAIL		1222
+#define	WT_STAT_CONN_EVICTION_FORCE_INGEST_FAIL		1223
 /*! cache: forced eviction - pages selected count */
-#define	WT_STAT_CONN_EVICTION_FORCE			1223
+#define	WT_STAT_CONN_EVICTION_FORCE			1224
 /*! cache: forced eviction - pages selected unable to be evicted count */
-#define	WT_STAT_CONN_EVICTION_FORCE_FAIL		1224
+#define	WT_STAT_CONN_EVICTION_FORCE_FAIL		1225
 /*!
  * cache: garbage collection from the ingest btree page is skipped
  * because the prune timestamp has not moved
  */
-#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_PRUNE_TIMESTAMP	1225
+#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_PRUNE_TIMESTAMP	1226
 /*! cache: hazard pointer blocked page eviction */
-#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_HAZARD	1226
+#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_HAZARD	1227
 /*! cache: hazard pointer check calls */
-#define	WT_STAT_CONN_CACHE_HAZARD_CHECKS		1227
+#define	WT_STAT_CONN_CACHE_HAZARD_CHECKS		1228
 /*! cache: hazard pointer check entries walked */
-#define	WT_STAT_CONN_CACHE_HAZARD_WALKS			1228
+#define	WT_STAT_CONN_CACHE_HAZARD_WALKS			1229
 /*! cache: hazard pointer maximum array length */
-#define	WT_STAT_CONN_CACHE_HAZARD_MAX			1229
+#define	WT_STAT_CONN_CACHE_HAZARD_MAX			1230
 /*! cache: history store cursor not cached during eviction */
-#define	WT_STAT_CONN_CACHE_EVICTION_HS_CURSOR_NOT_CACHED	1230
+#define	WT_STAT_CONN_CACHE_EVICTION_HS_CURSOR_NOT_CACHED	1231
 /*! cache: history store table insert calls */
-#define	WT_STAT_CONN_CACHE_HS_INSERT			1231
+#define	WT_STAT_CONN_CACHE_HS_INSERT			1232
 /*! cache: history store table insert calls that returned restart */
-#define	WT_STAT_CONN_CACHE_HS_INSERT_RESTART		1232
+#define	WT_STAT_CONN_CACHE_HS_INSERT_RESTART		1233
 /*! cache: history store table key to be processed */
-#define	WT_STAT_CONN_CACHE_HS_KEY_PROCESSED		1233
+#define	WT_STAT_CONN_CACHE_HS_KEY_PROCESSED		1234
 /*! cache: history store table max on-disk size */
-#define	WT_STAT_CONN_CACHE_HS_ONDISK_MAX		1234
+#define	WT_STAT_CONN_CACHE_HS_ONDISK_MAX		1235
 /*! cache: history store table on-disk size */
-#define	WT_STAT_CONN_CACHE_HS_ONDISK			1235
+#define	WT_STAT_CONN_CACHE_HS_ONDISK			1236
 /*! cache: history store table reads */
-#define	WT_STAT_CONN_CACHE_HS_READ			1236
+#define	WT_STAT_CONN_CACHE_HS_READ			1237
 /*! cache: history store table reads missed */
-#define	WT_STAT_CONN_CACHE_HS_READ_MISS			1237
+#define	WT_STAT_CONN_CACHE_HS_READ_MISS			1238
 /*! cache: history store table reads requiring squashed modifies */
-#define	WT_STAT_CONN_CACHE_HS_READ_SQUASH		1238
+#define	WT_STAT_CONN_CACHE_HS_READ_SQUASH		1239
 /*!
  * cache: history store table resolved updates without timestamps that
  * lose their durable timestamp
  */
-#define	WT_STAT_CONN_CACHE_HS_ORDER_LOSE_DURABLE_TIMESTAMP	1239
+#define	WT_STAT_CONN_CACHE_HS_ORDER_LOSE_DURABLE_TIMESTAMP	1240
 /*!
  * cache: history store table truncation by rollback to stable to remove
  * an unstable update
  */
-#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE_RTS_UNSTABLE	1240
+#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE_RTS_UNSTABLE	1241
 /*!
  * cache: history store table truncation by rollback to stable to remove
  * an update
  */
-#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE_RTS		1241
+#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE_RTS		1242
 /*!
  * cache: history store table truncation to remove all the keys of a
  * btree
  */
-#define	WT_STAT_CONN_CACHE_HS_BTREE_TRUNCATE		1242
+#define	WT_STAT_CONN_CACHE_HS_BTREE_TRUNCATE		1243
 /*! cache: history store table truncation to remove an update */
-#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE		1243
+#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE		1244
 /*!
  * cache: history store table truncation to remove range of updates due
  * to an update without a timestamp on data page
  */
-#define	WT_STAT_CONN_CACHE_HS_ORDER_REMOVE		1244
+#define	WT_STAT_CONN_CACHE_HS_ORDER_REMOVE		1245
 /*!
  * cache: history store table truncation to remove range of updates due
  * to key being removed from the data page during reconciliation
  */
-#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE_ONPAGE_REMOVAL	1245
+#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE_ONPAGE_REMOVAL	1246
 /*!
  * cache: history store table truncations that would have happened in
  * non-dryrun mode
  */
-#define	WT_STAT_CONN_CACHE_HS_BTREE_TRUNCATE_DRYRUN	1246
+#define	WT_STAT_CONN_CACHE_HS_BTREE_TRUNCATE_DRYRUN	1247
 /*!
  * cache: history store table truncations to remove an unstable update
  * that would have happened in non-dryrun mode
  */
-#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE_RTS_UNSTABLE_DRYRUN	1247
+#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE_RTS_UNSTABLE_DRYRUN	1248
 /*!
  * cache: history store table truncations to remove an update that would
  * have happened in non-dryrun mode
  */
-#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE_RTS_DRYRUN	1248
+#define	WT_STAT_CONN_CACHE_HS_KEY_TRUNCATE_RTS_DRYRUN	1249
 /*! cache: history store table update to be processed */
-#define	WT_STAT_CONN_CACHE_HS_UPDATE_PROCESSED		1249
+#define	WT_STAT_CONN_CACHE_HS_UPDATE_PROCESSED		1250
 /*!
  * cache: history store table updates without timestamps fixed up by
  * reinserting with the fixed timestamp
  */
-#define	WT_STAT_CONN_CACHE_HS_ORDER_REINSERT		1250
+#define	WT_STAT_CONN_CACHE_HS_ORDER_REINSERT		1251
 /*! cache: history store table writes requiring squashed modifies */
-#define	WT_STAT_CONN_CACHE_HS_WRITE_SQUASH		1251
+#define	WT_STAT_CONN_CACHE_HS_WRITE_SQUASH		1252
 /*! cache: in-memory page passed criteria to be split */
-#define	WT_STAT_CONN_CACHE_INMEM_SPLITTABLE		1252
+#define	WT_STAT_CONN_CACHE_INMEM_SPLITTABLE		1253
 /*! cache: in-memory page splits */
-#define	WT_STAT_CONN_CACHE_INMEM_SPLIT			1253
+#define	WT_STAT_CONN_CACHE_INMEM_SPLIT			1254
 /*! cache: in-memory page splits performed on ingest btree pages */
-#define	WT_STAT_CONN_CACHE_INMEM_SPLIT_INGEST		1254
+#define	WT_STAT_CONN_CACHE_INMEM_SPLIT_INGEST		1255
 /*! cache: ingest pages evicted */
-#define	WT_STAT_CONN_EVICTION_INGEST_SUCCESS		1255
+#define	WT_STAT_CONN_EVICTION_INGEST_SUCCESS		1256
 /*! cache: internal page split blocked its eviction */
-#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_INTERNAL_PAGE_SPLIT	1256
+#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_INTERNAL_PAGE_SPLIT	1257
 /*! cache: internal pages evicted */
-#define	WT_STAT_CONN_CACHE_EVICTION_INTERNAL		1257
+#define	WT_STAT_CONN_CACHE_EVICTION_INTERNAL		1258
 /*! cache: internal pages queued for eviction */
-#define	WT_STAT_CONN_EVICTION_INTERNAL_PAGES_QUEUED	1258
+#define	WT_STAT_CONN_EVICTION_INTERNAL_PAGES_QUEUED	1259
 /*! cache: internal pages read into cache */
-#define	WT_STAT_CONN_CACHE_READ_INTERNAL		1259
+#define	WT_STAT_CONN_CACHE_READ_INTERNAL		1260
 /*! cache: internal pages seen by eviction walk */
-#define	WT_STAT_CONN_EVICTION_INTERNAL_PAGES_SEEN	1260
+#define	WT_STAT_CONN_EVICTION_INTERNAL_PAGES_SEEN	1261
 /*! cache: internal pages seen by eviction walk that are already queued */
-#define	WT_STAT_CONN_EVICTION_INTERNAL_PAGES_ALREADY_QUEUED	1261
+#define	WT_STAT_CONN_EVICTION_INTERNAL_PAGES_ALREADY_QUEUED	1262
 /*! cache: internal pages split during eviction */
-#define	WT_STAT_CONN_CACHE_EVICTION_SPLIT_INTERNAL	1262
+#define	WT_STAT_CONN_CACHE_EVICTION_SPLIT_INTERNAL	1263
 /*! cache: leaf pages currently held in the cache */
-#define	WT_STAT_CONN_CACHE_PAGES_INUSE_LEAF		1263
+#define	WT_STAT_CONN_CACHE_PAGES_INUSE_LEAF		1264
 /*! cache: leaf pages read into cache */
-#define	WT_STAT_CONN_CACHE_READ_LEAF			1264
+#define	WT_STAT_CONN_CACHE_READ_LEAF			1265
 /*! cache: leaf pages split during eviction */
-#define	WT_STAT_CONN_CACHE_EVICTION_SPLIT_LEAF		1265
+#define	WT_STAT_CONN_CACHE_EVICTION_SPLIT_LEAF		1266
 /*!
  * cache: locate a random in-mem ref by examining all entries on the root
  * page
  */
-#define	WT_STAT_CONN_CACHE_EVICTION_RANDOM_SAMPLE_INMEM_ROOT	1266
+#define	WT_STAT_CONN_CACHE_EVICTION_RANDOM_SAMPLE_INMEM_ROOT	1267
 /*! cache: maximum bytes configured, OTel type: otel_gauge */
-#define	WT_STAT_CONN_CACHE_BYTES_MAX			1267
+#define	WT_STAT_CONN_CACHE_BYTES_MAX			1268
 /*! cache: maximum clean page size seen at eviction per checkpoint */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_CLEAN_PAGE_SIZE_PER_CHECKPOINT	1268
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_CLEAN_PAGE_SIZE_PER_CHECKPOINT	1269
 /*! cache: maximum dirty page size seen at eviction per checkpoint */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_DIRTY_PAGE_SIZE_PER_CHECKPOINT	1269
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_DIRTY_PAGE_SIZE_PER_CHECKPOINT	1270
 /*!
  * cache: maximum gap between unvisited page and connection evict pass
  * generation seen at eviction
  */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_UNVISITED_GEN_GAP	1270
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_UNVISITED_GEN_GAP	1271
 /*!
  * cache: maximum gap between unvisited page and connection evict pass
  * generation seen at eviction per checkpoint
  */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_UNVISITED_GEN_GAP_PER_CHECKPOINT	1271
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_UNVISITED_GEN_GAP_PER_CHECKPOINT	1272
 /*!
  * cache: maximum gap between visited page and connection evict pass
  * generation seen at eviction
  */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_VISITED_GEN_GAP	1272
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_VISITED_GEN_GAP	1273
 /*!
  * cache: maximum gap between visited page and connection evict pass
  * generation seen at eviction per checkpoint
  */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_VISITED_GEN_GAP_PER_CHECKPOINT	1273
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_VISITED_GEN_GAP_PER_CHECKPOINT	1274
 /*! cache: maximum milliseconds spent at a single eviction */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_MILLISECONDS	1274
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_MILLISECONDS	1275
 /*! cache: maximum milliseconds spent at a single eviction per checkpoint */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_MILLISECONDS_PER_CHECKPOINT	1275
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_MILLISECONDS_PER_CHECKPOINT	1276
 /*!
  * cache: maximum number of times a page tried to be added to eviction
  * queue but fail
  */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_ATTEMPTS_TO_QUEUE_PAGE	1276
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_ATTEMPTS_TO_QUEUE_PAGE	1277
 /*! cache: maximum number of times a page tried to be evicted */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_ATTEMPTS_TO_EVICT_PAGE	1277
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_ATTEMPTS_TO_EVICT_PAGE	1278
 /*! cache: maximum updates page size seen at eviction per checkpoint */
-#define	WT_STAT_CONN_EVICTION_MAXIMUM_UPDATES_PAGE_SIZE_PER_CHECKPOINT	1278
+#define	WT_STAT_CONN_EVICTION_MAXIMUM_UPDATES_PAGE_SIZE_PER_CHECKPOINT	1279
 /*! cache: modified page evict attempts by application threads */
-#define	WT_STAT_CONN_EVICTION_APP_DIRTY_ATTEMPT		1279
+#define	WT_STAT_CONN_EVICTION_APP_DIRTY_ATTEMPT		1280
 /*! cache: modified page evict failures by application threads */
-#define	WT_STAT_CONN_EVICTION_APP_DIRTY_FAIL		1280
+#define	WT_STAT_CONN_EVICTION_APP_DIRTY_FAIL		1281
 /*! cache: modified pages evicted */
-#define	WT_STAT_CONN_CACHE_EVICTION_DIRTY		1281
+#define	WT_STAT_CONN_CACHE_EVICTION_DIRTY		1282
 /*! cache: multi-block reconciliation blocked whilst checkpoint is running */
-#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_MULTI_BLOCK_RECONCILIATION_DURING_CHECKPOINT	1282
+#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_MULTI_BLOCK_RECONCILIATION_DURING_CHECKPOINT	1283
 /*! cache: npos read - had to walk this many pages */
-#define	WT_STAT_CONN_NPOS_READ_WALK_MAX			1283
+#define	WT_STAT_CONN_NPOS_READ_WALK_MAX			1284
 /*! cache: number of internal pages read that had deltas attached */
-#define	WT_STAT_CONN_CACHE_READ_INTERNAL_DELTA		1284
+#define	WT_STAT_CONN_CACHE_READ_INTERNAL_DELTA		1285
 /*! cache: number of leaf pages read that had deltas attached */
-#define	WT_STAT_CONN_CACHE_READ_LEAF_DELTA		1285
+#define	WT_STAT_CONN_CACHE_READ_LEAF_DELTA		1286
 /*! cache: number of times dirty trigger was reached */
-#define	WT_STAT_CONN_CACHE_EVICTION_TRIGGER_DIRTY_REACHED	1286
+#define	WT_STAT_CONN_CACHE_EVICTION_TRIGGER_DIRTY_REACHED	1287
 /*! cache: number of times eviction trigger was reached */
-#define	WT_STAT_CONN_CACHE_EVICTION_TRIGGER_REACHED	1287
+#define	WT_STAT_CONN_CACHE_EVICTION_TRIGGER_REACHED	1288
 /*! cache: number of times updates trigger was reached */
-#define	WT_STAT_CONN_CACHE_EVICTION_TRIGGER_UPDATES_REACHED	1288
+#define	WT_STAT_CONN_CACHE_EVICTION_TRIGGER_UPDATES_REACHED	1289
 /*! cache: number of times when cas update the btree max_lsn failed */
-#define	WT_STAT_CONN_CACHE_CAS_BTREE_MAX_LSN_RACE	1289
+#define	WT_STAT_CONN_CACHE_CAS_BTREE_MAX_LSN_RACE	1290
 /*! cache: obsolete updates removed */
-#define	WT_STAT_CONN_CACHE_OBSOLETE_UPDATES_REMOVED	1290
+#define	WT_STAT_CONN_CACHE_OBSOLETE_UPDATES_REMOVED	1291
 /*! cache: operations timed out waiting for space in cache */
-#define	WT_STAT_CONN_EVICTION_TIMED_OUT_OPS		1291
+#define	WT_STAT_CONN_EVICTION_TIMED_OUT_OPS		1292
 /*!
  * cache: overflow keys on a multiblock row-store page blocked its
  * eviction
  */
-#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_OVERFLOW_KEYS	1292
+#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_OVERFLOW_KEYS	1293
 /*! cache: overflow pages read into cache */
-#define	WT_STAT_CONN_CACHE_READ_OVERFLOW		1293
+#define	WT_STAT_CONN_CACHE_READ_OVERFLOW		1294
 /*!
  * cache: page evict attempts by application threads, OTel type:
  * otel_counter
  */
-#define	WT_STAT_CONN_EVICTION_APP_ATTEMPT		1294
+#define	WT_STAT_CONN_EVICTION_APP_ATTEMPT		1295
 /*!
  * cache: page evict failures by application threads, OTel type:
  * otel_counter
  */
-#define	WT_STAT_CONN_EVICTION_APP_FAIL			1295
+#define	WT_STAT_CONN_EVICTION_APP_FAIL			1296
 /*! cache: page eviction blocked due to materialization frontier */
-#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_MATERIALIZATION	1296
+#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_MATERIALIZATION	1297
 /*!
  * cache: page eviction blocked in disaggregated storage as it can only
  * be written by the next checkpoint
  */
-#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_DISAGG_NEXT_CHECKPOINT	1297
+#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_DISAGG_NEXT_CHECKPOINT	1298
 /*! cache: page split during eviction deepened the tree */
-#define	WT_STAT_CONN_CACHE_EVICTION_DEEPEN		1298
+#define	WT_STAT_CONN_CACHE_EVICTION_DEEPEN		1299
 /*! cache: page written requiring history store records */
-#define	WT_STAT_CONN_CACHE_WRITE_HS			1299
+#define	WT_STAT_CONN_CACHE_WRITE_HS			1300
 /*! cache: pages already in queue when topping up */
-#define	WT_STAT_CONN_EVICTION_PAGES_REMAINING_IN_QUEUE	1300
+#define	WT_STAT_CONN_EVICTION_PAGES_REMAINING_IN_QUEUE	1301
 /*! cache: pages considered for eviction that were brought in by pre-fetch */
-#define	WT_STAT_CONN_EVICTION_CONSIDER_PREFETCH		1301
+#define	WT_STAT_CONN_EVICTION_CONSIDER_PREFETCH		1302
 /*! cache: pages currently held in the cache, OTel type: otel_gauge */
-#define	WT_STAT_CONN_CACHE_PAGES_INUSE			1302
+#define	WT_STAT_CONN_CACHE_PAGES_INUSE			1303
 /*! cache: pages currently held in the cache from the ingest btrees */
-#define	WT_STAT_CONN_CACHE_PAGES_INUSE_INGEST		1303
+#define	WT_STAT_CONN_CACHE_PAGES_INUSE_INGEST		1304
 /*! cache: pages currently held in the cache from the stable btrees */
-#define	WT_STAT_CONN_CACHE_PAGES_INUSE_STABLE		1304
+#define	WT_STAT_CONN_CACHE_PAGES_INUSE_STABLE		1305
 /*! cache: pages dirtied by fast-truncate in uncommitted txn - bytes */
-#define	WT_STAT_CONN_CACHE_TRUNCATE_TXN_UNCOMMITTED_BYTES	1305
+#define	WT_STAT_CONN_CACHE_TRUNCATE_TXN_UNCOMMITTED_BYTES	1306
 /*! cache: pages dirtied due to obsolete time window by eviction */
-#define	WT_STAT_CONN_CACHE_EVICTION_DIRTY_OBSOLETE_TW	1306
+#define	WT_STAT_CONN_CACHE_EVICTION_DIRTY_OBSOLETE_TW	1307
 /*! cache: pages evicted ahead of the page materialization frontier */
-#define	WT_STAT_CONN_CACHE_EVICTION_AHEAD_OF_LAST_MATERIALIZED_LSN	1307
+#define	WT_STAT_CONN_CACHE_EVICTION_AHEAD_OF_LAST_MATERIALIZED_LSN	1308
 /*! cache: pages evicted in parallel with checkpoint */
-#define	WT_STAT_CONN_EVICTION_PAGES_IN_PARALLEL_WITH_CHECKPOINT	1308
+#define	WT_STAT_CONN_EVICTION_PAGES_IN_PARALLEL_WITH_CHECKPOINT	1309
 /*! cache: pages queued for eviction */
-#define	WT_STAT_CONN_EVICTION_PAGES_ORDINARY_QUEUED	1309
+#define	WT_STAT_CONN_EVICTION_PAGES_ORDINARY_QUEUED	1310
 /*! cache: pages queued for eviction post lru sorting */
-#define	WT_STAT_CONN_EVICTION_PAGES_QUEUED_POST_LRU	1310
+#define	WT_STAT_CONN_EVICTION_PAGES_QUEUED_POST_LRU	1311
 /*! cache: pages queued for urgent eviction */
-#define	WT_STAT_CONN_EVICTION_PAGES_QUEUED_URGENT	1311
+#define	WT_STAT_CONN_EVICTION_PAGES_QUEUED_URGENT	1312
 /*! cache: pages queued for urgent eviction during walk */
-#define	WT_STAT_CONN_EVICTION_PAGES_QUEUED_OLDEST	1312
+#define	WT_STAT_CONN_EVICTION_PAGES_QUEUED_OLDEST	1313
 /*!
  * cache: pages queued for urgent eviction from history store due to high
  * dirty content
  */
-#define	WT_STAT_CONN_EVICTION_PAGES_QUEUED_URGENT_HS_DIRTY	1313
+#define	WT_STAT_CONN_EVICTION_PAGES_QUEUED_URGENT_HS_DIRTY	1314
 /*! cache: pages read into cache, OTel type: otel_counter */
-#define	WT_STAT_CONN_CACHE_READ				1314
+#define	WT_STAT_CONN_CACHE_READ				1315
 /*! cache: pages read into cache after truncate */
-#define	WT_STAT_CONN_CACHE_READ_DELETED			1315
+#define	WT_STAT_CONN_CACHE_READ_DELETED			1316
 /*! cache: pages read into cache after truncate in prepare state */
-#define	WT_STAT_CONN_CACHE_READ_DELETED_PREPARED	1316
+#define	WT_STAT_CONN_CACHE_READ_DELETED_PREPARED	1317
 /*! cache: pages read into cache by checkpoint */
-#define	WT_STAT_CONN_CACHE_READ_CHECKPOINT		1317
+#define	WT_STAT_CONN_CACHE_READ_CHECKPOINT		1318
 /*!
  * cache: pages read into cache whose read buffer was trimmed to the page
  * size
  */
-#define	WT_STAT_CONN_CACHE_READ_TRIMMED			1318
+#define	WT_STAT_CONN_CACHE_READ_TRIMMED			1319
 /*!
  * cache: pages removed from the ordinary queue to be queued for urgent
  * eviction
  */
-#define	WT_STAT_CONN_EVICTION_CLEAR_ORDINARY		1319
+#define	WT_STAT_CONN_EVICTION_CLEAR_ORDINARY		1320
 /*! cache: pages requested from the cache, OTel type: otel_counter */
-#define	WT_STAT_CONN_CACHE_PAGES_REQUESTED		1320
+#define	WT_STAT_CONN_CACHE_PAGES_REQUESTED		1321
 /*! cache: pages requested from the cache due to pre-fetch */
-#define	WT_STAT_CONN_CACHE_PAGES_PREFETCH		1321
+#define	WT_STAT_CONN_CACHE_PAGES_PREFETCH		1322
 /*! cache: pages requested from the cache internal */
-#define	WT_STAT_CONN_CACHE_PAGES_REQUESTED_INTERNAL	1322
+#define	WT_STAT_CONN_CACHE_PAGES_REQUESTED_INTERNAL	1323
 /*! cache: pages requested from the cache leaf */
-#define	WT_STAT_CONN_CACHE_PAGES_REQUESTED_LEAF		1323
+#define	WT_STAT_CONN_CACHE_PAGES_REQUESTED_LEAF		1324
 /*! cache: pages requested from the history store */
-#define	WT_STAT_CONN_CACHE_PAGES_REQUESTED_HS		1324
+#define	WT_STAT_CONN_CACHE_PAGES_REQUESTED_HS		1325
 /*! cache: pages seen by eviction walk */
-#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_SEEN		1325
+#define	WT_STAT_CONN_CACHE_EVICTION_PAGES_SEEN		1326
 /*! cache: pages seen by eviction walk that are already queued */
-#define	WT_STAT_CONN_EVICTION_PAGES_ALREADY_QUEUED	1326
+#define	WT_STAT_CONN_EVICTION_PAGES_ALREADY_QUEUED	1327
 /*! cache: pages selected for eviction unable to be evicted */
-#define	WT_STAT_CONN_EVICTION_FAIL			1327
+#define	WT_STAT_CONN_EVICTION_FAIL			1328
 /*!
  * cache: pages selected for eviction unable to be evicted because of
  * active children on an internal page
  */
-#define	WT_STAT_CONN_EVICTION_FAIL_ACTIVE_CHILDREN_ON_AN_INTERNAL_PAGE	1328
+#define	WT_STAT_CONN_EVICTION_FAIL_ACTIVE_CHILDREN_ON_AN_INTERNAL_PAGE	1329
 /*!
  * cache: pages selected for eviction unable to be evicted because of
  * failure in reconciliation
  */
-#define	WT_STAT_CONN_EVICTION_FAIL_IN_RECONCILIATION	1329
+#define	WT_STAT_CONN_EVICTION_FAIL_IN_RECONCILIATION	1330
 /*!
  * cache: pages selected for eviction unable to be evicted because of
  * race between checkpoint and updates without timestamps
  */
-#define	WT_STAT_CONN_EVICTION_FAIL_CHECKPOINT_NO_TS	1330
+#define	WT_STAT_CONN_EVICTION_FAIL_CHECKPOINT_NO_TS	1331
 /*!
  * cache: pages selected for eviction unable to be evicted belonging to
  * ingest btrees
  */
-#define	WT_STAT_CONN_EVICTION_FAIL_INGEST		1331
+#define	WT_STAT_CONN_EVICTION_FAIL_INGEST		1332
 /*! cache: pages walked for eviction */
-#define	WT_STAT_CONN_EVICTION_WALK			1332
+#define	WT_STAT_CONN_EVICTION_WALK			1333
 /*!
  * cache: pages with a clean re-instantiation image retained by
  * checkpoint scrub
  */
-#define	WT_STAT_CONN_CACHE_SCRUB_IMAGE_PAGES		1333
+#define	WT_STAT_CONN_CACHE_SCRUB_IMAGE_PAGES		1334
 /*!
  * cache: pages with an unresolved multiblock split flagged by checkpoint
  * to be evicted soon
  */
-#define	WT_STAT_CONN_CACHE_EVICTION_MULTIBLOCK_CHECKPOINT_FLAGGED	1334
+#define	WT_STAT_CONN_CACHE_EVICTION_MULTIBLOCK_CHECKPOINT_FLAGGED	1335
 /*!
  * cache: pages with an unresolved multiblock split re-reconciled by
  * checkpoint
  */
-#define	WT_STAT_CONN_CACHE_EVICTION_MULTIBLOCK_SPLIT_RE_RECONCILED	1335
+#define	WT_STAT_CONN_CACHE_EVICTION_MULTIBLOCK_SPLIT_RE_RECONCILED	1336
 /*! cache: pages written from cache */
-#define	WT_STAT_CONN_CACHE_WRITE			1336
+#define	WT_STAT_CONN_CACHE_WRITE			1337
 /*!
  * cache: pages written requiring in-memory restoration due to checkpoint
  * scrub
  */
-#define	WT_STAT_CONN_CACHE_WRITE_RESTORE_SCRUB_CHECKPOINT	1337
+#define	WT_STAT_CONN_CACHE_WRITE_RESTORE_SCRUB_CHECKPOINT	1338
 /*!
  * cache: pages written requiring in-memory restoration due to invisible
  * updates
  */
-#define	WT_STAT_CONN_CACHE_WRITE_RESTORE_INVISIBLE	1338
+#define	WT_STAT_CONN_CACHE_WRITE_RESTORE_INVISIBLE	1339
 /*!
  * cache: pages written requiring in-memory restoration due to scrub
  * eviction
  */
-#define	WT_STAT_CONN_CACHE_WRITE_RESTORE_SCRUB		1339
+#define	WT_STAT_CONN_CACHE_WRITE_RESTORE_SCRUB		1340
 /*!
  * cache: percentage of cache held as dirty leaf bytes by the top 32
  * tables
  */
-#define	WT_STAT_CONN_CACHE_TOP_DIRTY_PCT		1340
+#define	WT_STAT_CONN_CACHE_TOP_DIRTY_PCT		1341
 /*!
  * cache: percentage of cache held as dirty leaf bytes by the top 5
  * tables
  */
-#define	WT_STAT_CONN_CACHE_TOP5_DIRTY_PCT		1341
+#define	WT_STAT_CONN_CACHE_TOP5_DIRTY_PCT		1342
 /*! cache: percentage of cache held as update bytes by the top 32 tables */
-#define	WT_STAT_CONN_CACHE_TOP_UPDATES_PCT		1342
+#define	WT_STAT_CONN_CACHE_TOP_UPDATES_PCT		1343
 /*! cache: percentage of cache held as update bytes by the top 5 tables */
-#define	WT_STAT_CONN_CACHE_TOP5_UPDATES_PCT		1343
+#define	WT_STAT_CONN_CACHE_TOP5_UPDATES_PCT		1344
 /*! cache: percentage of cache held by the top 32 tables */
-#define	WT_STAT_CONN_CACHE_TOP_INUSE_PCT		1344
+#define	WT_STAT_CONN_CACHE_TOP_INUSE_PCT		1345
 /*! cache: percentage of cache held by the top 5 tables */
-#define	WT_STAT_CONN_CACHE_TOP5_INUSE_PCT		1345
+#define	WT_STAT_CONN_CACHE_TOP5_INUSE_PCT		1346
 /*! cache: percentage overhead */
-#define	WT_STAT_CONN_CACHE_OVERHEAD			1346
+#define	WT_STAT_CONN_CACHE_OVERHEAD			1347
 /*!
  * cache: precise checkpoint caused an eviction to be skipped because any
  * dirty content needs to remain in cache
  */
-#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_PRECISE_CHECKPOINT	1347
+#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_PRECISE_CHECKPOINT	1348
 /*!
  * cache: realizing in-memory split after reconciliation failed due to
  * internal lock busy
  */
-#define	WT_STAT_CONN_CACHE_EVICT_SPLIT_FAILED_LOCK	1348
+#define	WT_STAT_CONN_CACHE_EVICT_SPLIT_FAILED_LOCK	1349
 /*! cache: recent modification of a page blocked its eviction */
-#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_RECENTLY_MODIFIED	1349
+#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_RECENTLY_MODIFIED	1350
 /*! cache: reconciled pages scrubbed and added back to the cache clean */
-#define	WT_STAT_CONN_CACHE_SCRUB_RESTORE		1350
+#define	WT_STAT_CONN_CACHE_SCRUB_RESTORE		1351
 /*! cache: reverse splits performed */
-#define	WT_STAT_CONN_CACHE_REVERSE_SPLITS		1351
+#define	WT_STAT_CONN_CACHE_REVERSE_SPLITS		1352
 /*!
  * cache: reverse splits skipped because of VLCS namespace gap
  * restrictions
  */
-#define	WT_STAT_CONN_CACHE_REVERSE_SPLITS_SKIPPED_VLCS	1352
+#define	WT_STAT_CONN_CACHE_REVERSE_SPLITS_SKIPPED_VLCS	1353
 /*! cache: shared disk bucket lock contention count */
-#define	WT_STAT_CONN_CACHE_SHARED_DSK_LOCK_CONTENTION	1353
+#define	WT_STAT_CONN_CACHE_SHARED_DSK_LOCK_CONTENTION	1354
 /*! cache: shared disk bytes saved by sharing duplicate disk images */
-#define	WT_STAT_CONN_CACHE_SHARED_DSK_BYTES_DUPLICATE	1354
+#define	WT_STAT_CONN_CACHE_SHARED_DSK_BYTES_DUPLICATE	1355
 /*! cache: shared disk hash table size */
-#define	WT_STAT_CONN_CACHE_SHARED_DSK_HASH_SIZE		1355
+#define	WT_STAT_CONN_CACHE_SHARED_DSK_HASH_SIZE		1356
 /*! cache: shared disk hit */
-#define	WT_STAT_CONN_CACHE_SHARED_DSK_HIT		1356
+#define	WT_STAT_CONN_CACHE_SHARED_DSK_HIT		1357
 /*! cache: shared disk miss */
-#define	WT_STAT_CONN_CACHE_SHARED_DSK_MISS		1357
+#define	WT_STAT_CONN_CACHE_SHARED_DSK_MISS		1358
 /*! cache: shared history store cursor not cached during eviction */
-#define	WT_STAT_CONN_CACHE_EVICTION_HS_SHARED_CURSOR_NOT_CACHED	1358
+#define	WT_STAT_CONN_CACHE_EVICTION_HS_SHARED_CURSOR_NOT_CACHED	1359
 /*! cache: size of delta updates reconstructed on the base page */
-#define	WT_STAT_CONN_CACHE_READ_DELTA_UPDATES		1359
+#define	WT_STAT_CONN_CACHE_READ_DELTA_UPDATES		1360
 /*! cache: size of tombstones restored when reading a page */
-#define	WT_STAT_CONN_CACHE_READ_RESTORED_TOMBSTONE_BYTES	1360
+#define	WT_STAT_CONN_CACHE_READ_RESTORED_TOMBSTONE_BYTES	1361
 /*! cache: the number of times full update inserted to history store */
-#define	WT_STAT_CONN_CACHE_HS_INSERT_FULL_UPDATE	1361
+#define	WT_STAT_CONN_CACHE_HS_INSERT_FULL_UPDATE	1362
 /*! cache: the number of times reverse modify inserted to history store */
-#define	WT_STAT_CONN_CACHE_HS_INSERT_REVERSE_MODIFY	1362
+#define	WT_STAT_CONN_CACHE_HS_INSERT_REVERSE_MODIFY	1363
 /*!
  * cache: threads waiting for candidates, summed over eviction server
  * refills
  */
-#define	WT_STAT_CONN_EVICTION_REFILL_WAITERS		1363
+#define	WT_STAT_CONN_EVICTION_REFILL_WAITERS		1364
 /*! cache: time eviction worker threads spend waiting for locks (usecs) */
-#define	WT_STAT_CONN_EVICTION_WORKER_LOCK_WAIT_TIME	1364
+#define	WT_STAT_CONN_EVICTION_WORKER_LOCK_WAIT_TIME	1365
 /*!
  * cache: total milliseconds spent inside reentrant history store
  * evictions in a reconciliation
  */
-#define	WT_STAT_CONN_EVICTION_REENTRY_HS_EVICTION_MILLISECONDS	1365
+#define	WT_STAT_CONN_EVICTION_REENTRY_HS_EVICTION_MILLISECONDS	1366
 /*! cache: tracked bytes belonging to internal pages in the cache */
-#define	WT_STAT_CONN_CACHE_BYTES_INTERNAL		1366
+#define	WT_STAT_CONN_CACHE_BYTES_INTERNAL		1367
 /*!
  * cache: tracked bytes belonging to internal pages in the cache from the
  * ingest btrees
  */
-#define	WT_STAT_CONN_CACHE_BYTES_INTERNAL_INGEST	1367
+#define	WT_STAT_CONN_CACHE_BYTES_INTERNAL_INGEST	1368
 /*!
  * cache: tracked bytes belonging to internal pages in the cache from the
  * stable btrees
  */
-#define	WT_STAT_CONN_CACHE_BYTES_INTERNAL_STABLE	1368
+#define	WT_STAT_CONN_CACHE_BYTES_INTERNAL_STABLE	1369
 /*! cache: tracked bytes belonging to leaf pages in the cache */
-#define	WT_STAT_CONN_CACHE_BYTES_LEAF			1369
+#define	WT_STAT_CONN_CACHE_BYTES_LEAF			1370
 /*!
  * cache: tracked bytes belonging to leaf pages in the cache from the
  * ingest btrees
  */
-#define	WT_STAT_CONN_CACHE_BYTES_LEAF_INGEST		1370
+#define	WT_STAT_CONN_CACHE_BYTES_LEAF_INGEST		1371
 /*!
  * cache: tracked bytes belonging to leaf pages in the cache from the
  * stable btrees
  */
-#define	WT_STAT_CONN_CACHE_BYTES_LEAF_STABLE		1371
+#define	WT_STAT_CONN_CACHE_BYTES_LEAF_STABLE		1372
 /*! cache: tracked dirty bytes in the cache, OTel type: otel_gauge */
-#define	WT_STAT_CONN_CACHE_BYTES_DIRTY			1372
+#define	WT_STAT_CONN_CACHE_BYTES_DIRTY			1373
 /*! cache: tracked dirty bytes in the cache from the ingest btrees */
-#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_INGEST		1373
+#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_INGEST		1374
 /*! cache: tracked dirty bytes in the cache from the stable btrees */
-#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_STABLE		1374
+#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_STABLE		1375
 /*! cache: tracked dirty internal page bytes in the cache */
-#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_INTERNAL		1375
+#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_INTERNAL		1376
 /*!
  * cache: tracked dirty internal page bytes in the cache from the ingest
  * btrees
  */
-#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_INTERNAL_INGEST	1376
+#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_INTERNAL_INGEST	1377
 /*!
  * cache: tracked dirty internal page bytes in the cache from the stable
  * btrees
  */
-#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_INTERNAL_STABLE	1377
+#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_INTERNAL_STABLE	1378
 /*! cache: tracked dirty leaf page bytes in the cache */
-#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_LEAF		1378
+#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_LEAF		1379
 /*!
  * cache: tracked dirty leaf page bytes in the cache from the ingest
  * btrees
  */
-#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_LEAF_INGEST	1379
+#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_LEAF_INGEST	1380
 /*!
  * cache: tracked dirty leaf page bytes in the cache from the stable
  * btrees
  */
-#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_LEAF_STABLE	1380
+#define	WT_STAT_CONN_CACHE_BYTES_DIRTY_LEAF_STABLE	1381
 /*! cache: tracked dirty pages in the cache */
-#define	WT_STAT_CONN_CACHE_PAGES_DIRTY			1381
+#define	WT_STAT_CONN_CACHE_PAGES_DIRTY			1382
 /*! cache: tracked dirty pages in the cache from the ingest btrees */
-#define	WT_STAT_CONN_CACHE_PAGES_DIRTY_INGEST		1382
+#define	WT_STAT_CONN_CACHE_PAGES_DIRTY_INGEST		1383
 /*! cache: tracked dirty pages in the cache from the stable btrees */
-#define	WT_STAT_CONN_CACHE_PAGES_DIRTY_STABLE		1383
+#define	WT_STAT_CONN_CACHE_PAGES_DIRTY_STABLE		1384
 /*!
  * cache: trees with at least 16MB and less than 256MB of leaf pages in
  * the cache, as of the last sweep
  */
-#define	WT_STAT_CONN_CACHE_TREES_16MB_256MB		1384
+#define	WT_STAT_CONN_CACHE_TREES_16MB_256MB		1385
 /*!
  * cache: trees with at least 1MB and less than 16MB of leaf pages in the
  * cache, as of the last sweep
  */
-#define	WT_STAT_CONN_CACHE_TREES_1MB_16MB		1385
+#define	WT_STAT_CONN_CACHE_TREES_1MB_16MB		1386
 /*!
  * cache: trees with at least 256MB of leaf pages in the cache, as of the
  * last sweep
  */
-#define	WT_STAT_CONN_CACHE_TREES_GE_256MB		1386
+#define	WT_STAT_CONN_CACHE_TREES_GE_256MB		1387
 /*! cache: trees with dirty leaf pages in the cache, as of the last sweep */
-#define	WT_STAT_CONN_CACHE_TREES_DIRTY_LEAF		1387
+#define	WT_STAT_CONN_CACHE_TREES_DIRTY_LEAF		1388
 /*!
  * cache: trees with less than 1MB of leaf pages in the cache, as of the
  * last sweep
  */
-#define	WT_STAT_CONN_CACHE_TREES_LT_1MB			1388
+#define	WT_STAT_CONN_CACHE_TREES_LT_1MB			1389
 /*! cache: trees with no leaf pages in the cache, as of the last sweep */
-#define	WT_STAT_CONN_CACHE_TREES_NO_LEAF		1389
+#define	WT_STAT_CONN_CACHE_TREES_NO_LEAF		1390
 /*! cache: uncommitted truncate blocked page eviction */
-#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_UNCOMMITTED_TRUNCATE	1390
+#define	WT_STAT_CONN_CACHE_EVICTION_BLOCKED_UNCOMMITTED_TRUNCATE	1391
 /*! cache: unmodified pages evicted */
-#define	WT_STAT_CONN_CACHE_EVICTION_CLEAN		1391
+#define	WT_STAT_CONN_CACHE_EVICTION_CLEAN		1392
 /*! cache: update bytes belonging to the history store table in the cache */
-#define	WT_STAT_CONN_CACHE_BYTES_HS_UPDATES		1392
+#define	WT_STAT_CONN_CACHE_BYTES_HS_UPDATES		1393
 /*! cache: updates in uncommitted txn - bytes */
-#define	WT_STAT_CONN_CACHE_UPDATES_TXN_UNCOMMITTED_BYTES	1393
+#define	WT_STAT_CONN_CACHE_UPDATES_TXN_UNCOMMITTED_BYTES	1394
 /*! cache: updates in uncommitted txn - count */
-#define	WT_STAT_CONN_CACHE_UPDATES_TXN_UNCOMMITTED_COUNT	1394
+#define	WT_STAT_CONN_CACHE_UPDATES_TXN_UNCOMMITTED_COUNT	1395
 /*! capacity: background fsync file handles considered */
-#define	WT_STAT_CONN_FSYNC_ALL_FH_TOTAL			1395
+#define	WT_STAT_CONN_FSYNC_ALL_FH_TOTAL			1396
 /*! capacity: background fsync file handles synced */
-#define	WT_STAT_CONN_FSYNC_ALL_FH			1396
+#define	WT_STAT_CONN_FSYNC_ALL_FH			1397
 /*! capacity: background fsync time (msecs) */
-#define	WT_STAT_CONN_FSYNC_ALL_TIME			1397
+#define	WT_STAT_CONN_FSYNC_ALL_TIME			1398
 /*! capacity: bytes read */
-#define	WT_STAT_CONN_CAPACITY_BYTES_READ		1398
+#define	WT_STAT_CONN_CAPACITY_BYTES_READ		1399
 /*! capacity: bytes written for checkpoint */
-#define	WT_STAT_CONN_CAPACITY_BYTES_CKPT		1399
+#define	WT_STAT_CONN_CAPACITY_BYTES_CKPT		1400
 /*! capacity: bytes written for eviction */
-#define	WT_STAT_CONN_CAPACITY_BYTES_EVICT		1400
+#define	WT_STAT_CONN_CAPACITY_BYTES_EVICT		1401
 /*! capacity: bytes written for log */
-#define	WT_STAT_CONN_CAPACITY_BYTES_LOG			1401
+#define	WT_STAT_CONN_CAPACITY_BYTES_LOG			1402
 /*! capacity: bytes written total */
-#define	WT_STAT_CONN_CAPACITY_BYTES_WRITTEN		1402
+#define	WT_STAT_CONN_CAPACITY_BYTES_WRITTEN		1403
 /*! capacity: threshold to call fsync */
-#define	WT_STAT_CONN_CAPACITY_THRESHOLD			1403
+#define	WT_STAT_CONN_CAPACITY_THRESHOLD			1404
 /*! capacity: time waiting due to total capacity (usecs) */
-#define	WT_STAT_CONN_CAPACITY_TIME_TOTAL		1404
+#define	WT_STAT_CONN_CAPACITY_TIME_TOTAL		1405
 /*! capacity: time waiting during checkpoint (usecs) */
-#define	WT_STAT_CONN_CAPACITY_TIME_CKPT			1405
+#define	WT_STAT_CONN_CAPACITY_TIME_CKPT			1406
 /*! capacity: time waiting during eviction (usecs) */
-#define	WT_STAT_CONN_CAPACITY_TIME_EVICT		1406
+#define	WT_STAT_CONN_CAPACITY_TIME_EVICT		1407
 /*! capacity: time waiting during logging (usecs) */
-#define	WT_STAT_CONN_CAPACITY_TIME_LOG			1407
+#define	WT_STAT_CONN_CAPACITY_TIME_LOG			1408
 /*! capacity: time waiting during read (usecs) */
-#define	WT_STAT_CONN_CAPACITY_TIME_READ			1408
+#define	WT_STAT_CONN_CAPACITY_TIME_READ			1409
 /*! checkpoint-cleanup: checkpoint cleanup thread started */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_THREAD_START	1409
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_THREAD_START	1410
 /*! checkpoint-cleanup: checkpoint cleanup thread stopped */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_THREAD_STOP	1410
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_THREAD_STOP	1411
 /*!
  * checkpoint-cleanup: internal pages whose deleted children were all
  * still visible to some reader
  */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_DELETED_NOT_VISIBLE_ALL	1411
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_DELETED_NOT_VISIBLE_ALL	1412
 /*! checkpoint-cleanup: most recent duration on all eligible files (usecs) */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_DURATION	1412
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_DURATION	1413
 /*! checkpoint-cleanup: most recent handles processed */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_HANDLE_PROCESSED	1413
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_HANDLE_PROCESSED	1414
 /*! checkpoint-cleanup: most recent in-memory pages visited */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_INMEM_PAGES_VISITED	1414
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_INMEM_PAGES_VISITED	1415
 /*! checkpoint-cleanup: pages added for eviction */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_EVICT	1415
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_EVICT	1416
 /*! checkpoint-cleanup: pages dirtied due to obsolete time window */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_OBSOLETE_TW	1416
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_OBSOLETE_TW	1417
 /*! checkpoint-cleanup: pages read into cache (reclaim_space) */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_READ_RECLAIM_SPACE	1417
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_READ_RECLAIM_SPACE	1418
 /*! checkpoint-cleanup: pages read into cache due to obsolete time window */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_READ_OBSOLETE_TW	1418
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_READ_OBSOLETE_TW	1419
 /*! checkpoint-cleanup: pages removed */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_REMOVED	1419
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_REMOVED	1420
 /*! checkpoint-cleanup: pages skipped during tree walk */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_WALK_SKIPPED	1420
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_WALK_SKIPPED	1421
 /*! checkpoint-cleanup: pages visited */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_VISITED	1421
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_PAGES_VISITED	1422
 /*! checkpoint-cleanup: successful calls */
-#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_SUCCESS		1422
+#define	WT_STAT_CONN_CHECKPOINT_CLEANUP_SUCCESS		1423
 /*! checkpoint: checkpoint has acquired a snapshot for its transaction */
-#define	WT_STAT_CONN_CHECKPOINT_SNAPSHOT_ACQUIRED	1423
+#define	WT_STAT_CONN_CHECKPOINT_SNAPSHOT_ACQUIRED	1424
 /*! checkpoint: checkpoints skipped because database was clean */
-#define	WT_STAT_CONN_CHECKPOINT_SKIPPED			1424
+#define	WT_STAT_CONN_CHECKPOINT_SKIPPED			1425
 /*! checkpoint: fsync calls after allocating the transaction ID */
-#define	WT_STAT_CONN_CHECKPOINT_FSYNC_POST		1425
+#define	WT_STAT_CONN_CHECKPOINT_FSYNC_POST		1426
 /*! checkpoint: fsync duration after allocating the transaction ID (usecs) */
-#define	WT_STAT_CONN_CHECKPOINT_FSYNC_POST_DURATION	1426
+#define	WT_STAT_CONN_CHECKPOINT_FSYNC_POST_DURATION	1427
 /*! checkpoint: generation */
-#define	WT_STAT_CONN_CHECKPOINT_GENERATION		1427
+#define	WT_STAT_CONN_CHECKPOINT_GENERATION		1428
 /*! checkpoint: max time (msecs) */
-#define	WT_STAT_CONN_CHECKPOINT_TIME_MAX		1428
+#define	WT_STAT_CONN_CHECKPOINT_TIME_MAX		1429
 /*!
  * checkpoint: metadata operations applied during disaggregated
  * checkpoint
  */
-#define	WT_STAT_CONN_CHECKPOINT_DISAGG_METADATA_APPLY	1429
+#define	WT_STAT_CONN_CHECKPOINT_DISAGG_METADATA_APPLY	1430
 /*!
  * checkpoint: metadata operations skipped during disaggregated
  * checkpoint because they were not stable
  */
-#define	WT_STAT_CONN_CHECKPOINT_DISAGG_METADATA_UNSTABLE	1430
+#define	WT_STAT_CONN_CHECKPOINT_DISAGG_METADATA_UNSTABLE	1431
 /*! checkpoint: min time (msecs) */
-#define	WT_STAT_CONN_CHECKPOINT_TIME_MIN		1431
+#define	WT_STAT_CONN_CHECKPOINT_TIME_MIN		1432
 /*!
  * checkpoint: most recent duration for checkpoint dropping all handles
  * (usecs)
  */
-#define	WT_STAT_CONN_CHECKPOINT_HANDLE_DROP_DURATION	1432
+#define	WT_STAT_CONN_CHECKPOINT_HANDLE_DROP_DURATION	1433
 /*! checkpoint: most recent duration for gathering all handles (usecs) */
-#define	WT_STAT_CONN_CHECKPOINT_HANDLE_DURATION		1433
+#define	WT_STAT_CONN_CHECKPOINT_HANDLE_DURATION		1434
 /*! checkpoint: most recent duration for gathering applied handles (usecs) */
-#define	WT_STAT_CONN_CHECKPOINT_HANDLE_APPLY_DURATION	1434
+#define	WT_STAT_CONN_CHECKPOINT_HANDLE_APPLY_DURATION	1435
 /*! checkpoint: most recent duration for gathering skipped handles (usecs) */
-#define	WT_STAT_CONN_CHECKPOINT_HANDLE_SKIP_DURATION	1435
+#define	WT_STAT_CONN_CHECKPOINT_HANDLE_SKIP_DURATION	1436
 /*! checkpoint: most recent duration for locking the handles (usecs) */
-#define	WT_STAT_CONN_CHECKPOINT_HANDLE_LOCK_DURATION	1436
+#define	WT_STAT_CONN_CHECKPOINT_HANDLE_LOCK_DURATION	1437
 /*! checkpoint: most recent handles applied */
-#define	WT_STAT_CONN_CHECKPOINT_HANDLE_APPLIED		1437
+#define	WT_STAT_CONN_CHECKPOINT_HANDLE_APPLIED		1438
 /*! checkpoint: most recent handles checkpoint dropped */
-#define	WT_STAT_CONN_CHECKPOINT_HANDLE_DROPPED		1438
+#define	WT_STAT_CONN_CHECKPOINT_HANDLE_DROPPED		1439
 /*! checkpoint: most recent handles metadata locked */
-#define	WT_STAT_CONN_CHECKPOINT_HANDLE_LOCKED		1439
+#define	WT_STAT_CONN_CHECKPOINT_HANDLE_LOCKED		1440
 /*! checkpoint: most recent handles skipped */
-#define	WT_STAT_CONN_CHECKPOINT_HANDLE_SKIPPED		1440
+#define	WT_STAT_CONN_CHECKPOINT_HANDLE_SKIPPED		1441
 /*! checkpoint: most recent handles walked */
-#define	WT_STAT_CONN_CHECKPOINT_HANDLE_WALKED		1441
+#define	WT_STAT_CONN_CHECKPOINT_HANDLE_WALKED		1442
 /*! checkpoint: most recent time (msecs), OTel type: otel_gauge */
-#define	WT_STAT_CONN_CHECKPOINT_TIME_RECENT		1442
+#define	WT_STAT_CONN_CHECKPOINT_TIME_RECENT		1443
 /*! checkpoint: number of bytes reconciled */
-#define	WT_STAT_CONN_CHECKPOINT_PAGES_RECONCILED_BYTES	1443
+#define	WT_STAT_CONN_CHECKPOINT_PAGES_RECONCILED_BYTES	1444
 /*! checkpoint: number of checkpoints started by api */
-#define	WT_STAT_CONN_CHECKPOINTS_API			1444
+#define	WT_STAT_CONN_CHECKPOINTS_API			1445
 /*! checkpoint: number of checkpoints started by compaction */
-#define	WT_STAT_CONN_CHECKPOINTS_COMPACT		1445
+#define	WT_STAT_CONN_CHECKPOINTS_COMPACT		1446
 /*! checkpoint: number of files synced */
-#define	WT_STAT_CONN_CHECKPOINT_SYNC			1446
+#define	WT_STAT_CONN_CHECKPOINT_SYNC			1447
 /*! checkpoint: number of handles visited after writes complete */
-#define	WT_STAT_CONN_CHECKPOINT_PRESYNC			1447
+#define	WT_STAT_CONN_CHECKPOINT_PRESYNC			1448
 /*! checkpoint: number of history store pages reconciled */
-#define	WT_STAT_CONN_CHECKPOINT_HS_PAGES_RECONCILED	1448
-/*!
- * checkpoint: number of history store pages skipped because they were
- * first dirtied after the history store pass started
- */
-#define	WT_STAT_CONN_CHECKPOINT_HS_PAGES_SKIPPED_NEW_DIRTY	1449
+#define	WT_STAT_CONN_CHECKPOINT_HS_PAGES_RECONCILED	1449
 /*! checkpoint: number of internal pages visited */
 #define	WT_STAT_CONN_CHECKPOINT_PAGES_VISITED_INTERNAL	1450
 /*! checkpoint: number of leaf pages visited */
@@ -9601,19 +9606,12 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
  * down timestamp setting boundary
  */
 #define	WT_STAT_CONN_TXN_ROLLBACK_STEPDOWN		2138
-/*!
- * verify: disaggregated storage block manager time (usecs), OTel type:
- * otel_counter
- */
-#define	WT_STAT_CONN_VERIFY_DISAGG_BM_TIME		2139
-/*! verify: disk image time (usecs), OTel type: otel_counter */
+/*! verify: history store verify time (usecs) */
+#define	WT_STAT_CONN_VERIFY_HS_TIME			2139
+/*! verify: verify disk image time (usecs) */
 #define	WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME		2140
-/*! verify: history store time (usecs), OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_HS_TIME			2141
-/*! verify: progress state, OTel type: otel_gauge */
-#define	WT_STAT_CONN_VERIFY_STATE			2142
-/*! verify: row key order time (usecs), OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME		2143
+/*! verify: verify row key order time (usecs) */
+#define	WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME		2141
 
 /*!
  * @}

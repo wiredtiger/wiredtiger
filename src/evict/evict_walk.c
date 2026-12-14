@@ -914,6 +914,32 @@ __evict_walk_target(WT_SESSION_IMPL *session)
 }
 
 /*
+ * __evict_ahead_of_checkpoint --
+ *     Return true if reconciling a page that holds updates above the checkpoint timestamp writes
+ *     the image the running checkpoint would write, so the checkpoint adopts it instead of
+ *     reconciling the page itself. That holds while the checkpoint's snapshot is published and the
+ *     checkpoint has not yet reached the tree; once it has, a modified page belongs to the next
+ *     checkpoint and cannot be evicted at all.
+ */
+static WT_INLINE bool
+__evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)
+{
+    /*
+     * Only worth doing where checkpoint reconciliation is the bottleneck being relieved, and where
+     * the tree-level walk filters agree that an unvisited tree is still a candidate.
+     */
+    if (!__wt_conn_is_disagg(session) || !F_ISSET(btree, WT_BTREE_DISAGGREGATED))
+        return (false);
+
+    if (__wt_atomic_load_uint64_acquire(&btree->checkpoint_gen) >=
+      __wt_gen(session, WT_GEN_CHECKPOINT))
+        return (false);
+
+    /* Without a published snapshot the image eviction writes is not the checkpoint's. */
+    return (__wt_ckpt_eviction_snap_current(session) != NULL);
+}
+
+/*
  * __evict_skip_dirty_candidate --
  *     Check if eviction should skip the dirty page.
  */
@@ -923,10 +949,12 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
     WT_BTREE *btree;
     WT_CONNECTION_IMPL *conn;
     WT_TXN *txn;
+    bool ahead_of_checkpoint;
 
     btree = S2BT(session);
     conn = S2C(session);
     txn = session->txn;
+    ahead_of_checkpoint = false;
 
     /*
      * If the global transaction state hasn't changed since the last time we tried eviction, it's
@@ -962,9 +990,23 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
                 return (true);
             }
         } else {
-            if (newest_commit_timestamp > __wt_txn_pinned_stable_timestamp(session)) {
-                WT_STAT_CONN_INCR(session, eviction_server_skip_pages_checkpoint_timestamp);
-                return (true);
+            wt_timestamp_t pinned_stable_timestamp = __wt_txn_pinned_stable_timestamp(session);
+            if (newest_commit_timestamp > pinned_stable_timestamp) {
+                if (!__evict_ahead_of_checkpoint(session, btree)) {
+                    WT_STAT_CONN_INCR(session, eviction_server_skip_pages_checkpoint_timestamp);
+                    return (true);
+                }
+                /*
+                 * The checkpoint adopts one image per page. Reconciling again before the checkpoint
+                 * timestamp moves rewrites the same blocks for nothing.
+                 */
+                if (page->modify->rec_pinned_stable_timestamp >= pinned_stable_timestamp) {
+                    WT_STAT_CONN_INCR(
+                      session, eviction_server_skip_pages_checkpoint_timestamp_not_move);
+                    return (true);
+                }
+                ahead_of_checkpoint = true;
+                WT_STAT_CONN_INCR(session, eviction_server_pages_queued_ahead_of_checkpoint);
             }
         }
     }
@@ -986,11 +1028,15 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
      *
      * Ingest trees are also exempt: pruning can reclaim memory without writing a page to storage,
      * even when no more updates arrive.
+     *
+     * Accumulating more changes is not a reason to wait when the reconciliation is work the running
+     * checkpoint would otherwise have to do itself.
      */
 #define WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD \
     0.9 /* Cache usage below 90% of the eviction trigger threshold is considered low pressure */
-    if (__wt_conn_is_disagg(session) && !F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) &&
-      !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) && !__wt_btree_is_outdated_disagg(session) &&
+    if (!ahead_of_checkpoint && __wt_conn_is_disagg(session) &&
+      !F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) && !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) &&
+      !__wt_btree_is_outdated_disagg(session) &&
       __wt_atomic_load_uint32_relaxed(&page->modify->page_state) < WT_EVICT_MODIFY_COUNT_MIN) {
         double pct_dirty = 0.0, pct_updates = 0.0;
         bool high_pressure = false;

@@ -2973,6 +2973,8 @@ static const char *const __stats_connection_desc[] = {
   "cache: eviction server candidate queue not empty when topping up",
   "cache: eviction server completed walks of all dhandles",
   "cache: eviction server push pages to queue failed because of racing with setting flag",
+  "cache: eviction server queued pages holding updates above the checkpoint timestamp so the "
+  "running checkpoint can adopt the image",
   "cache: eviction server refills that ended after visiting every handle",
   "cache: eviction server refills that ended because a handle operation interrupted the walk",
   "cache: eviction server refills that ended for shutdown or cache pool reconfiguration",
@@ -2997,6 +2999,8 @@ static const char *const __stats_connection_desc[] = {
   "cache: eviction server skips pages that are written with transactions greater than the last "
   "running",
   "cache: eviction server skips pages that are written with transactions greater than the prune "
+  "timestamp",
+  "cache: eviction server skips pages that have been reconciled previously at the same checkpoint "
   "timestamp",
   "cache: eviction server skips pages that have been reconciled previously at the same prune "
   "timestamp",
@@ -4229,6 +4233,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_EVICTION_QUEUE_NOT_EMPTY,
   WT_STAT_CONN_EVICTION_DHANDLE_COMPLETE_WALK,
   WT_STAT_CONN_EVICTION_SERVER_PUSH_PAGES_FAILED_WHEN_FLAGING,
+  WT_STAT_CONN_EVICTION_SERVER_PAGES_QUEUED_AHEAD_OF_CHECKPOINT,
   WT_STAT_CONN_EVICTION_SERVER_REFILL_END_LAP_COMPLETE,
   WT_STAT_CONN_EVICTION_SERVER_REFILL_END_INTERRUPTED,
   WT_STAT_CONN_EVICTION_SERVER_REFILL_END_SHUTDOWN,
@@ -4248,6 +4253,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_CHECKPOINT_TIMESTAMP,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_LAST_RUNNING,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_PRUNE_TIMESTAMP,
+  WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_CHECKPOINT_TIMESTAMP_NOT_MOVE,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_PRUNE_TIMESTAMP_NOT_MOVE,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_RETRY,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_UNWANTED_PAGES,
@@ -5448,6 +5454,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->eviction_queue_not_empty = 0;
     /* not clearing eviction_dhandle_complete_walk */
     stats->eviction_server_push_pages_failed_when_flaging = 0;
+    stats->eviction_server_pages_queued_ahead_of_checkpoint = 0;
     stats->eviction_server_refill_end_lap_complete = 0;
     stats->eviction_server_refill_end_interrupted = 0;
     stats->eviction_server_refill_end_shutdown = 0;
@@ -5467,6 +5474,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->eviction_server_skip_pages_checkpoint_timestamp = 0;
     stats->eviction_server_skip_pages_last_running = 0;
     stats->eviction_server_skip_pages_prune_timestamp = 0;
+    stats->eviction_server_skip_pages_checkpoint_timestamp_not_move = 0;
     stats->eviction_server_skip_pages_prune_timestamp_not_move = 0;
     stats->eviction_server_skip_pages_retry = 0;
     stats->eviction_server_skip_unwanted_pages = 0;
@@ -6642,6 +6650,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->eviction_dhandle_complete_walk += WT_STAT_CONN_READ(from, eviction_dhandle_complete_walk);
     to->eviction_server_push_pages_failed_when_flaging +=
       WT_STAT_CONN_READ(from, eviction_server_push_pages_failed_when_flaging);
+    to->eviction_server_pages_queued_ahead_of_checkpoint +=
+      WT_STAT_CONN_READ(from, eviction_server_pages_queued_ahead_of_checkpoint);
     to->eviction_server_refill_end_lap_complete +=
       WT_STAT_CONN_READ(from, eviction_server_refill_end_lap_complete);
     to->eviction_server_refill_end_interrupted +=
@@ -6680,6 +6690,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
       WT_STAT_CONN_READ(from, eviction_server_skip_pages_last_running);
     to->eviction_server_skip_pages_prune_timestamp +=
       WT_STAT_CONN_READ(from, eviction_server_skip_pages_prune_timestamp);
+    to->eviction_server_skip_pages_checkpoint_timestamp_not_move +=
+      WT_STAT_CONN_READ(from, eviction_server_skip_pages_checkpoint_timestamp_not_move);
     to->eviction_server_skip_pages_prune_timestamp_not_move +=
       WT_STAT_CONN_READ(from, eviction_server_skip_pages_prune_timestamp_not_move);
     to->eviction_server_skip_pages_retry +=

@@ -554,6 +554,7 @@ struct __wt_connection_stats {
     int64_t eviction_queue_not_empty;
     int64_t eviction_dhandle_complete_walk;
     int64_t eviction_server_push_pages_failed_when_flaging;
+    int64_t eviction_server_pages_queued_ahead_of_checkpoint;
     int64_t eviction_server_refill_end_lap_complete;
     int64_t eviction_server_refill_end_interrupted;
     int64_t eviction_server_refill_end_shutdown;
@@ -573,6 +574,7 @@ struct __wt_connection_stats {
     int64_t eviction_server_skip_pages_checkpoint_timestamp;
     int64_t eviction_server_skip_pages_last_running;
     int64_t eviction_server_skip_pages_prune_timestamp;
+    int64_t eviction_server_skip_pages_checkpoint_timestamp_not_move;
     int64_t eviction_server_skip_pages_prune_timestamp_not_move;
     int64_t eviction_server_skip_pages_retry;
     int64_t eviction_server_skip_unwanted_pages;
