@@ -532,7 +532,7 @@ __verify_dsk_row_int(WT_VERIFY_INFO *vi)
         last = current;
         current = tmp;
     }
-    WT_STAT_CONN_INCRV(vi->session, verify_row_key_order_checks_time, vrfy_key_order_time);
+    WT_STAT_CONN_INCRV(vi->session, verify_row_key_order_time, vrfy_key_order_time);
     WT_ERR(__verify_dsk_memsize(cell, vi));
 
     /*

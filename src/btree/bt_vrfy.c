@@ -1082,7 +1082,7 @@ __verify_tree(
         WT_RET(__verify_row_leaf_key_order(session, ref, vs));
         uint64_t time_stop = __wt_clock(session);
         WT_STAT_CONN_INCRV(
-          session, verify_row_key_order_checks_time, WT_CLOCKDIFF_US(time_stop, time_start));
+          session, verify_row_key_order_time, WT_CLOCKDIFF_US(time_stop, time_start));
         break;
     }
 
@@ -1328,7 +1328,7 @@ celltype_err:
             vs->val_sz_stack[my_stack_level] += vs->val_sz_stack[next_stack_level];
         }
         WT_INTL_FOREACH_END;
-        WT_STAT_CONN_INCRV(session, verify_row_key_order_checks_time, vrfy_key_order_time);
+        WT_STAT_CONN_INCRV(session, verify_row_key_order_time, vrfy_key_order_time);
         if (vs->dump_tree_shape)
             printf("%s  =  children: %" PRIu64 "  keys: %" PRIu64 "  keys_size: %" PRIu64
                    "  values_size: %" PRIu64 "  total_size: %" PRIu64 "\n",
