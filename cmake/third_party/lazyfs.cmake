@@ -19,6 +19,8 @@ ExternalProject_Add(lazyfs
     GIT_TAG b0383127
     CONFIGURE_COMMAND ""
     BUILD_IN_SOURCE TRUE
-    BUILD_COMMAND cd libs/libpcache && ./build.sh COMMAND cd ../../lazyfs && ./build.sh
+    # FIXME-WT-19323: Remove the CMake policy override once LazyFS is updated.
+    BUILD_COMMAND cd libs/libpcache && ${CMAKE_COMMAND} -E env CMAKE_POLICY_VERSION_MINIMUM=3.5 ./build.sh
+    COMMAND cd ../../lazyfs && ${CMAKE_COMMAND} -E env CMAKE_POLICY_VERSION_MINIMUM=3.5 ./build.sh
     INSTALL_COMMAND ""
 )
