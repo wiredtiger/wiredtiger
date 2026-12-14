@@ -965,6 +965,7 @@ __verify_tree(
     size_t my_stack_level, next_stack_level;
     uint32_t entry;
     bool from_delta;
+    uint64_t time_start;
     uint64_t vrfy_key_order_time = 0;
 
     btree = S2BT(session);
@@ -1078,7 +1079,7 @@ __verify_tree(
      */
     switch (page->type) {
     case WT_PAGE_ROW_LEAF:
-        uint64_t time_start = __wt_clock(session);
+        time_start = __wt_clock(session);
         WT_RET(__verify_row_leaf_key_order(session, ref, vs));
         uint64_t time_stop = __wt_clock(session);
         WT_STAT_CONN_INCRV(
@@ -1277,7 +1278,7 @@ celltype_err:
              * The 0th key of any internal page is magic, and we can't test against it.
              */
             if (entry != 1) {
-                uint64_t time_start = __wt_clock(session);
+                time_start = __wt_clock(session);
                 WT_RET(__verify_row_int_key_order(session, page, child_ref, entry, vs));
                 uint64_t time_stop = __wt_clock(session);
                 vrfy_key_order_time += WT_CLOCKDIFF_US(time_stop, time_start);
