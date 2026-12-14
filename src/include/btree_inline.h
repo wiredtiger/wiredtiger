@@ -1321,11 +1321,11 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
          * added before it started. A relaxed read is enough, the sequentially consistent increment
          * keeps it before the page becomes dirty. Only fuzzy checkpoints use the generation.
          */
-        if (!WT_IS_HS(session->dhandle))
+        if (__wt_btree_uses_hs_pass_gen(session))
+            hs_pass_gen = __wt_atomic_load_uint64_relaxed(&S2C(session)->hs_pass_gen);
+        else
             last_running =
               __wt_atomic_load_uint64_v_relaxed(&S2C(session)->txn_global.last_running);
-        else if (__wt_btree_uses_hs_pass_gen(session))
-            hs_pass_gen = __wt_atomic_load_uint64_relaxed(&S2C(session)->hs_pass_gen);
     }
 
     bool increase_dirty_size_first = false;
@@ -1372,10 +1372,10 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
          * value for first_dirty.txn rather than potentially racing to update it, at worst, we'll
          * unnecessarily write a page in a checkpoint.
          */
-        if (last_running != WT_TXN_NONE)
-            __wt_tsan_suppress_store_uint64(&page->modify->first_dirty.txn, last_running);
-        else if (hs_pass_gen != WT_HS_GEN_NONE)
+        if (hs_pass_gen != WT_HS_GEN_NONE)
             __wt_atomic_store_uint64_relaxed(&page->modify->first_dirty.hs_pass_gen, hs_pass_gen);
+        else if (last_running != WT_TXN_NONE)
+            __wt_tsan_suppress_store_uint64(&page->modify->first_dirty.txn, last_running);
     } else if (increase_dirty_size_first)
         __wt_cache_dirty_decr_size(session, page_memory_footprint, false);
 
