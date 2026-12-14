@@ -31,11 +31,9 @@ B-tree (\c __tree_walk_internal) and (2) when verifying a tree (\c __verify_tree
 The \c __wt_session_prefetch_check function contains a few checks to decide if
 pre-fetching should be performed for a given \c ref. Pre-fetching does not operate
 on internal pages, and should not be performed until the walking cursor has
-crossed at least two leaf pages that came from disk. That count, along with the
-state throttling repeats from the same parent page, belongs to the walking cursor
-itself, so that other cursors, searches and nested lookups on the same session
-cannot interfere with it; traversals that are not a single cursor's iteration,
-such as verify, use the session's state instead. Pre-fetching is also disabled for
+crossed at least two leaf pages that came from disk. Each cursor keeps this state
+itself, so other cursors on the same session cannot reset it; walks with no cursor,
+such as verify, keep it on the session. Pre-fetching is also disabled for
 special operations with the exception of verify.
 
 @subsection prefetch_algorithm_populate_queue Populating the Pre-fetch Queue

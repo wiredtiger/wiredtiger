@@ -706,9 +706,6 @@ __wt_btcur_prev(WT_CURSOR_BTREE *cbt, bool truncating)
          * could potentially skip pages. The skip function looks at the aggregated timestamp
          * information to determine if something is visible on the page. If nothing is, the page is
          * skipped.
-         *
-         * Both walks pass the cursor's own pre-fetch state, so other cursors on the session cannot
-         * reset or inflate this cursor's sequential-read count.
          */
         if (!F_ISSET(&cbt->iface, WT_CURSTD_KEY_ONLY) &&
           session->txn->isolation == WT_ISO_SNAPSHOT &&

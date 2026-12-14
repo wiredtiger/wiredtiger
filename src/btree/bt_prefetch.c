@@ -12,7 +12,7 @@
  * __wti_btree_prefetch --
  *     Pre-load a set of pages into the cache. This session holds a hazard pointer on the ref passed
  *     in, so there must be a valid page and a valid parent page (though that parent could change if
- *     a split happens). The pre-fetch state is the calling cursor's, or the session's if NULL.
+ *     a split happens).
  */
 int
 __wti_btree_prefetch(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref)
@@ -23,7 +23,10 @@ __wti_btree_prefetch(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref)
     uint64_t block_preload;
 
     conn = S2C(session);
-    /* No cursor (e.g., verify): use the session's state. */
+    /*
+     * Not every walk is driven by a cursor: verify and internal walks such as compact walk the tree
+     * directly, so they keep their pre-fetch state on the session.
+     */
     if (pf == NULL)
         pf = &session->pf;
     block_preload = 0;

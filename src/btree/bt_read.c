@@ -798,8 +798,8 @@ skip_evict:
             WT_ASSERT(session, page != NULL);
 
             /*
-             * Keep track of whether a session is reading leaf pages into the cache. Only non-cursor
-             * traversals (such as verify) use this count; cursors track their own in the tree walk.
+             * Only walks with no cursor, such as verify, use this count. Page-in cannot tell which
+             * cursor a read is for, so cursors keep their own count in the tree walk instead.
              */
             if (!LF_ISSET(WT_READ_PREFETCH) && F_ISSET(ref, WT_REF_FLAG_LEAF)) {
                 /*

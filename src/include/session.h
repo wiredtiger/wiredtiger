@@ -174,7 +174,7 @@ struct __wt_session_impl {
 #define WT_META_TRACKING(session) ((session)->meta_track_next != NULL)
 
     uint8_t current_rwticket; /* Current rwlock ticket */
-    bool prefetch_scan_hint;  /* A caller declared a scan, so pre-fetch should be triggered */
+    bool prefetch_scan_hint;  /* Caller declared a full scan */
     bool syncing;             /* Sync support */
 #ifdef HAVE_DIAGNOSTIC
     bool cursor_open_timer_running; /* Flag used to track timer across nested calls. */
@@ -229,7 +229,7 @@ struct __wt_session_impl {
         wt_timestamp_t durable_ts;
     } replay_trunc_ctx; /* Context for truncate drain during step up. */
 
-    WT_PREFETCH pf; /* Pre-fetch structure */
+    WT_PREFETCH pf; /* Pre-fetch state for walks with no cursor */
 
     void *block_manager; /* Block-manager support */
     int (*block_manager_cleanup)(WT_SESSION_IMPL *);

@@ -976,7 +976,7 @@ __verify_tree(
     /*
      * The verify operation does not go through the same tree walk flow as other operations
      * utilizing the regular tree walk function. Check for potential pages to pre-fetch here as
-     * well. Verify is not a cursor iteration, so pass NULL to use the session's pre-fetch state.
+     * well.
      */
     if (__wt_session_prefetch_check(session, NULL, ref, 0))
         WT_RET(__wti_btree_prefetch(session, NULL, ref));

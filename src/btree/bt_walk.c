@@ -99,18 +99,25 @@ __split_prev_race(WT_SESSION_IMPL *session, WT_REF *ref, WT_PAGE_INDEX **pindexp
 
 /*
  * __walk_prefetch_count --
- *     Track sequential disk reads for the walking cursor, given the ref's state before the page
- *     swap. This is done here rather than in page-in, which cannot tell which cursor a read is for.
- *     The state can change before the swap (an eviction completing or failing), so a page is
- *     occasionally counted the wrong way; that is acceptable for a heuristic.
+ *     Count a cursor's sequential disk reads. This is done here rather than in page-in, which
+ *     cannot tell which cursor a read is for. An eviction completing or failing before the swap can
+ *     occasionally count a page the wrong way, which is acceptable for a heuristic.
  */
 static void
 __walk_prefetch_count(WT_PREFETCH *pf, WT_REF *ref, WT_REF_STATE state)
 {
-    /* Non-cursor walks are counted against the session, in page-in. */
+    /*
+     * Walks with no cursor are already counted against the session in page-in; counting them here
+     * as well would count each leaf twice.
+     */
     if (pf == NULL || !F_ISSET(ref, WT_REF_FLAG_LEAF))
         return;
 
+    /*
+     * Pages that were read in by pre-fetch also count as disk reads: finding them in cache means
+     * pre-fetch is working, not that the scan no longer needs it. Counting them as cache hits would
+     * stop pre-fetch and leave the scan waiting on disk again.
+     */
     if (state != WT_REF_MEM || F_ISSET_ATOMIC_16(ref->page, WT_PAGE_PREFETCH))
         ++pf->prefetch_disk_read_count;
     else
@@ -121,8 +128,8 @@ __walk_prefetch_count(WT_PREFETCH *pf, WT_REF *ref, WT_REF_STATE state)
  * __tree_walk_internal --
  *     Move to the next/previous page in the tree, skipping pages in the WT_REF_DELETED state and
  *     for other reasons. Those other reasons are generally controlled by the flags passed in to
- *     this function. The pre-fetch state is the walking cursor's, or NULL for walks that are not a
- *     cursor iteration, which use the session's.
+ *     this function. Walks with no cursor pass a NULL pre-fetch state, as page-in counts their
+ *     reads against the session.
  */
 static WT_INLINE int
 __tree_walk_internal(WT_SESSION_IMPL *session, WT_REF **refp, uint64_t *walkcntp,
@@ -355,7 +362,7 @@ descend:
                     break;
             }
 
-            /* Sample the state before the swap reads the page in: a disk read or a cache hit? */
+            /* The swap reads the page in, so check beforehand whether it was already in memory. */
             current_state = WT_REF_GET_STATE(ref);
             ret = __wt_page_swap(
               session, couple, ref, WT_READ_NOTFOUND_OK | WT_READ_RESTART_OK | flags);
@@ -457,8 +464,8 @@ __wt_tree_walk(WT_SESSION_IMPL *session, WT_REF **refp, uint32_t flags)
 
 /*
  * __wti_tree_walk_cursor --
- *     Move to the next/previous page in the tree, calling an optional function to decide whether to
- *     skip refs, and tracking the walking cursor's pre-fetch state rather than the session's.
+ *     Move a cursor to the next/previous page in the tree, with an optional skip function. The
+ *     cursor keeps its own pre-fetch state so other cursors on the session cannot reset it.
  */
 int
 __wti_tree_walk_cursor(WT_SESSION_IMPL *session, WT_REF **refp,

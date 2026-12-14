@@ -16,8 +16,7 @@
  *     excluded because identifying which leaf pages to preload from an internal page traversal is
  *     non-trivial. A session that has declared a scan skips the two checks that only exist to guess
  *     at what it has already stated. A cursor's pre-fetch setting, passed in the read flags,
- *     overrides the session's setting. The heuristic state is the calling cursor's, or the
- *     session's if NULL.
+ *     overrides the session's setting.
  */
 bool
 __wt_session_prefetch_check(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref, uint32_t flags)
@@ -29,9 +28,14 @@ __wt_session_prefetch_check(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *r
     if (!LF_ISSET(WT_READ_PREFETCH_ENABLED) && !F_ISSET(session, WT_SESSION_PREFETCH_ENABLED))
         return (false);
 
-    /* No cursor (e.g., verify): use the session's state. The scan hint is always per-session. */
+    /*
+     * Not every walk is driven by a cursor: verify and internal walks such as compact walk the tree
+     * directly, so they keep their pre-fetch state on the session.
+     */
     if (pf == NULL)
         pf = &session->pf;
+
+    /* The scan hint stays per session: callers declare it, and no cursor ever updates it. */
     scan = session->prefetch_scan_hint;
 
     WT_STAT_CONN_INCR(session, prefetch_attempts);

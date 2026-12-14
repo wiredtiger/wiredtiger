@@ -120,7 +120,7 @@ struct __wt_cursor_prepare_discovered {
 
 /*
  * WT_PREFETCH --
- *	Pre-fetch heuristic state, owned by a btree cursor or, for other traversals, a session.
+ *	Pre-fetch heuristic state, kept per cursor so cursors sharing a session cannot reset it.
  */
 struct __wt_prefetch {
     WT_PAGE *prefetch_prev_ref_home;
@@ -153,8 +153,7 @@ struct __wt_cursor_btree {
 
     uint64_t recno; /* Record number */
 
-    /* Per-cursor so other cursors on the session cannot disturb this cursor's pre-fetching. */
-    WT_PREFETCH pf;
+    WT_PREFETCH pf; /* Pre-fetch state */
 
     /*
      * Next-random cursors can optionally be configured to step through a percentage of the total
