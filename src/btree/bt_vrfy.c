@@ -963,9 +963,9 @@ __verify_tree(
     WT_PAGE *home, *page;
     WT_REF *child_ref;
     size_t my_stack_level, next_stack_level;
+    uint64_t time_start;
     uint32_t entry;
     bool from_delta;
-    uint64_t time_start;
     uint64_t vrfy_key_order_time = 0;
 
     btree = S2BT(session);
