@@ -32,8 +32,8 @@ import wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from wtscenario import make_scenarios
 
-# A positioned follower walk sees a commit or prepare across a transaction boundary, and a
-# prepared commit within the same ignore_prepare transaction.
+# A positioned follower walk sees a commit or prepare across a transaction boundary, and
+# the result of resolving a prepared write within the same ignore_prepare transaction.
 @disagg_test_class
 class test_layered_cursor37(wttest.WiredTigerTestCase):
     conn_config = 'disaggregated=(role="leader")'
@@ -53,6 +53,12 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
          dict(resolution='prepared_commit', reader_config='ignore_prepare=force', exhausted=False)),
         ('prepared_commit_exhausted',
          dict(resolution='prepared_commit', reader_config='ignore_prepare=true', exhausted=True)),
+        ('prepared_update_commit',
+         dict(resolution='prepared_update_commit', reader_config='ignore_prepare=true',
+              exhausted=False)),
+        ('prepared_update_rollback',
+         dict(resolution='prepared_update_rollback', reader_config='ignore_prepare=true',
+              exhausted=False)),
     ]
     scenarios = make_scenarios(disagg_storages, directions, resolutions)
 
@@ -68,6 +74,10 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
             if self.resolution == 'prepare':
                 cursor.set_key(350)
                 self.assertEqual(cursor.remove(), 0)
+            elif self.resolution in ('prepared_update_commit', 'prepared_update_rollback'):
+                cursor.set_key(350)
+                cursor.set_value('updated')
+                self.assertEqual(cursor.update(), 0)
             else:
                 cursor[self.inserted] = 'value'
         if self.resolution == 'commit':
@@ -89,19 +99,18 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
         self.write(session_follow, [self.visited[0]] if self.exhausted else [100, 600], 20)
 
         other_session = conn_follow.open_session()
-        prepared_commit = self.resolution == 'prepared_commit'
-        if prepared_commit:
+        if self.reader_config is not None:
             self.intervene(other_session)
         with closing(session_follow.open_cursor(self.uri)) as cursor:
             step = cursor.next if self.forward else cursor.prev
             session_follow.begin_transaction(self.reader_config)
-            # Keep stepping while the insert is still prepared, then commit with the reader open.
             for key in self.visited:
                 self.assertEqual(step(), 0)
                 self.assertEqual(cursor.get_key(), key)
 
-            if prepared_commit:
-                # The insert becomes readable before the next step, with the reader still open.
+            if self.resolution == 'prepared_update_rollback':
+                other_session.rollback_transaction()
+            elif self.reader_config is not None:
                 other_session.commit_transaction('commit_timestamp=' + self.timestamp_str(30) +
                                                  ',durable_timestamp=' + self.timestamp_str(30))
             else:
@@ -112,10 +121,12 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
                 self.assertRaisesException(wiredtiger.WiredTigerError, step,
                                            '/conflict with a prepared update/')
                 other_session.rollback_transaction()
-            else:
+            elif self.resolution in ('commit', 'prepared_commit'):
                 self.assertEqual(step(), 0)
                 self.assertEqual(cursor.get_key(), self.inserted)
             self.assertEqual(step(), 0)
             self.assertEqual(cursor.get_key(), 350)
-            if prepared_commit:
+            self.assertEqual(cursor.get_value(),
+                             'updated' if self.resolution == 'prepared_update_commit' else 'value')
+            if self.reader_config is not None:
                 session_follow.rollback_transaction()
