@@ -705,39 +705,19 @@ struct __wt_page {
  * but it's not always required: for example, if a page is locked for splitting, or being created or
  * destroyed.
  */
-#ifdef TSAN_BUILD
 /*
- * TSan doesn't detect the acquire/release barriers used in our normal WT_INTL_INDEX_* functions, so
- * use __atomic intrinsics instead. We can use __atomics here as MSVC doesn't support TSan.
+ * The index is read and written with sequentially consistent operations. A split swaps the index
+ * and then reads the split generation, while a reader publishes its split generation and then reads
+ * the index, so a reader in a newer generation than the split read cannot see the old index.
  */
-#define WT_INTL_INDEX_GET_SAFE(page, pindex)                                   \
-    do {                                                                       \
-        (pindex) = __atomic_load_n(&(page)->u.intl.__index, __ATOMIC_ACQUIRE); \
-    } while (0)
-#define WT_INTL_INDEX_GET(session, page, pindex)                          \
-    do {                                                                  \
-        WT_ASSERT(session, __wt_session_gen(session, WT_GEN_SPLIT) != 0); \
-        WT_INTL_INDEX_GET_SAFE(page, (pindex));                           \
-    } while (0)
-#define WT_INTL_INDEX_SET(page, v)                                        \
-    do {                                                                  \
-        __atomic_store_n(&(page)->u.intl.__index, (v), __ATOMIC_RELEASE); \
-    } while (0)
-#else
-/* Use WT_ACQUIRE_READ to enforce acquire semantics rather than relying on address dependencies. */
 #define WT_INTL_INDEX_GET_SAFE(page, pindex) \
-    (pindex) = __wt_atomic_load_ptr_acquire(&(page)->u.intl.__index)
+    (pindex) = __wt_atomic_load_ptr(&(page)->u.intl.__index)
 #define WT_INTL_INDEX_GET(session, page, pindex)                          \
     do {                                                                  \
         WT_ASSERT(session, __wt_session_gen(session, WT_GEN_SPLIT) != 0); \
         WT_INTL_INDEX_GET_SAFE(page, (pindex));                           \
     } while (0)
-#define WT_INTL_INDEX_SET(page, v)                                   \
-    do {                                                             \
-        WT_RELEASE_BARRIER();                                        \
-        __wt_atomic_store_ptr_relaxed(&(page)->u.intl.__index, (v)); \
-    } while (0)
-#endif
+#define WT_INTL_INDEX_SET(page, v) __wt_atomic_store_ptr(&(page)->u.intl.__index, (v))
 
 /*
  * Macro to walk the list of references in an internal page.

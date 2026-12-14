@@ -2559,10 +2559,11 @@ __rec_ref_addr_is_deleted(WT_SESSION_IMPL *session, WT_REF *ref)
     /*
      * The proxy cell cannot be modified concurrently and split generations protect its lifetime, so
      * no copy is needed; parent splits can replace the address, requiring home to be read before
-     * addr with acquire ordering.
+     * addr. The read of the address is sequentially consistent, pairing with the swap that clears
+     * an address before it is stashed under the split generation.
      */
     home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
-    addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
+    addr = (WT_ADDR *)__wt_atomic_load_ptr(&ref->addr);
     return (addr != NULL && !__wt_off_page(home, addr) &&
       __wt_cell_type_raw((WT_CELL *)addr) == WT_CELL_ADDR_DEL);
 }
@@ -3649,7 +3650,7 @@ split:
     if (WT_TIME_AGGREGATE_HAS_STOP(&stop_ta)) {
         WT_RET(__wt_calloc_one(session, &stop_tap));
         WT_TIME_AGGREGATE_COPY(stop_tap, &stop_ta);
-        WT_RELEASE_WRITE_WITH_BARRIER(mod->stop_ta, stop_tap);
+        __wt_atomic_store_ptr(&mod->stop_ta, stop_tap);
     }
 
     return (0);

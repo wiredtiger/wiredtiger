@@ -364,7 +364,7 @@ __ref_addr_free(WT_SESSION_IMPL *session, WT_REF *ref, bool exclusive)
      */
     home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
     do {
-        WT_ACQUIRE_READ_WITH_BARRIER(ref_addr, ref->addr);
+        ref_addr = __wt_atomic_load_ptr(&ref->addr);
         if (ref_addr == NULL)
             return;
     } while (!__wt_atomic_cas_ptr(&ref->addr, ref_addr, NULL));
