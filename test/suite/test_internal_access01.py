@@ -131,7 +131,7 @@ access_matrix = {
     op_wt_cmp_uri:     (OK,     OK,         OK,         OK,         NA,       NA),
 }
 
-# Checks compiled only into diagnostic builds.
+# Operations that run no URI checks at all in release builds, not even the malformed URI ones.
 diagnostic_only = (op_open_cursor,)
 
 # Debug sessions may open any cursor on any well-formed object.
@@ -167,13 +167,14 @@ class internal_access_matrix(suite_subprocess):
             expected = access_matrix[self.op][self.kind]
 
         # Release builds do not enforce the name space and internal table rules: a cursor opens, and
-        # operations that would change an internal object are skipped. They also lack the
-        # diagnostic-only checks.
+        # operations that would change an internal object are skipped.
         if not wiredtiger.diagnostic_build():
-            if expected in (NAME_SPACE, INTERNAL) and self.op == op_open_cursor:
-                expected = OK
-            elif expected in (NAME_SPACE, INTERNAL) or (
-                    expected != OK and self.op in diagnostic_only):
+            if expected in (NAME_SPACE, INTERNAL):
+                if self.op == op_open_cursor:
+                    expected = OK
+                else:
+                    self.skipTest('the check only runs in diagnostic builds')
+            elif expected != OK and self.op in diagnostic_only:
                 self.skipTest('the check only runs in diagnostic builds')
 
         operation = lambda: self.op(self, self.uri)
