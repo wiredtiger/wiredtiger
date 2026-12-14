@@ -33,7 +33,7 @@ rm -rf ${t_build} && mkdir ${t_build}
 cd ${t_build} || exit 1
 args="$args --use-cc=$compiler"
 args="$args -disable-checker core.NullDereference"
-$scan $args cmake -G Ninja ../. > /dev/null
+$scan $args cmake --preset=default -G Ninja ../. > /dev/null
 $scan $args ninja wt > ../$t_out 2>&1
 cd ..
 
