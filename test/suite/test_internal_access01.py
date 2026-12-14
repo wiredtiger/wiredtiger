@@ -131,7 +131,7 @@ access_matrix = {
     op_wt_cmp_uri:     (OK,     OK,         OK,         OK,         NA,       NA),
 }
 
-# Operations that run no URI checks at all in release builds, not even the malformed URI ones.
+# Checks that are not enforced or available in release builds.
 diagnostic_only = (op_open_cursor,)
 
 # Debug sessions may open any cursor on any well-formed object.
@@ -166,8 +166,8 @@ class internal_access_matrix(suite_subprocess):
             self.op_session = self.session
             expected = access_matrix[self.op][self.kind]
 
-        # Release builds do not enforce the name space and internal table rules: a cursor opens, and
-        # operations that would change an internal object are skipped.
+        # Release builds do not enforce name-space or internal-table restrictions.
+        # Open cursors are allowed to continue, while other restricted operations are skipped.
         if not wiredtiger.diagnostic_build():
             if expected in (NAME_SPACE, INTERNAL):
                 if self.op == op_open_cursor:
