@@ -254,10 +254,8 @@ __wt_gen_oldest(WT_SESSION_IMPL *session, int which)
     cookie.which = which;
 
     /*
-     * We need to order the read of the connection generation before the read of the session
-     * generation. If the session generation read is ordered before the connection generation read
-     * it could read an earlier session generation value. This would then violate the acquisition
-     * semantics and could result in us reading 0 for the session generation when it is non-zero.
+     * The sequentially consistent read of the connection generation is ordered before the reads of
+     * the session generations, so a session entering concurrently is not missed.
      */
     cookie.ret_oldest_gen = __wt_gen(session, which);
 
