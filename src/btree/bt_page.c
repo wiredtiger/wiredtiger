@@ -1289,7 +1289,7 @@ __inmem_col_int_init_ref(WT_SESSION_IMPL *session, WT_REF *ref, WT_PAGE *home, u
 {
     __wt_tsan_suppress_store_wt_page_ptr_v(&ref->home, home);
     ref->pindex_hint = hint;
-    ref->addr = addr;
+    __wt_atomic_store_ptr_relaxed(&ref->addr, addr);
     ref->ref_recno = recno;
     F_SET(ref, internal ? WT_REF_FLAG_INTERNAL : WT_REF_FLAG_LEAF);
     if (deleted) {
@@ -1539,13 +1539,13 @@ __inmem_row_int(WT_SESSION_IMPL *session, WT_PAGE *page, size_t *sizep)
                 __wt_page_only_modify_set(session, page);
             }
 
-            ref->addr = unpack.cell;
+            __wt_atomic_store_ptr_relaxed(&ref->addr, unpack.cell);
             ++refp;
             break;
         case WT_CELL_ADDR_INT:
         case WT_CELL_ADDR_LEAF:
         case WT_CELL_ADDR_LEAF_NO:
-            ref->addr = unpack.cell;
+            __wt_atomic_store_ptr_relaxed(&ref->addr, unpack.cell);
             ++refp;
             break;
         default:

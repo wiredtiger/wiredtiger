@@ -542,6 +542,7 @@ __wti_rec_row_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_PAGE *page)
     size_t size;
     bool build_delta, cell_zero_tmp, prev_dirty, retain_onpage;
     const void *p;
+    void *ref_addr;
 
     btree = S2BT(session);
     child = NULL;
@@ -622,7 +623,8 @@ __wti_rec_row_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_PAGE *page)
         }
 
         WT_ERR(__wti_rec_child_modify(session, r, ref, &cms, &build_delta));
-        addr = ref->addr;
+        ref_addr = __wt_atomic_load_ptr(&ref->addr);
+        addr = ref_addr;
         child = ref->page;
 
         switch (cms.state) {
@@ -722,7 +724,7 @@ __wti_rec_row_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_PAGE *page)
             source_ta = &addr->ta;
         } else if (cms.state == WTI_CHILD_PROXY) {
             /* Proxy cells require additional information in the address cell. */
-            __wt_cell_unpack_addr(session, page->dsk, ref->addr, vpack);
+            __wt_cell_unpack_addr(session, page->dsk, ref_addr, vpack);
             page_del = &cms.del;
             /* FIXME-WT-17663: pass the correct is_prepared_fast_truncate from the caller. */
             __wti_rec_cell_build_addr(session, r, NULL, vpack, WT_RECNO_OOB, page_del, false);
@@ -741,7 +743,7 @@ __wti_rec_row_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_PAGE *page)
              * The transaction ids are cleared after restart. Repack the cell with new validity
              * information to flush cleared transaction ids.
              */
-            __wt_cell_unpack_addr(session, page->dsk, ref->addr, vpack);
+            __wt_cell_unpack_addr(session, page->dsk, ref_addr, vpack);
 
             /* The proxy cells of fast truncate pages must be handled in the above flows. */
             if (ref->page_del == NULL)
@@ -766,7 +768,7 @@ __wti_rec_row_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_PAGE *page)
                 /* FIXME-WT-17663: pass the correct is_prepared_fast_truncate from the caller. */
                 __wti_rec_cell_build_addr(session, r, NULL, vpack, WT_RECNO_OOB, page_del, false);
             else {
-                val->buf.data = ref->addr;
+                val->buf.data = ref_addr;
                 val->buf.size = __wt_cell_total_len(vpack);
                 val->cell_len = 0;
                 val->len = val->buf.size;

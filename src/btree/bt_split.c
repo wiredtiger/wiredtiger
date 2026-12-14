@@ -477,7 +477,7 @@ __split_root(WT_SESSION_IMPL *session, WT_PAGE *root)
         ref = *alloc_refp++;
         __wt_atomic_store_ptr_relaxed(&ref->home, root);
         ref->page = child;
-        ref->addr = NULL;
+        __wt_atomic_store_ptr_relaxed(&ref->addr, NULL);
         if (root->type == WT_PAGE_ROW_INT) {
             __wt_ref_key(root, *root_refp, &p, &size);
             WT_ERR(__wti_row_ikey(session, 0, p, size, ref));
@@ -1045,7 +1045,7 @@ __split_internal(WT_SESSION_IMPL *session, WT_PAGE *parent, WT_PAGE *page)
         ref = *alloc_refp++;
         __wt_atomic_store_ptr_relaxed(&ref->home, parent);
         ref->page = child;
-        ref->addr = NULL;
+        __wt_atomic_store_ptr_relaxed(&ref->addr, NULL);
         if (page->type == WT_PAGE_ROW_INT) {
             __wt_ref_key(page, *page_refp, &p, &size);
             WT_ERR(__wti_row_ikey(session, 0, p, size, ref));
@@ -1982,7 +1982,7 @@ __wt_multi_to_ref(WT_SESSION_IMPL *session, WT_REF *old_ref, WT_PAGE *page, WT_M
      */
     if (multi->addr.block_cookie != NULL) {
         WT_RET(__wt_calloc_one(session, &addr));
-        ref->addr = addr;
+        __wt_atomic_store_ptr_relaxed(&ref->addr, addr);
         WT_TIME_AGGREGATE_COPY(&addr->ta, &multi->addr.ta);
         WT_RET(__wt_memdup(
           session, multi->addr.block_cookie, multi->addr.block_cookie_size, &addr->block_cookie));
@@ -1990,13 +1990,13 @@ __wt_multi_to_ref(WT_SESSION_IMPL *session, WT_REF *old_ref, WT_PAGE *page, WT_M
         addr->type = multi->addr.type;
 
         WT_REF_SET_STATE(ref, WT_REF_DISK);
-    } else if (delta_enabled && multi_entries == 1 && old_ref->addr != NULL) {
-        old_addr = (WT_ADDR *)old_ref->addr;
+    } else if (delta_enabled && multi_entries == 1 &&
+      (old_addr = (WT_ADDR *)__wt_atomic_load_ptr(&old_ref->addr)) != NULL) {
         if (!__wt_off_page((WT_PAGE *)__wt_atomic_load_ptr_relaxed(&old_ref->home), old_addr))
-            ref->addr = old_addr;
+            __wt_atomic_store_ptr_relaxed(&ref->addr, old_addr);
         else {
             WT_RET(__wt_calloc_one(session, &addr));
-            ref->addr = addr;
+            __wt_atomic_store_ptr_relaxed(&ref->addr, addr);
             WT_TIME_AGGREGATE_COPY(&addr->ta, &old_addr->ta);
             WT_RET(__wt_memdup(
               session, old_addr->block_cookie, old_addr->block_cookie_size, &addr->block_cookie));
@@ -2075,7 +2075,7 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
     child->pindex_hint = ref->pindex_hint;
     F_SET(child, WT_REF_FLAG_LEAF);
     WT_REF_SET_STATE(child, WT_REF_MEM); /* Visible as soon as the split completes. */
-    child->addr = ref->addr;
+    __wt_atomic_store_ptr_relaxed(&child->addr, __wt_atomic_load_ptr(&ref->addr));
     if (type == WT_PAGE_ROW_LEAF) {
         __wt_ref_key_home(ref, &key, &key_size);
         WT_ERR(__wti_row_ikey(session, 0, key, key_size, child));
@@ -2087,7 +2087,7 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
      * The address has moved to the replacement WT_REF. Make sure it isn't freed when the original
      * ref is discarded.
      */
-    ref->addr = NULL;
+    __wt_atomic_store_ptr(&ref->addr, NULL);
 
     /* The second page in the split is a new WT_REF/page pair. */
     WT_ERR(__wt_page_alloc(session, type, 0, false, &right, 0));
@@ -2285,7 +2285,7 @@ err:
         /*
          * The address was moved to the replacement WT_REF, restore it.
          */
-        ref->addr = split_ref[0]->addr;
+        __wt_atomic_store_ptr(&ref->addr, __wt_atomic_load_ptr_relaxed(&split_ref[0]->addr));
 
         if (type == WT_PAGE_ROW_LEAF)
             __wt_free(session, split_ref[0]->ref_ikey);
@@ -2607,7 +2607,7 @@ __wt_split_rewrite(WT_SESSION_IMPL *session, WT_REF *ref, WT_MULTI *multi)
         addr->block_cookie_size = multi->addr.block_cookie_size;
         addr->type = multi->addr.type;
         __wt_ref_addr_free(session, ref);
-        ref->addr = addr;
+        __wt_atomic_store_ptr(&ref->addr, addr);
     }
 
     __wt_ref_out(session, ref);

@@ -114,7 +114,7 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
      * If there's no address at all (the page has never been written), allocate a new WT_ADDR
      * structure, otherwise, the address has already been instantiated, replace the cookie.
      */
-    addr = ref->addr;
+    addr = __wt_atomic_load_ptr(&ref->addr);
     WT_ASSERT(session, addr != NULL);
 
     new_cookie = NULL;
@@ -153,12 +153,12 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
     addr->block_cookie = new_cookie;
     addr->block_cookie_size = copy->size;
 
-    ref->addr = addr;
+    __wt_atomic_store_ptr(&ref->addr, addr);
     return (0);
 
 err:
     __wt_free(session, new_cookie);
-    if (addr != ref->addr)
+    if (addr != __wt_atomic_load_ptr(&ref->addr))
         __wt_free(session, addr);
     return (ret);
 }
@@ -187,7 +187,8 @@ __compact_page(WT_SESSION_IMPL *session, WT_REF *ref, bool *skipp)
      * Don't bother rewriting deleted pages but also don't skip. The on-disk block with an address
      * is discarded by the next checkpoint, if it has not already been freed.
      */
-    if (previous_state == WT_REF_DELETED && ref->page_del == NULL && ref->addr != NULL)
+    if (previous_state == WT_REF_DELETED && ref->page_del == NULL &&
+      __wt_atomic_load_ptr(&ref->addr) != NULL)
         *skipp = false;
 
     /*

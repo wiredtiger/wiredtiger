@@ -1154,7 +1154,7 @@ __slvg_col_build_internal(WT_SESSION_IMPL *session, uint32_t leaf_cnt, WT_STUFF 
         WT_ERR(__wt_memdup(session, trk->trk_addr, trk->trk_addr_size, &addr->block_cookie));
         addr->block_cookie_size = trk->trk_addr_size;
         addr->type = trk->trk_ovfl_cnt == 0 ? WT_ADDR_LEAF_NO : WT_ADDR_LEAF;
-        ref->addr = addr;
+        __wt_atomic_store_ptr_relaxed(&ref->addr, addr);
         addr = NULL;
 
         ref->ref_recno = trk->col_start;
@@ -1750,7 +1750,7 @@ __slvg_row_build_internal(WT_SESSION_IMPL *session, uint32_t leaf_cnt, WT_STUFF 
         WT_ERR(__wt_memdup(session, trk->trk_addr, trk->trk_addr_size, &addr->block_cookie));
         addr->block_cookie_size = trk->trk_addr_size;
         addr->type = trk->trk_ovfl_cnt == 0 ? WT_ADDR_LEAF_NO : WT_ADDR_LEAF;
-        ref->addr = addr;
+        __wt_atomic_store_ptr_relaxed(&ref->addr, addr);
         addr = NULL;
 
         __wt_ref_key_clear(ref);

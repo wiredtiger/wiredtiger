@@ -1036,7 +1036,7 @@ __btree_tree_open_empty(WT_SESSION_IMPL *session, bool empty_ckpt)
         ref = pindex->index[0];
         __wt_atomic_store_ptr_relaxed(&ref->home, root);
         ref->page = NULL;
-        ref->addr = NULL;
+        __wt_atomic_store_ptr_relaxed(&ref->addr, NULL);
         F_SET(ref, WT_REF_FLAG_LEAF);
         WT_REF_SET_STATE(ref, WT_REF_DELETED);
         ref->ref_recno = 1;
@@ -1049,7 +1049,7 @@ __btree_tree_open_empty(WT_SESSION_IMPL *session, bool empty_ckpt)
         ref = pindex->index[0];
         __wt_atomic_store_ptr_relaxed(&ref->home, root);
         ref->page = NULL;
-        ref->addr = NULL;
+        __wt_atomic_store_ptr_relaxed(&ref->addr, NULL);
         F_SET(ref, WT_REF_FLAG_LEAF);
         WT_REF_SET_STATE(ref, WT_REF_DELETED);
         WT_ERR(__wti_row_ikey_incr(session, root, 0, "", 1, ref));

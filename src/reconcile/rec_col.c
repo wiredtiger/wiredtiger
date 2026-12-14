@@ -112,6 +112,7 @@ __wti_rec_col_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *pageref)
     WTI_REC_KV *val;
     WT_REF *ref;
     WT_TIME_AGGREGATE ta;
+    void *ref_addr;
 
     btree = S2BT(session);
     page = pageref->page;
@@ -180,14 +181,15 @@ __wti_rec_col_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *pageref)
          * or an off-page WT_ADDR structure: if it's an on-page cell we copy it from the page, else
          * build a new cell.
          */
-        if (addr == NULL && __wt_off_page(page, ref->addr))
-            addr = ref->addr;
+        ref_addr = __wt_atomic_load_ptr(&ref->addr);
+        if (addr == NULL && __wt_off_page(page, ref_addr))
+            addr = ref_addr;
         if (addr != NULL) {
             /* FIXME-WT-17663: pass the correct is_prepared_fast_truncate from the caller. */
             __wti_rec_cell_build_addr(session, r, addr, NULL, ref->ref_recno, page_del, false);
             WT_TIME_AGGREGATE_COPY(&ta, &addr->ta);
         } else {
-            __wt_cell_unpack_addr(session, page->dsk, ref->addr, vpack);
+            __wt_cell_unpack_addr(session, page->dsk, ref_addr, vpack);
             if (cms.state == WTI_CHILD_PROXY ||
               F_ISSET(vpack, WT_CELL_UNPACK_TIME_WINDOW_CLEARED)) {
                 /*
@@ -199,7 +201,7 @@ __wti_rec_col_int(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *pageref)
                 __wti_rec_cell_build_addr(session, r, NULL, vpack, ref->ref_recno, page_del, false);
             } else {
                 /* Copy the entire existing cell, including any page-delete information. */
-                val->buf.data = ref->addr;
+                val->buf.data = ref_addr;
                 val->buf.size = __wt_cell_total_len(vpack);
                 val->cell_len = 0;
                 val->len = val->buf.size;

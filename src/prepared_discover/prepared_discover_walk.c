@@ -326,8 +326,8 @@ __prepared_discover_tree_walk_skip(
 
     WT_UNUSED(context);
     WT_UNUSED(visible_all);
-    addr = ref->addr;
     home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    addr = __wt_atomic_load_ptr(&ref->addr);
 
     *skipp = false; /* Default to reading */
 
