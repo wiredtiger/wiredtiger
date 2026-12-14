@@ -6,7 +6,7 @@
  * See the file LICENSE for redistribution information.
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include "wrappers/connection_wrapper.h"
 
 SCENARIO("loading a compressor extension makes it available to the connection", "[compressor]")
