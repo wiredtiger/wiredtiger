@@ -12,7 +12,8 @@
 
 /*
  * __wt_gen --
- *     Return the resource's generation. Every generation access is sequentially consistent.
+ *     Return the resource's generation. Sequentially consistent, as required by the publish and
+ *     re-check when entering a generation and by the scans of the session generations.
  */
 static WT_INLINE uint64_t
 __wt_gen(WT_SESSION_IMPL *session, int which)

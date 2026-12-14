@@ -102,7 +102,7 @@ __gen_drain_callback(
 
     for (;;) {
         /* Ensure we only read the value once. */
-        v = __wt_atomic_load_uint64_v_relaxed(&array_session->generations[cookie->base.which]);
+        v = __wt_atomic_load_uint64_v(&array_session->generations[cookie->base.which]);
 
         /*
          * The generation argument is newer than the limit. Wait for threads in generations older
@@ -233,7 +233,7 @@ __gen_oldest_callback(
     WT_UNUSED(exit_walkp);
     cookie = (WT_GENERATION_COOKIE *)cookiep;
 
-    v = __wt_atomic_load_uint64_v_relaxed(&array_session->generations[cookie->which]);
+    v = __wt_atomic_load_uint64_v(&array_session->generations[cookie->which]);
     if (v != 0 && v < cookie->ret_oldest_gen)
         cookie->ret_oldest_gen = v;
 
@@ -279,7 +279,7 @@ __gen_active_callback(
     WT_UNUSED(session);
     cookie = (WT_GENERATION_COOKIE *)cookiep;
 
-    v = __wt_atomic_load_uint64_v_relaxed(&array_session->generations[cookie->which]);
+    v = __wt_atomic_load_uint64_v(&array_session->generations[cookie->which]);
     if (v != 0 && cookie->target_generation >= v) {
         cookie->ret_active = true;
         *exit_walkp = true;
@@ -328,14 +328,12 @@ __wt_session_gen_enter(WT_SESSION_IMPL *session, int which)
      * the new value. Check we haven't raced with a generation update after assigning, we rely on
      * the new value not being missed when scanning for the oldest generation and for draining.
      *
-     * This requires a full barrier as the second read of the connection generation needs to be
-     * ordered after the write of our session's generation. If it is reordered it could be read, for
-     * example before we do the first read. This would make re-checking redundant and in this case
-     * can result in the generation drain and generation oldest code not working correctly.
+     * The publish, the re-read of the connection generation and the scans' reads of both are
+     * sequentially consistent, so either a scan observes the published value or the re-check
+     * observes the generation the scan read.
      */
     do {
-        __wt_atomic_store_uint64_v_relaxed(&session->generations[which], __wt_gen(session, which));
-        WT_FULL_BARRIER();
+        __wt_atomic_store_uint64_v(&session->generations[which], __wt_gen(session, which));
     } while (
       __wt_atomic_load_uint64_v_relaxed(&session->generations[which]) != __wt_gen(session, which));
 }
@@ -351,7 +349,7 @@ __wt_session_gen_leave(WT_SESSION_IMPL *session, int which)
     WT_ASSERT(
       session, session->id < __wt_atomic_load_uint32_relaxed(&S2C(session)->session_array.cnt));
 
-    /* Order this thread's accesses under the generation ahead of leaving it. */
+    /* The release pairs with the scans' reads, ordering this thread's accesses ahead of them. */
     __wt_atomic_store_uint64_v_release(&session->generations[which], 0);
 }
 
