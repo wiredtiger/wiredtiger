@@ -328,12 +328,16 @@ __wt_session_gen_enter(WT_SESSION_IMPL *session, int which)
      * the new value. Check we haven't raced with a generation update after assigning, we rely on
      * the new value not being missed when scanning for the oldest generation and for draining.
      *
-     * The store and the recheck load are sequentially consistent, so the second read of the
-     * connection generation is ordered after the write of our session's generation.
+     * This requires a full barrier as the second read of the connection generation needs to be
+     * ordered after the write of our session's generation. If it is reordered it could be read, for
+     * example before we do the first read. This would make re-checking redundant and in this case
+     * can result in the generation drain and generation oldest code not working correctly.
      */
     do {
-        __wt_atomic_store_uint64_v(&session->generations[which], __wt_gen(session, which));
-    } while (__wt_atomic_load_uint64_v(&session->generations[which]) != __wt_gen(session, which));
+        __wt_atomic_store_uint64_v_relaxed(&session->generations[which], __wt_gen(session, which));
+        WT_FULL_BARRIER();
+    } while (
+      __wt_atomic_load_uint64_v_relaxed(&session->generations[which]) != __wt_gen(session, which));
 }
 
 /*
@@ -347,8 +351,8 @@ __wt_session_gen_leave(WT_SESSION_IMPL *session, int which)
     WT_ASSERT(
       session, session->id < __wt_atomic_load_uint32_relaxed(&S2C(session)->session_array.cnt));
 
-    /* Ensure writes made by this thread are visible. */
-    __wt_atomic_store_uint64_v(&session->generations[which], 0);
+    /* Order this thread's accesses under the generation ahead of leaving it. */
+    __wt_atomic_store_uint64_v_release(&session->generations[which], 0);
 }
 
 /*

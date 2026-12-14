@@ -545,6 +545,7 @@ __split_root(WT_SESSION_IMPL *session, WT_PAGE *root)
      * Note: as the root page cannot currently be evicted, the root split generation isn't ever
      * used. That said, it future proofs eviction and isn't expensive enough to special-case.
      */
+    WT_FULL_BARRIER();
     split_gen = __wt_gen(session, WT_GEN_SPLIT);
     root->pg_intl_split_gen = split_gen;
 
@@ -831,6 +832,7 @@ __split_parent(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF **ref_new, uint32_t
      * into place in order to know that no readers with the new generation will look at the old
      * index.
      */
+    WT_FULL_BARRIER();
     split_gen = __wt_gen(session, WT_GEN_SPLIT);
     parent->pg_intl_split_gen = split_gen;
 
@@ -1125,6 +1127,7 @@ __split_internal(WT_SESSION_IMPL *session, WT_PAGE *parent, WT_PAGE *page)
      * swapped into place in order to know that no readers with the new generation will look at the
      * old index.
      */
+    WT_FULL_BARRIER();
     split_gen = __wt_gen(session, WT_GEN_SPLIT);
     page->pg_intl_split_gen = split_gen;
 
