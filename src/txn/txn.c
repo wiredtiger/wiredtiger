@@ -258,7 +258,7 @@ __txn_snapshot_record_disagg(WT_SESSION_IMPL *session)
      * replayed into the ingest tables, so this snapshot covers it. Until the adoption completes,
      * the pin is simply newer than anything the stable can bind, which is always safe.
      *
-     * Entering the generation publishes the pin with the manager's full-barrier recheck, pairing
+     * Entering the generation publishes the pin with a sequentially consistent re-check, pairing
      * with a delivery's generation advance: a delivery either observes the pin published here, or
      * the validation after the build observes the delivery and retries.
      */

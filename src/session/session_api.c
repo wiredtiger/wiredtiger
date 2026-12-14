@@ -2746,7 +2746,7 @@ __open_session(WT_CONNECTION_IMPL *conn, WT_EVENT_HANDLER *event_handler, const 
      */
     if (i >= __wt_atomic_load_uint32_relaxed(
                &conn->session_array.cnt)) /* Defend against off-by-one errors. */
-        __wt_atomic_store_uint32_relaxed(&conn->session_array.cnt, i + 1);
+        __wt_atomic_store_uint32(&conn->session_array.cnt, i + 1);
 
     /* Find the set of methods appropriate to this session. */
     if (F_ISSET_ATOMIC_32(conn, WT_CONN_MINIMAL) && !F_ISSET(session, WT_SESSION_INTERNAL))
@@ -2862,10 +2862,12 @@ __open_session(WT_CONNECTION_IMPL *conn, WT_EVENT_HANDLER *event_handler, const 
     __wt_session_reset_last_error(session_ret);
 
     /*
-     * Release write to ensure structure fields are set before any other thread will consider the
-     * session.
+     * Publish the session only once its structure fields are set. The count above and this flag are
+     * sequentially consistent, as are a session array walk's reads of them: a walk that follows a
+     * generation advance either sees this session or the session observes the advance when it
+     * enters the generation.
      */
-    WT_RELEASE_WRITE_WITH_BARRIER(session_ret->active, 1);
+    __wt_atomic_store_uint32(&session_ret->active, 1);
 
     *sessionp = session_ret;
 
