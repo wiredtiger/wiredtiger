@@ -45,11 +45,14 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
         ('backward', dict(forward=False, visited=[600, 400, 360], inserted=355)),
     ]
     resolutions = [
-        ('commit', dict(resolution='commit', reader_config=None)),
-        ('prepare', dict(resolution='prepare', reader_config=None)),
-        ('prepared_commit', dict(resolution='prepared_commit', reader_config='ignore_prepare=true')),
+        ('commit', dict(resolution='commit', reader_config=None, exhausted=False)),
+        ('prepare', dict(resolution='prepare', reader_config=None, exhausted=False)),
+        ('prepared_commit',
+         dict(resolution='prepared_commit', reader_config='ignore_prepare=true', exhausted=False)),
         ('prepared_commit_force',
-         dict(resolution='prepared_commit', reader_config='ignore_prepare=force')),
+         dict(resolution='prepared_commit', reader_config='ignore_prepare=force', exhausted=False)),
+        ('prepared_commit_exhausted',
+         dict(resolution='prepared_commit', reader_config='ignore_prepare=true', exhausted=True)),
     ]
     scenarios = make_scenarios(disagg_storages, directions, resolutions)
 
@@ -83,7 +86,7 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
         self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(10))
         self.session.checkpoint()
         self.disagg_advance_checkpoint_and_wait(conn_follow)
-        self.write(session_follow, [100, 600], 20)
+        self.write(session_follow, [self.visited[0]] if self.exhausted else [100, 600], 20)
 
         other_session = conn_follow.open_session()
         prepared_commit = self.resolution == 'prepared_commit'
@@ -92,6 +95,7 @@ class test_layered_cursor37(wttest.WiredTigerTestCase):
         with closing(session_follow.open_cursor(self.uri)) as cursor:
             step = cursor.next if self.forward else cursor.prev
             session_follow.begin_transaction(self.reader_config)
+            # Keep stepping while the insert is still prepared, then commit with the reader open.
             for key in self.visited:
                 self.assertEqual(step(), 0)
                 self.assertEqual(cursor.get_key(), key)

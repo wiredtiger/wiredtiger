@@ -593,6 +593,7 @@ __clayered_op_init(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP *op, uint32_t f
     op->stable = LF_ISSET(CLAYERED_ENTER_SKIP_STABLE) ? NULL : clayered->stable_cursor;
     op->truncate_list = &table->truncate_list;
     op->collator = table->collator;
+    op->ignored_prepare_count = session->txn->ignored_prepare_count;
     op->follower_blind_remove = LF_ISSET(CLAYERED_ENTER_FOLLOWER_BLIND_REMOVE);
     op->ingest_refreshed = op->stable_refreshed = false;
 
@@ -1386,19 +1387,6 @@ __clayered_update_state(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
     if (clayered->snapshot_builds != snapshot_builds ||
       clayered->read_timestamp != read_timestamp || clayered->txn_mod_count != txn_mod_count)
         __clayered_clear_iteration_context(clayered);
-
-    /*
-     * A walk ignoring prepared updates can park its alternate past an update that a prepared commit
-     * makes visible in the same snapshot. Commit advances the connection snapshot generation after
-     * resolving its updates. A change triggers a recheck, but the walk does not rewind.
-     */
-    if (mode == WTI_CLAYERED_MODE_ITERATE && role == WTI_CLAYERED_ROLE_FOLLOWER &&
-      F_ISSET(session->txn, WT_TXN_IGNORE_PREPARE)) {
-        const uint64_t snapshot_gen = __wt_gen(session, WT_GEN_HAS_SNAPSHOT);
-        if (clayered->snapshot_gen != snapshot_gen)
-            __clayered_clear_iteration_context(clayered);
-        clayered->snapshot_gen = snapshot_gen;
-    }
 
     clayered->snapshot_builds = snapshot_builds;
     clayered->read_timestamp = read_timestamp;
@@ -2240,7 +2228,12 @@ __clayered_iterate_finish(WTI_CLAYERED_OP *op, uint32_t iter_flag, bool fresh_st
 
     if (ret == 0) {
         __clayered_clear_walk(clayered);
-        F_SET(clayered, iter_flag);
+        /*
+         * Re-seek the alternate on the next step if we skipped a prepared update that could become
+         * visible without a snapshot change.
+         */
+        if (CUR2S(clayered)->txn->ignored_prepare_count == op->ignored_prepare_count)
+            F_SET(clayered, iter_flag);
     } else if (ret == WT_PREPARE_CONFLICT && fresh_start)
         /*
          * Initial bounded positioning can conflict without retaining a key to retry from.
