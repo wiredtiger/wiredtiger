@@ -41,10 +41,11 @@ struct __wti_cursor_layered {
     uint64_t next_random_seed;
     u_int next_random_sample_size;
     uint32_t txn_mod_count;              /* Transaction modification count after last access */
-    uint64_t snapshot_gen;               /* Snapshot generation on last access */
+    uint64_t snapshot_builds;            /* Snapshots built by the session on last access */
     uint64_t read_timestamp;             /* Read timestamp on last access */
     uint64_t stable_checkpoint_meta_lsn; /* Checkpoint LSN stable cursor is on */
     WTI_CLAYERED_ROLE last_role;         /* Last-observed leader/follower role (change-detection) */
+    uint64_t last_role_gen;              /* Role-change generation on last access */
     WT_ITEM prepare_blocked_key;         /* Prepare-blocked stable key saved across reopening */
     bool prepare_blocked_next;           /* Saved key was blocked by next, not prev */
 
@@ -89,6 +90,7 @@ struct __wti_clayered_op {
     WT_CURSOR *stable;               /* resolved slot == clayered->stable_cursor (may be NULL) */
     WT_TRUNCATE_LIST *truncate_list; /* the layered table's truncate list */
     WT_COLLATOR *collator;
+    uint64_t ignored_prepare_count; /* Transaction skip count at operation start */
     WTI_CLAYERED_WRITE_TARGET write_target;
     bool follower_blind_remove;
     bool ingest_refreshed; /* Ingest positioned or stepped in this merge pass */

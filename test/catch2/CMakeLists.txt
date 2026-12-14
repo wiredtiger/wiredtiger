@@ -52,7 +52,9 @@ else()
         misc_tests/test_ref_addr_discard.cpp
         misc_tests/test_reconciliation_tracking.cpp
         misc_tests/test_ref_page_type.cpp
+        misc_tests/test_rwlock_api.cpp
         misc_tests/test_rwlock_writer_waiting.cpp
+        misc_tests/test_layered_ingest_prune_walk.cpp
         misc_tests/test_layered_ingest_uri.cpp
         misc_tests/test_layered_missing_stable.cpp
         misc_tests/test_layered_prepare_stepdown.cpp
@@ -86,7 +88,9 @@ else()
         block/unit/test_extent_list_search.cpp
         block/unit/test_extent_list_insert_block.cpp
         block/unit/test_extent_list_merge_last.cpp
+        btree/unit/test_btree_cache_resident.cpp
         btree/unit/test_btree_eviction_enabled.cpp
+        btree/unit/test_btree_read_trim_image.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_get.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_put.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_release.cpp
@@ -103,6 +107,7 @@ else()
         ext/test_key_provider_header.cpp
         ext/test_checkpoint_meta_version.cpp
         ext/test_compressor_stored_length.cpp
+        ext/test_load_extension.cpp
         sub_level_error/api/test_sub_level_error_session_get_last_error.cpp
         sub_level_error/api/test_sub_level_error_strerror.cpp
         sub_level_error/unit/test_sub_level_error_api_end.cpp
@@ -193,6 +198,11 @@ if(NOT HAVE_BUILTIN_EXTENSION_KEY_PROVIDER)
 endif()
 
 # The compressor tests load whichever compressors this build has, and skip the rest.
+target_compile_definitions(catch2-unittests
+    PRIVATE NOP_COMPRESSOR_EXTENSION="$<TARGET_FILE:wiredtiger_nop_compress>"
+)
+add_dependencies(catch2-unittests wiredtiger_nop_compress)
+
 if(ENABLE_SNAPPY)
     target_compile_definitions(catch2-unittests
         PRIVATE

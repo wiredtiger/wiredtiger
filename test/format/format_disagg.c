@@ -156,16 +156,11 @@ disagg_multi_sync_point(WT_SESSION *session)
 
     track("Reached sync point. Waiting for other process...", 0ULL);
 
-    /*
-     * Wait for synchronization signal from the other process, with a 30-minute bound. The bound is
-     * deliberately far above the lag we expect: followers have been seen trailing the leader by
-     * more than ten minutes even in release builds (FIXME-WT-18605), and this guard exists to turn
-     * a permanent stall into a failure with diagnostics, not to police lag.
-     */
+    /* Wait for synchronization signal from the other process, with a 5-minute bound. */
     pfd.fd = g.disagg_multi_sync_socket;
     pfd.events = POLLIN;
     do {
-        ret = poll(&pfd, 1, 30 * 60 * WT_THOUSAND);
+        ret = poll(&pfd, 1, 5 * 60 * WT_THOUSAND);
     } while (ret == -1 && errno == EINTR);
 
     if (ret == 1) {
@@ -177,7 +172,7 @@ disagg_multi_sync_point(WT_SESSION *session)
         testutil_die(errno, "disagg_multi_sync_point: poll failure");
 
     abort_with_state_dump(
-      session->connection, "multi-node sync point not reached within 30 minutes");
+      session->connection, "multi-node sync point not reached within 5 minutes");
 }
 
 /*
@@ -465,13 +460,10 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
       "[stepdown] writes paused after %" PRIu64 "ms", (60 * WT_THOUSAND / 250 - drain_polls) * 250);
 
     /*
-     * Pin stable at exactly step_down_ts. Use prepare_commit_lock consistent with timestamp_once().
-     * The subsequent checkpoint captures exactly this boundary.
+     * Pin stable at exactly step_down_ts. The subsequent checkpoint captures exactly this boundary.
      */
     testutil_snprintf(config, sizeof(config), "stable_timestamp=%" PRIx64, step_down_ts);
-    lock_writelock(session, &g.prepare_commit_lock);
     testutil_check(g.wts_conn->set_timestamp(g.wts_conn, config));
-    lock_writeunlock(session, &g.prepare_commit_lock);
     g.stable_timestamp = step_down_ts;
 
     /*
