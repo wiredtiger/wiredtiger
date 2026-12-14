@@ -261,7 +261,7 @@ __wt_gen_oldest(WT_SESSION_IMPL *session, int which)
      * it could read an earlier session generation value. This would then violate the acquisition
      * semantics and could result in us reading 0 for the session generation when it is non-zero.
      */
-    cookie.ret_oldest_gen = __wt_atomic_load_uint64_v(&conn->generations[which]);
+    cookie.ret_oldest_gen = __wt_gen(session, which);
 
     WT_IGNORE_RET(__wt_session_array_walk(session, __gen_oldest_callback, false, &cookie));
 
