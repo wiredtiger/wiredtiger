@@ -879,7 +879,7 @@ __evict_page_clean_update(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
      * to WT_REF_DELETED.
      */
     __wt_ref_out(session, ref);
-    if (__wt_atomic_load_ptr(&ref->addr) == NULL) {
+    if (__wt_atomic_load_ptr_relaxed(&ref->addr) == NULL) {
         WT_WITH_PAGE_INDEX(session, ret = __evict_delete_ref(session, ref, flags));
         WT_RET_BUSY_OK(ret);
     } else
@@ -966,7 +966,7 @@ __evict_page_dirty_update(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_
                 *addr = mod->mod_replace;
                 mod->mod_replace.block_cookie = NULL;
                 mod->mod_replace.block_cookie_size = 0;
-                __wt_atomic_store_ptr(&ref->addr, addr);
+                __wt_atomic_store_ptr_release(&ref->addr, addr);
             } else
                 WT_ASSERT(session,
                   F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) &&

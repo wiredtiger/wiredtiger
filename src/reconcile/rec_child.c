@@ -401,7 +401,7 @@ __wti_rec_child_modify(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *ref,
              * it will have an address; if we didn't find the split page in the first step, it won't
              * have an address and we ignore it, it's not part of the checkpoint.
              */
-            if (__wt_atomic_load_ptr(&ref->addr) == NULL)
+            if (__wt_atomic_load_ptr_relaxed(&ref->addr) == NULL)
                 cmsp->state = WTI_CHILD_IGNORE;
             goto done;
 

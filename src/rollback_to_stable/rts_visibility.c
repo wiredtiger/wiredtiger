@@ -89,7 +89,8 @@ __wti_rts_visibility_page_needs_abort(
     const char *tag;
     bool prepared, result;
 
-    home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    /* Read the home page before the address, with an acquire read. See __wt_ref_addr_copy. */
+    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
     addr = (WT_ADDR *)__wt_atomic_load_ptr(&ref->addr);
     mod = ref->page == NULL ? NULL : ref->page->modify;
     durable_ts = WT_TS_NONE;

@@ -113,15 +113,21 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
     /*
      * If there's no address at all (the page has never been written), allocate a new WT_ADDR
      * structure, otherwise, the address has already been instantiated, replace the cookie.
+     *
+     * Read the home page once and before the address, with an acquire read: the off-page test and
+     * the cell it selects have to agree. See __wt_ref_addr_copy.
+     *
+     * The ref is locked, so only a split of the parent can change the address, instantiating it.
+     * The acquire read of the address pairs with that swap, making the instantiated address safe to
+     * dereference.
      */
-    addr = __wt_atomic_load_ptr(&ref->addr);
+    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
+    addr = __wt_atomic_load_ptr_acquire(&ref->addr);
     WT_ASSERT(session, addr != NULL);
 
     new_cookie = NULL;
     WT_ERR(__wt_strndup(session, copy->addr, copy->size, &new_cookie));
 
-    /* Read the home page once; the off-page test and the cell it selects have to agree. */
-    home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
     if (__wt_off_page(home, addr))
         __wti_ref_addr_safe_free(session, addr->block_cookie, addr->block_cookie_size);
     else {
@@ -153,12 +159,13 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
     addr->block_cookie = new_cookie;
     addr->block_cookie_size = copy->size;
 
-    __wt_atomic_store_ptr(&ref->addr, addr);
+    /* The release pairs with the readers of the address, which dereference it. */
+    __wt_atomic_store_ptr_release(&ref->addr, addr);
     return (0);
 
 err:
     __wt_free(session, new_cookie);
-    if (addr != __wt_atomic_load_ptr(&ref->addr))
+    if (addr != __wt_atomic_load_ptr_relaxed(&ref->addr))
         __wt_free(session, addr);
     return (ret);
 }
@@ -188,7 +195,7 @@ __compact_page(WT_SESSION_IMPL *session, WT_REF *ref, bool *skipp)
      * is discarded by the next checkpoint, if it has not already been freed.
      */
     if (previous_state == WT_REF_DELETED && ref->page_del == NULL &&
-      __wt_atomic_load_ptr(&ref->addr) != NULL)
+      __wt_atomic_load_ptr_relaxed(&ref->addr) != NULL)
         *skipp = false;
 
     /*

@@ -2225,16 +2225,16 @@ __wt_ref_addr_copy(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY *copy)
      * To look at an on-page cell, we need to look at the parent page's disk image, and that can be
      * dangerous. The problem is if the parent page splits, deepening the tree. As part of that
      * process, the WT_REF WT_ADDRs pointing into the parent's disk image are copied into off-page
-     * WT_ADDRs and swapped into place before ref->home is updated to the new child page. Read
-     * ref->home before ref->addr, pairing with the sequentially consistent CAS on ref->addr during
-     * split. This ensures that if we observe a new child page as home, we also observe the
-     * corresponding off-page addr. The dangerous combination is reading a new home with an old
-     * addr, as the on-page cell would be misinterpreted as an off-page address.
+     * WT_ADDRs and swapped into place before ref->home is updated to the new child page with a
+     * release store. Read ref->home first, with an acquire read: observing the new child page as
+     * home then guarantees the read of ref->addr that follows observes the corresponding off-page
+     * addr. The dangerous combination is reading a new home with an old addr, as the on-page cell
+     * would be misinterpreted as an off-page address.
      *
      * The read of the address is sequentially consistent, pairing with the swap that clears an
      * address before it is stashed under the split generation.
      */
-    page = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    page = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
 
     addr = (WT_ADDR *)__wt_atomic_load_ptr(&ref->addr);
     /* If NULL, there is no information. */

@@ -470,7 +470,7 @@ __reconcile(WT_SESSION_IMPL *session, WT_REF *ref, WT_SALVAGE_COOKIE *salvage, u
         WT_STAT_CONN_DSRC_INCR(session, cache_eviction_blocked_no_progress);
         ret = __wt_set_return(session, EBUSY);
     }
-    addr = __wt_atomic_load_ptr(&ref->addr);
+    addr = __wt_atomic_load_ptr_relaxed(&ref->addr);
 
     /*
      * Fail 1% of the time after we have built the disk image but before we wrap up reconciliation.
@@ -2559,11 +2559,11 @@ __rec_ref_addr_is_deleted(WT_SESSION_IMPL *session, WT_REF *ref)
     /*
      * The proxy cell cannot be modified concurrently and split generations protect its lifetime, so
      * no copy is needed; parent splits can replace the address, requiring home to be read before
-     * addr. The read of the address is sequentially consistent, pairing with the swap that clears
-     * an address before it is stashed under the split generation.
+     * addr with an acquire read. Only an on-page cell is read through the address, so the read of
+     * the address needs no ordering of its own.
      */
-    home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
-    addr = (WT_ADDR *)__wt_atomic_load_ptr(&ref->addr);
+    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
+    addr = (WT_ADDR *)__wt_atomic_load_ptr_relaxed(&ref->addr);
     return (addr != NULL && !__wt_off_page(home, addr) &&
       __wt_cell_type_raw((WT_CELL *)addr) == WT_CELL_ADDR_DEL);
 }
@@ -3352,7 +3352,7 @@ __rec_write_wrapup(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_RECONCILE_TIME
 
         /* We need to retain the block address if we skipped writing the page. */
         if (r->multi_next == 1 && F_ISSET(r->multi, WT_MULTI_SKIP_WRITE) &&
-          __wt_atomic_load_ptr(&ref->addr) != NULL) {
+          __wt_atomic_load_ptr_relaxed(&ref->addr) != NULL) {
             WT_ASSERT(session,
               F_ISSET(btree, WT_BTREE_DISAGGREGATED) && r->multi->addr.block_cookie == NULL);
             break;
@@ -3383,7 +3383,7 @@ __rec_write_wrapup(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_RECONCILE_TIME
                  * We need to retain the block address if we skipped writing the page again. Free
                  * the block address otherwise if it is available.
                  */
-                if (__wt_atomic_load_ptr(&ref->addr) != NULL) {
+                if (__wt_atomic_load_ptr_relaxed(&ref->addr) != NULL) {
                     if (page->disagg_info == NULL)
                         WT_RET(__wt_ref_block_free(session, ref, true, false));
                     /*

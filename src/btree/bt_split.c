@@ -244,8 +244,11 @@ __split_ref_move(WT_SESSION_IMPL *session, WT_PAGE *from_home, WT_REF **from_ref
      * child pages, be cautious: read the address and verify it, and only update it if the value is
      * unchanged from the original. In the case of a race, the address must no longer reference the
      * split page, we're done.
+     *
+     * The acquire read pairs with the store that replaced the on-page cell in that case, so readers
+     * that later observe the new home page also observe that store.
      */
-    ref_addr = __wt_atomic_load_ptr(&ref->addr);
+    ref_addr = __wt_atomic_load_ptr_acquire(&ref->addr);
     if (ref_addr != NULL && !__wt_off_page(from_home, ref_addr)) {
         __wt_cell_unpack_addr(session, from_home->dsk, (WT_CELL *)ref_addr, &unpack);
         WT_RET(__wt_calloc_one(session, &addr));
@@ -1902,6 +1905,7 @@ __wt_multi_to_ref(WT_SESSION_IMPL *session, WT_REF *old_ref, WT_PAGE *page, WT_M
 {
     WT_ADDR *addr, *old_addr;
     WT_IKEY *ikey;
+    WT_PAGE *old_home;
     WT_REF *ref;
     size_t key_size;
     void *key;
@@ -1990,11 +1994,16 @@ __wt_multi_to_ref(WT_SESSION_IMPL *session, WT_REF *old_ref, WT_PAGE *page, WT_M
         addr->type = multi->addr.type;
 
         WT_REF_SET_STATE(ref, WT_REF_DISK);
-    } else if (delta_enabled && multi_entries == 1 &&
-      (old_addr = (WT_ADDR *)__wt_atomic_load_ptr(&old_ref->addr)) != NULL) {
-        if (!__wt_off_page((WT_PAGE *)__wt_atomic_load_ptr_relaxed(&old_ref->home), old_addr))
+    } else if (delta_enabled && multi_entries == 1) {
+        /*
+         * The page is held exclusively and its parent is locked, so neither the home page nor the
+         * address can change.
+         */
+        old_home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&old_ref->home);
+        old_addr = (WT_ADDR *)__wt_atomic_load_ptr_relaxed(&old_ref->addr);
+        if (old_addr != NULL && !__wt_off_page(old_home, old_addr))
             __wt_atomic_store_ptr_relaxed(&ref->addr, old_addr);
-        else {
+        else if (old_addr != NULL) {
             WT_RET(__wt_calloc_one(session, &addr));
             __wt_atomic_store_ptr_relaxed(&ref->addr, addr);
             WT_TIME_AGGREGATE_COPY(&addr->ta, &old_addr->ta);
@@ -2075,7 +2084,7 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
     child->pindex_hint = ref->pindex_hint;
     F_SET(child, WT_REF_FLAG_LEAF);
     WT_REF_SET_STATE(child, WT_REF_MEM); /* Visible as soon as the split completes. */
-    __wt_atomic_store_ptr_relaxed(&child->addr, __wt_atomic_load_ptr(&ref->addr));
+    __wt_atomic_store_ptr_relaxed(&child->addr, __wt_atomic_load_ptr_relaxed(&ref->addr));
     if (type == WT_PAGE_ROW_LEAF) {
         __wt_ref_key_home(ref, &key, &key_size);
         WT_ERR(__wti_row_ikey(session, 0, key, key_size, child));
@@ -2087,7 +2096,7 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
      * The address has moved to the replacement WT_REF. Make sure it isn't freed when the original
      * ref is discarded.
      */
-    __wt_atomic_store_ptr(&ref->addr, NULL);
+    __wt_atomic_store_ptr_relaxed(&ref->addr, NULL);
 
     /* The second page in the split is a new WT_REF/page pair. */
     WT_ERR(__wt_page_alloc(session, type, 0, false, &right, 0));
@@ -2283,9 +2292,11 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
 err:
     if (split_ref[0] != NULL) {
         /*
-         * The address was moved to the replacement WT_REF, restore it.
+         * The address was moved to the replacement WT_REF, restore it. The release pairs with the
+         * readers of the address, which dereference it.
          */
-        __wt_atomic_store_ptr(&ref->addr, __wt_atomic_load_ptr_relaxed(&split_ref[0]->addr));
+        __wt_atomic_store_ptr_release(
+          &ref->addr, __wt_atomic_load_ptr_relaxed(&split_ref[0]->addr));
 
         if (type == WT_PAGE_ROW_LEAF)
             __wt_free(session, split_ref[0]->ref_ikey);
@@ -2607,7 +2618,7 @@ __wt_split_rewrite(WT_SESSION_IMPL *session, WT_REF *ref, WT_MULTI *multi)
         addr->block_cookie_size = multi->addr.block_cookie_size;
         addr->type = multi->addr.type;
         __wt_ref_addr_free(session, ref);
-        __wt_atomic_store_ptr(&ref->addr, addr);
+        __wt_atomic_store_ptr_release(&ref->addr, addr);
     }
 
     __wt_ref_out(session, ref);
