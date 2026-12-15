@@ -2561,8 +2561,8 @@ __rec_ref_addr_is_deleted(WT_SESSION_IMPL *session, WT_REF *ref)
      * no copy is needed; parent splits can replace the address, requiring home to be read before
      * addr with an acquire read.
      */
-    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
-    addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
+    home = __wt_atomic_load_ptr_acquire(&ref->home);
+    addr = __wt_atomic_load_ptr_acquire(&ref->addr);
     return (addr != NULL && !__wt_off_page(home, addr) &&
       __wt_cell_type_raw((WT_CELL *)addr) == WT_CELL_ADDR_DEL);
 }
@@ -3063,7 +3063,7 @@ __wt_bulk_wrapup(WT_SESSION_IMPL *session, WT_CURSOR_BULK *cbulk)
     __rec_write_page_status(session, r);
 
     /* Mark the page's parent and the tree dirty. */
-    parent = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&r->ref->home);
+    parent = __wt_atomic_load_ptr_relaxed(&r->ref->home);
     WT_ERR(__wt_page_modify_init(session, parent));
     __wt_page_modify_set(session, parent);
 

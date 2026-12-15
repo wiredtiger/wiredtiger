@@ -1578,7 +1578,7 @@ __wt_page_parent_modify_set(WT_SESSION_IMPL *session, WT_REF *ref, bool page_onl
      * marking the original parent and all of the newly-created children as dirty. In other words,
      * if we have the wrong parent page, everything was marked dirty already.
      */
-    parent = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    parent = __wt_atomic_load_ptr_relaxed(&ref->home);
     WT_RET(__wt_page_modify_init(session, parent));
     if (page_only)
         __wt_page_only_modify_set(session, parent);
@@ -1680,7 +1680,7 @@ __wt_ref_key_home(WT_REF *ref, void *keyp, size_t *sizep)
      * Callers holding the page a reference was encoded against decode against it directly; a stale
      * encoded key is still correct there, so they need no ordering.
      */
-    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
+    home = __wt_atomic_load_ptr_acquire(&ref->home);
     __wt_ref_key(home, ref, keyp, sizep);
 }
 
@@ -2280,7 +2280,7 @@ __wt_ref_addr_copy(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY *copy)
      * The read of the address is sequentially consistent, pairing with the swap that clears an
      * address before it is stashed under the split generation.
      */
-    page = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
+    page = __wt_atomic_load_ptr_acquire(&ref->home);
 
     addr = (WT_ADDR *)__wt_atomic_load_ptr(&ref->addr);
     /* If NULL, there is no information. */
@@ -2914,8 +2914,7 @@ __wt_page_can_evict(WT_SESSION_IMPL *session, WT_REF *ref, bool *inmem_splitp)
      * matter the size of the key.)
      */
     if (__wt_btree_syncing_by_other_sessions(session) &&
-      F_ISSET_ATOMIC_16(
-        (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home), WT_PAGE_INTL_OVERFLOW_KEYS)) {
+      F_ISSET_ATOMIC_16(__wt_atomic_load_ptr_relaxed(&ref->home), WT_PAGE_INTL_OVERFLOW_KEYS)) {
         WT_STAT_CONN_DSRC_INCR(session, cache_eviction_blocked_overflow_keys);
         return (false);
     }
@@ -3141,7 +3140,7 @@ __wt_split_descent_race(WT_SESSION_IMPL *session, WT_REF *ref, WT_PAGE_INDEX *sa
      * this code, don't re-order that acquisition with this check.
      */
     WT_COMPILER_BARRIER();
-    WT_INTL_INDEX_GET(session, (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home), pindex);
+    WT_INTL_INDEX_GET(session, __wt_atomic_load_ptr_relaxed(&ref->home), pindex);
     return (pindex != saved_pindex);
 }
 
@@ -3449,7 +3448,7 @@ __wt_ref_index_slot(WT_SESSION_IMPL *session, WT_REF *ref, WT_PAGE_INDEX **pinde
          * Copy the parent page's index value: the page can split at any time, but the index's value
          * is always valid, even if it's not up-to-date.
          */
-        WT_INTL_INDEX_GET(session, (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home), pindex);
+        WT_INTL_INDEX_GET(session, __wt_atomic_load_ptr_relaxed(&ref->home), pindex);
         entries = pindex->entries;
 
         /*
@@ -3512,7 +3511,7 @@ __wt_ref_ascend(WT_SESSION_IMPL *session, WT_REF **refp, WT_PAGE_INDEX **pindexp
          * Find our parent slot on the next higher internal page, the slot from which we move to a
          * next/prev slot, checking that we haven't reached the root.
          */
-        parent_ref = ((WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home))->pg_intl_parent_ref;
+        parent_ref = __wt_atomic_load_ptr_relaxed(&ref->home)->pg_intl_parent_ref;
         if (__wt_ref_is_root(parent_ref))
             break;
         if (pindexp)
@@ -3556,7 +3555,7 @@ __wt_ref_ascend(WT_SESSION_IMPL *session, WT_REF **refp, WT_PAGE_INDEX **pindexp
          * our search doesn't point to the same page as that initial
          * WT_REF, there's a race and we start over again.
          */
-        if ((WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home) == parent_ref->page)
+        if (__wt_atomic_load_ptr_relaxed(&ref->home) == parent_ref->page)
             break;
     }
 

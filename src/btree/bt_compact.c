@@ -121,7 +121,7 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
      * The acquire read of the address pairs with that swap, making the instantiated address safe to
      * dereference.
      */
-    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
+    home = __wt_atomic_load_ptr_acquire(&ref->home);
     addr = __wt_atomic_load_ptr_acquire(&ref->addr);
     WT_ASSERT(session, addr != NULL);
 
@@ -159,7 +159,7 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
     addr->block_cookie = new_cookie;
     addr->block_cookie_size = copy->size;
 
-    /* The release pairs with the readers of the address, which dereference it. */
+    /* The release is for the address dependency of the readers. */
     __wt_atomic_store_ptr_release(&ref->addr, addr);
     return (0);
 

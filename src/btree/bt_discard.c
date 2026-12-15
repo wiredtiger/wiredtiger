@@ -366,7 +366,7 @@ __ref_addr_free(WT_SESSION_IMPL *session, WT_REF *ref, bool exclusive)
      * so it needs no ordering: a successful swap is what orders the free after the stores that
      * installed it.
      */
-    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
+    home = __wt_atomic_load_ptr_acquire(&ref->home);
     do {
         ref_addr = __wt_atomic_load_ptr_relaxed(&ref->addr);
         if (ref_addr == NULL)

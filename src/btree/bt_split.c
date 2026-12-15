@@ -683,7 +683,7 @@ __split_parent(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF **ref_new, uint32_t
 #endif
 
     btree = S2BT(session);
-    parent = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    parent = __wt_atomic_load_ptr_relaxed(&ref->home);
 
     alloc_index = pindex = NULL;
     parent_decr = 0;
@@ -1252,7 +1252,7 @@ __split_internal_lock(WT_SESSION_IMPL *session, WT_REF *ref, bool trylock, WT_PA
      * to use a different lock if we have to block reconciliation anyway.
      */
     for (;;) {
-        parent = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+        parent = __wt_atomic_load_ptr_relaxed(&ref->home);
 
         /* Encourage races. */
         __wt_timing_stress(session, WT_TIMING_STRESS_SPLIT_7, NULL);
@@ -1264,7 +1264,7 @@ __split_internal_lock(WT_SESSION_IMPL *session, WT_REF *ref, bool trylock, WT_PA
             WT_RET(WT_PAGE_TRYLOCK(session, parent));
         } else
             WT_PAGE_LOCK(session, parent);
-        if (parent == (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home))
+        if (parent == __wt_atomic_load_ptr_relaxed(&ref->home))
             break;
         WT_PAGE_UNLOCK(session, parent);
     }
@@ -1999,8 +1999,8 @@ __wt_multi_to_ref(WT_SESSION_IMPL *session, WT_REF *old_ref, WT_PAGE *page, WT_M
          * The page is held exclusively and its parent is locked, so neither the home page nor the
          * address can change.
          */
-        old_home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&old_ref->home);
-        old_addr = (WT_ADDR *)__wt_atomic_load_ptr_relaxed(&old_ref->addr);
+        old_home = __wt_atomic_load_ptr_relaxed(&old_ref->home);
+        old_addr = __wt_atomic_load_ptr_relaxed(&old_ref->addr);
         if (old_addr != NULL && !__wt_off_page(old_home, old_addr))
             __wt_atomic_store_ptr_relaxed(&ref->addr, old_addr);
         else if (old_addr != NULL) {
