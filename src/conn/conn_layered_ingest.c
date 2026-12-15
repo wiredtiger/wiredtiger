@@ -1379,13 +1379,10 @@ __layered_update_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const ch
         goto err;
     }
 
-    /*
-     * If we are setting a prune timestamp the first time, the previous checkpoint could still be in
-     * use, so start from it.
-     */
-    ckpt_inuse = layered_table->last_ckpt_inuse;
-    if (ckpt_inuse == 0)
-        ckpt_inuse = (last_ckpt > 1) ? last_ckpt - 1 : last_ckpt;
+    WT_ASSERT(session, layered_table->last_ckpt_inuse <= last_ckpt);
+
+    /* A table opened before its first checkpoint has no resume point: start at the oldest one. */
+    ckpt_inuse = WT_MAX(layered_table->last_ckpt_inuse, 1);
 
     /*
      * The pickup sets outdated on superseded checkpoint dhandles, then reads session_inuse below to
@@ -1540,6 +1537,30 @@ err:
 
     __wt_scr_free(session, &uri_at_checkpoint_buf);
     return (ret);
+}
+
+/*
+ * __wt_layered_table_init_ckpt_inuse --
+ *     Set where garbage collection starts looking for checkpoints in use on a layered table that is
+ *     being opened.
+ *
+ * No cursor exists on a table until its open completes, and every cursor binds the newest
+ *     checkpoint at that time or a later one, so no reader can hold a checkpoint older than the
+ *     newest one now. The schema lock keeps a checkpoint pickup from changing it under us.
+ */
+int
+__wt_layered_table_init_ckpt_inuse(WT_SESSION_IMPL *session, WT_LAYERED_TABLE *layered_table)
+{
+    WT_DECL_RET;
+    int64_t last_ckpt;
+
+    WT_ASSERT_SPINLOCK_OWNED(session, &S2C(session)->schema_lock);
+
+    WT_RET_NOTFOUND_OK(
+      ret = __layered_last_checkpoint_order(session, layered_table->stable_uri, &last_ckpt));
+    layered_table->last_ckpt_inuse = ret == WT_NOTFOUND ? 0 : last_ckpt;
+
+    return (0);
 }
 
 /*
