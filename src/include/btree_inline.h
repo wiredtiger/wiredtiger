@@ -2270,13 +2270,14 @@ __wt_ref_addr_copy(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY *copy)
      * dangerous. The problem is if the parent page splits, deepening the tree. As part of that
      * process, the WT_REF WT_ADDRs pointing into the parent's disk image are copied into off-page
      * WT_ADDRs and swapped into place before ref->home is updated to the new child page. Read
-     * ref->home before ref->addr with an acquire barrier in between, pairing with the sequentially
-     * consistent CAS on ref->addr during split. This ensures that if we observe a new child page as
-     * home, we also observe the corresponding off-page addr. The dangerous combination is reading a
-     * new home with an old addr, as the on-page cell would be misinterpreted as an off-page
-     * address.
+     * ref->home first, with an acquire read, pairing with the release store of the new home after
+     * the address has been swapped. This ensures that if we observe a new child page as home, the
+     * read of ref->addr that follows also observes the corresponding off-page addr. The acquire on
+     * the address read alone would not order it after the home read. The dangerous combination is
+     * reading a new home with an old addr, as the on-page cell would be misinterpreted as an
+     * off-page address.
      */
-    page = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    page = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
 
     addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
     /* If NULL, there is no information. */
