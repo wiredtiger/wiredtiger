@@ -362,8 +362,9 @@ __ref_addr_free(WT_SESSION_IMPL *session, WT_REF *ref, bool exclusive)
      * new parent, which would mean that our ref->addr must have been instantiated and thus we are
      * safe to free it at the end of this function.
      *
-     * The read of the address needs no ordering: the swap validates it and is what makes the
-     * address safe to dereference.
+     * The load only supplies the expected value for the compare-and-swap that clears the address,
+     * so it needs no ordering: a successful swap is what orders the free after the stores that
+     * installed it.
      */
     home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
     do {
