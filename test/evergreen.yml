@@ -112,6 +112,11 @@ functions:
 
             ${additional_env_vars}
 
+            # FIXME-WT-19254: Remove this once CI uses a newer CMake.
+            if [[ "${distro_id|}" == amazon2023.3-arm64-small || "${distro_id|}" == amazon2023.3-arm64-large ]]; then
+              export VCPKG_FORCE_SYSTEM_BINARIES=1
+            fi
+
             echo "Dump Environment"
             printenv | sort
 
