@@ -2505,6 +2505,10 @@ __clayered_next_raw_kv_batch(
     /* Check if we're sitting on a key with a prepare conflict. */
     has_blocked_key = clayered->prepare_blocked_key.size != 0;
 
+    /*
+     * FIXME-WT-19358: there's currently only a fast path for the simple, stable-only case. Once we
+     * start supporting the fast path in more places, we'll need to change this.
+     */
     if (op.ingest == NULL && !has_truncates && !has_blocked_key) {
         WT_ASSERT(session, op.stable != NULL);
         WT_ERR(__clayered_next_raw_kv_batch_stable(&op, keys, values, count, returned_countp));

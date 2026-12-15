@@ -28,7 +28,6 @@
 #
 # Tests of the next raw key/value batch API on layered tables.
 
-from contextlib import closing # TODO remove
 import wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from wiredtiger import stat
@@ -108,6 +107,7 @@ class test_layered_cursor39(wttest.WiredTigerTestCase):
         rows = self.read_table()
 
         self.assertEqual(rows, sorted(self.rows.items()))
+        # FIXME-WT-19358: Once ingest tables have a fast path, make sure we use it
         self.assertStatEqualSoon(stat.conn.cursor_next_raw_kv_batch_stable_fastpath, 0)
         self.assertStatGreaterSoon(stat.conn.cursor_next_raw_kv_batch_slow_ingest, slow)
 
