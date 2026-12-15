@@ -37,6 +37,8 @@ def check_startup_prefetch(test):
     test.assertStatGreaterSoon(stat.conn.prefetch_pages_read, 0)
 
 class test_prefetch05(wttest.WiredTigerTestCase):
+    test_name = __qualname__
+    uri = f'table:{test_name}'
     conn_config = 'statistics=(all)'
     prefetch_cfg = 'prefetch=(available=true,default=true)'
 
@@ -46,14 +48,13 @@ class test_prefetch05(wttest.WiredTigerTestCase):
         check_startup_prefetch(self)
 
     def test_startup_hs_verify(self):
-        uri = 'table:prefetch05'
         nkeys = 20000
         self.conn.set_timestamp('oldest_timestamp=' + self.timestamp_str(1) +
             ',stable_timestamp=' + self.timestamp_str(1))
-        self.session.create(uri, 'key_format=S,value_format=S')
+        self.session.create(self.uri, 'key_format=S,value_format=S')
 
         # Two committed versions of each key, so the older one moves into the history store.
-        cursor = self.session.open_cursor(uri)
+        cursor = self.session.open_cursor(self.uri)
         for ts, value in ((10, 'a'), (20, 'b')):
             self.session.begin_transaction()
             for i in range(nkeys):
@@ -62,7 +63,7 @@ class test_prefetch05(wttest.WiredTigerTestCase):
         cursor.close()
         self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(20))
 
-        evict_cursor = self.session.open_cursor(uri, None, 'debug=(release_evict)')
+        evict_cursor = self.session.open_cursor(self.uri, None, 'debug=(release_evict)')
         self.session.begin_transaction()
         evict_cursor.set_key('00000000')
         evict_cursor.search()
@@ -75,6 +76,7 @@ class test_prefetch05(wttest.WiredTigerTestCase):
 
 @disagg_test_class
 class test_prefetch05_disagg(wttest.WiredTigerTestCase):
+    test_name = __qualname__
     disagg_storages = gen_disagg_storages(disagg_only=True)
     scenarios = make_scenarios(disagg_storages)
 
@@ -84,7 +86,7 @@ class test_prefetch05_disagg(wttest.WiredTigerTestCase):
     def test_startup_metadata_verify(self):
         # Large per-table metadata so the shared metadata table spans many leaf pages.
         for i in range(self.ntables):
-            self.session.create(f'layered:prefetch05_{i}',
+            self.session.create(f'layered:{self.test_name}_{i}',
                 'key_format=S,value_format=S,block_manager=disagg,app_metadata=' + 'm' * 1000)
         self.session.checkpoint()
         (checkpoint_meta, checkpoint_lsn) = self.disagg_get_checkpoint_install()
