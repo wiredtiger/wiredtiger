@@ -23,12 +23,6 @@ __wti_btree_prefetch(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref)
     uint64_t block_preload;
 
     conn = S2C(session);
-    /*
-     * Not every walk is driven by a cursor: verify and internal walks such as compact walk the tree
-     * directly, so they keep their pre-fetch state on the session.
-     */
-    if (pf == NULL)
-        pf = &session->pf;
     block_preload = 0;
 
     /*

@@ -710,10 +710,10 @@ __wt_btcur_prev(WT_CURSOR_BTREE *cbt, bool truncating)
         if (!F_ISSET(&cbt->iface, WT_CURSTD_KEY_ONLY) &&
           session->txn->isolation == WT_ISO_SNAPSHOT &&
           !F_ISSET(&cbt->iface, WT_CURSTD_IGNORE_TOMBSTONE))
-            WT_ERR(__wti_tree_walk_cursor(
+            WT_ERR(__wti_tree_walk_prefetch(
               session, &cbt->ref, __wt_btcur_skip_page, &walk_skip_stats, flags, &cbt->pf));
         else
-            WT_ERR(__wti_tree_walk_cursor(session, &cbt->ref, NULL, NULL, flags, &cbt->pf));
+            WT_ERR(__wti_tree_walk_prefetch(session, &cbt->ref, NULL, NULL, flags, &cbt->pf));
         WT_ERR_TEST(cbt->ref == NULL, WT_NOTFOUND, false);
     }
 

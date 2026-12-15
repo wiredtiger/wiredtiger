@@ -61,9 +61,11 @@ TEST_CASE("Session check: __wt_session_prefetch_check", "[prefetch]")
     REQUIRE(__wt_session_prefetch_check(session, &pf, ref, WT_READ_PREFETCH_ENABLED) == true);
 
     /* With no cursor (e.g., verify), the session's disk reads decide. */
-    REQUIRE(__wt_session_prefetch_check(session, NULL, ref, WT_READ_PREFETCH_ENABLED) == false);
+    REQUIRE(
+      __wt_session_prefetch_check(session, &session->pf, ref, WT_READ_PREFETCH_ENABLED) == false);
     session->pf.prefetch_disk_read_count = 2;
-    REQUIRE(__wt_session_prefetch_check(session, NULL, ref, WT_READ_PREFETCH_ENABLED) == true);
+    REQUIRE(
+      __wt_session_prefetch_check(session, &session->pf, ref, WT_READ_PREFETCH_ENABLED) == true);
 
     /*
      * A declared scan pre-fetches without waiting for two disk reads in a row, but not on a cursor

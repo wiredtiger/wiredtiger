@@ -28,13 +28,6 @@ __wt_session_prefetch_check(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *r
     if (!LF_ISSET(WT_READ_PREFETCH_ENABLED) && !F_ISSET(session, WT_SESSION_PREFETCH_ENABLED))
         return (false);
 
-    /*
-     * Not every walk is driven by a cursor: verify and internal walks such as compact walk the tree
-     * directly, so they keep their pre-fetch state on the session.
-     */
-    if (pf == NULL)
-        pf = &session->pf;
-
     /* The scan hint stays per session: callers declare it, and no cursor ever updates it. */
     scan = session->prefetch_scan_hint;
 

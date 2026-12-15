@@ -107,10 +107,10 @@ static void
 __walk_prefetch_count(WT_PREFETCH *pf, WT_REF *ref, WT_REF_STATE state)
 {
     /*
-     * Walks with no cursor are already counted against the session in page-in; counting them here
-     * as well would count each leaf twice.
+     * The walk swaps through internal pages on its way to the next parent's leaves, and they are
+     * usually in cache: counting them would reset the count at every parent.
      */
-    if (pf == NULL || !F_ISSET(ref, WT_REF_FLAG_LEAF))
+    if (!F_ISSET(ref, WT_REF_FLAG_LEAF))
         return;
 
     /*
@@ -128,8 +128,7 @@ __walk_prefetch_count(WT_PREFETCH *pf, WT_REF *ref, WT_REF_STATE state)
  * __tree_walk_internal --
  *     Move to the next/previous page in the tree, skipping pages in the WT_REF_DELETED state and
  *     for other reasons. Those other reasons are generally controlled by the flags passed in to
- *     this function. Walks with no cursor pass a NULL pre-fetch state, as page-in counts their
- *     reads against the session.
+ *     this function. Walks with no cursor pass the session's pre-fetch state.
  */
 static WT_INLINE int
 __tree_walk_internal(WT_SESSION_IMPL *session, WT_REF **refp, uint64_t *walkcntp,
@@ -459,16 +458,16 @@ err:
 int
 __wt_tree_walk(WT_SESSION_IMPL *session, WT_REF **refp, uint32_t flags)
 {
-    return (__tree_walk_internal(session, refp, NULL, NULL, NULL, flags, NULL));
+    return (__tree_walk_internal(session, refp, NULL, NULL, NULL, flags, &session->pf));
 }
 
 /*
- * __wti_tree_walk_cursor --
- *     Move a cursor to the next/previous page in the tree, with an optional skip function. The
- *     cursor keeps its own pre-fetch state so other cursors on the session cannot reset it.
+ * __wti_tree_walk_prefetch --
+ *     Move to the next/previous page in the tree with an optional skip function and the caller's
+ *     pre-fetch state. Cursors pass their own so other cursors on the session cannot reset it.
  */
 int
-__wti_tree_walk_cursor(WT_SESSION_IMPL *session, WT_REF **refp,
+__wti_tree_walk_prefetch(WT_SESSION_IMPL *session, WT_REF **refp,
   int (*skip_func)(WT_SESSION_IMPL *, WT_REF *, void *, bool, bool *), void *func_cookie,
   uint32_t flags, WT_PREFETCH *pf)
 {
@@ -483,7 +482,7 @@ __wti_tree_walk_cursor(WT_SESSION_IMPL *session, WT_REF **refp,
 int
 __wt_tree_walk_count(WT_SESSION_IMPL *session, WT_REF **refp, uint64_t *walkcntp, uint32_t flags)
 {
-    return (__tree_walk_internal(session, refp, walkcntp, NULL, NULL, flags, NULL));
+    return (__tree_walk_internal(session, refp, walkcntp, NULL, NULL, flags, &session->pf));
 }
 
 /*
@@ -495,7 +494,7 @@ __wt_tree_walk_custom_skip(WT_SESSION_IMPL *session, WT_REF **refp,
   int (*skip_func)(WT_SESSION_IMPL *, WT_REF *, void *, bool, bool *), void *func_cookie,
   uint32_t flags)
 {
-    return (__tree_walk_internal(session, refp, NULL, skip_func, func_cookie, flags, NULL));
+    return (__tree_walk_internal(session, refp, NULL, skip_func, func_cookie, flags, &session->pf));
 }
 
 /*
@@ -545,7 +544,7 @@ __wti_tree_walk_skip(WT_SESSION_IMPL *session, WT_REF **refp, uint64_t *skipleaf
      */
     do {
         WT_RET(__tree_walk_internal(session, refp, NULL, __tree_walk_skip_count_callback,
-          skipleafcntp, WT_READ_INTERNAL_OP | WT_READ_SKIP_INTL | WT_READ_WONT_NEED, NULL));
+          skipleafcntp, WT_READ_INTERNAL_OP | WT_READ_SKIP_INTL | WT_READ_WONT_NEED, &session->pf));
 
         /*
          * The walk skipped internal pages, any page returned must be a leaf page.
