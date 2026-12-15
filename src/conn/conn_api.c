@@ -1596,7 +1596,10 @@ __conn_startup_cleanup_and_verify(WT_CONNECTION_IMPL *conn, bool verify_meta)
         uint64_t time_stop = __wt_clock(session);
         WT_STAT_CONN_INCRV(session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
 
-        /* Both verifies below read every leaf of a btree in order. */
+        /*
+         * Both verifies below read every leaf of a btree in order. Declare the scan, as pre-fetch
+         * skips internal sessions that do not.
+         */
         __wti_prefetch_scan_begin(session, &prefetch_scan);
 
         if (__wt_conn_is_disagg(session)) {
