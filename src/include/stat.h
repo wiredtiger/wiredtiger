@@ -1563,8 +1563,9 @@ struct __wt_connection_stats {
     int64_t txn_truncate_dirty_cache_rollback;
     int64_t txn_update_conflict;
     int64_t txn_rollback_stepdown;
-    int64_t verify_hs_time;
+    int64_t verify_disagg_bm_time;
     int64_t verify_dsk_image_time;
+    int64_t verify_hs_time;
     int64_t verify_row_key_order_time;
 };
 
