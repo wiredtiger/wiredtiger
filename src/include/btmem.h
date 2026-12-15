@@ -728,7 +728,7 @@ struct __wt_page {
  * A reader that excludes splits of the page, because the page is locked for splitting or being
  * created or destroyed, reads with a relaxed load.
  */
-#define WT_INTL_INDEX_GET_RELAXED(page, pindex)                           \
+#define WT_INTL_INDEX_GET_SAFE(page, pindex)                              \
     do {                                                                  \
         (pindex) = __wt_atomic_load_ptr_relaxed(&(page)->u.intl.__index); \
     } while (0)
