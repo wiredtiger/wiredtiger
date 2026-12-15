@@ -772,12 +772,13 @@ __stepdown_wait_to_resolve(TINFO *tinfo, bool prepared)
 static bool
 commit_transaction(TINFO *tinfo, bool prepared)
 {
-    STEPDOWN_READER reader = {0};
+    STEPDOWN_READER reader;
     WT_DECL_RET;
     WT_SESSION *session;
     wt_timestamp_t durable_ts, ts;
     bool crossed;
 
+    memset(&reader, 0, sizeof(reader));
     session = tinfo->session;
 
     tinfo->ignore_prepare = false;
@@ -848,13 +849,14 @@ commit_transaction(TINFO *tinfo, bool prepared)
 static void
 rollback_transaction(TINFO *tinfo, bool prepared)
 {
-    STEPDOWN_READER reader = {0};
+    STEPDOWN_READER reader;
     WT_ITEM previous = {0};
     WT_SESSION *session;
     uint64_t ts;
     int previous_ret = 0;
     bool crossed;
 
+    memset(&reader, 0, sizeof(reader));
     session = tinfo->session;
     ts = 0;
 
