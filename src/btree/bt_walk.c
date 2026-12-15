@@ -142,7 +142,7 @@ __tree_walk_internal(WT_SESSION_IMPL *session, WT_REF **refp, uint64_t *walkcntp
     WT_REF_STATE current_state;
     uint64_t restart_sleep, restart_yield, start, stop, time_diff_ms;
     uint32_t slot;
-    bool empty_internal, prev, skip;
+    bool count_prefetch, empty_internal, prev, skip;
 
     btree = S2BT(session);
     pindex = NULL;
@@ -167,6 +167,17 @@ __tree_walk_internal(WT_SESSION_IMPL *session, WT_REF **refp, uint64_t *walkcntp
         LF_SET(WT_READ_SKIP_DELETED);
 
     prev = LF_ISSET(WT_READ_PREV) ? 1 : 0;
+
+    /*
+     * Counting adds work to every leaf of a scan, and most scans run with pre-fetch off and never
+     * use the count. The session's state is left to page-in, which already counts it: counting it
+     * here as well would count each leaf twice.
+     */
+    count_prefetch = pf != &session->pf;
+    if (LF_ISSET(WT_READ_PREFETCH_DISABLED))
+        count_prefetch = false;
+    else if (!LF_ISSET(WT_READ_PREFETCH_ENABLED) && !F_ISSET(session, WT_SESSION_PREFETCH_ENABLED))
+        count_prefetch = false;
 
     /*
      * There are multiple reasons and approaches to walking the in-memory
@@ -361,15 +372,14 @@ descend:
                     break;
             }
 
-            /* The swap reads the page in, so check beforehand whether it was already in memory. */
-            current_state = WT_REF_GET_STATE(ref);
             ret = __wt_page_swap(
               session, couple, ref, WT_READ_NOTFOUND_OK | WT_READ_RESTART_OK | flags);
             if (ret == 0) {
                 /* Success, so "couple" has been released. */
                 couple = NULL;
 
-                __walk_prefetch_count(pf, ref, current_state);
+                if (count_prefetch)
+                    __walk_prefetch_count(pf, ref, current_state);
                 if (__wt_session_prefetch_check(session, pf, ref, flags))
                     WT_ERR(__wti_btree_prefetch(session, pf, ref));
 
