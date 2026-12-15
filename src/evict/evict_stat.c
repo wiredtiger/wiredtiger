@@ -129,6 +129,7 @@ __evict_stat_walk(WT_SESSION_IMPL *session)
 void
 __wt_evict_cache_stat_walk(WT_SESSION_IMPL *session)
 {
+    struct timespec tsp;
     WT_BTREE *btree;
     WT_CONNECTION_IMPL *conn;
     WT_PAGE_INDEX *root_idx;
@@ -143,6 +144,12 @@ __wt_evict_cache_stat_walk(WT_SESSION_IMPL *session)
     /* Root page statistics */
     WT_ENTER_PAGE_INDEX(session);
     WT_INTL_INDEX_GET(session, btree->root.page, root_idx);
+
+    /* Give a concurrent split time to replace the root's index while this thread still uses it. */
+    tsp.tv_sec = 0;
+    tsp.tv_nsec = 100 * WT_MILLION;
+    __wt_timing_stress(session, WT_TIMING_STRESS_CACHE_STAT_ROOT_INDEX, &tsp);
+
     WT_STAT_DSRC_SET(session, cache_state_root_entries, root_idx->entries);
     WT_LEAVE_PAGE_INDEX(session);
     WT_STAT_DSRC_SET(session, cache_state_root_size,

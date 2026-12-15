@@ -206,6 +206,7 @@ extern const char __WT_CONFIG_CHOICE_before_metadata_sync[];
 extern const char __WT_CONFIG_CHOICE_best[];
 extern const char __WT_CONFIG_CHOICE_block[];
 extern const char __WT_CONFIG_CHOICE_btree[];
+extern const char __WT_CONFIG_CHOICE_cache_stat_root_index[];
 extern const char __WT_CONFIG_CHOICE_cache_top[];
 extern const char __WT_CONFIG_CHOICE_cache_walk[];
 extern const char __WT_CONFIG_CHOICE_checkpoint[];
