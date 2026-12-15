@@ -7,7 +7,7 @@
  */
 #include "wt_internal.h"
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include "wrappers/mock_session.h"
 
 /* Hand-craft a header at the front of key_item. */

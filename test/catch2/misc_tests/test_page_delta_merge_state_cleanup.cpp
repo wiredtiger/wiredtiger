@@ -11,7 +11,7 @@
  * fails early, the merge must report the failure and release whatever it allocated instead of
  * dereferencing a NULL merge-state pointer.
  */
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <cstdint>
 #include "wrappers/mock_session.h"
 

@@ -18,7 +18,7 @@
  * pointer to a WTI_CURSOR_LAYERED for CUR2S(). All of that we can stand up by hand.
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 
 #include "wiredtiger.h"
 #include "wt_internal.h"

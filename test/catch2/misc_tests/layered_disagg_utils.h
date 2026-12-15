@@ -12,7 +12,7 @@
 
 #include "wt_internal.h"
 #include "test_util.h"
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 
 /*
  * layered_disagg_build_cfg --

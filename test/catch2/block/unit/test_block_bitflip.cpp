@@ -12,7 +12,7 @@
  * corruption in block checksums.
  */
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <cstring>
 #include <vector>
 

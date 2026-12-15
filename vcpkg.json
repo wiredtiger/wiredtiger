@@ -8,12 +8,5 @@
         "catch2"
       ]
     }
-  },
-  "overrides": [
-    {
-      "name": "catch2",
-      "version": "2.13.9",
-      "port-version": 1
-    }
-  ]
+  }
 }

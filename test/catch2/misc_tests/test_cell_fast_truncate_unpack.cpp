@@ -7,7 +7,7 @@
  */
 
 /* Unit tests for reading fast-truncate page deletion info from addr-del cells. */
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 #include <cstring>
 #include <tuple>
 #include "wrappers/mock_session.h"

@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include <catch2/catch.hpp>
+#include <catch2/catch_all.hpp>
 
 #include "ext/test/key_provider/key_provider.h"
 
