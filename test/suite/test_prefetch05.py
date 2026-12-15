@@ -40,10 +40,13 @@ class test_prefetch05(wttest.WiredTigerTestCase):
     test_name = __qualname__
     uri = f'table:{test_name}'
     conn_config = 'statistics=(all)'
-    prefetch_cfg = 'prefetch=(available=true,default=true)'
+    prefetch_defaults = [('default_on', dict(prefetch_default='true')),
+        ('default_off', dict(prefetch_default='false'))]
+    scenarios = make_scenarios(prefetch_defaults)
 
     def reopen_with_verify(self, config):
-        self.reopen_conn(config=f'{config},verify_metadata=true,{self.prefetch_cfg}')
+        self.reopen_conn(config=f'{config},verify_metadata=true,'
+            f'prefetch=(available=true,default={self.prefetch_default})')
         self.assertStatGreaterSoon(stat.conn.session_hs_verify_btrees_checked, 0)
         check_startup_prefetch(self)
 
@@ -79,7 +82,9 @@ class test_prefetch05_disagg(wttest.WiredTigerTestCase):
     test_name = __qualname__
     disagg_storages = gen_disagg_storages(disagg_only=True)
     roles = [('leader', dict(role='leader')), ('follower', dict(role='follower'))]
-    scenarios = make_scenarios(disagg_storages, roles)
+    prefetch_defaults = [('default_on', dict(prefetch_default='true')),
+        ('default_off', dict(prefetch_default='false'))]
+    scenarios = make_scenarios(disagg_storages, roles, prefetch_defaults)
 
     conn_config = 'statistics=(all),disaggregated=(role="leader")'
     ntables = 60
@@ -100,5 +105,6 @@ class test_prefetch05_disagg(wttest.WiredTigerTestCase):
         if self.role == 'follower':
             role_cfg = f'role="follower",checkpoint_meta="{checkpoint_meta}",checkpoint_lsn={checkpoint_lsn}'
         self.open_conn(config='statistics=(all),verify_metadata=true,'
-            f'disaggregated=({role_cfg}),prefetch=(available=true,default=true)')
+            f'disaggregated=({role_cfg}),'
+            f'prefetch=(available=true,default={self.prefetch_default})')
         check_startup_prefetch(self)
