@@ -391,11 +391,11 @@ snap_verify(TINFO *tinfo, SNAP_OPS *snap)
     if (WT_PREFIX_MATCH(cursor->internal_uri, "file:")) {
         CUR2S(cursor)->format_private = snap_verify_callback;
         CUR2S(cursor)->format_private_arg = &callback;
-        ret = read_op(cursor, SEARCH, NULL);
+        ret = read_op_internal(cursor, SEARCH, NULL, true);
         CUR2S(cursor)->format_private = NULL;
         CUR2S(cursor)->format_private_arg = NULL;
     } else {
-        ret = read_op(cursor, SEARCH, NULL);
+        ret = read_op_internal(cursor, SEARCH, NULL, true);
         snap_verify_result(&callback, ret);
     }
 
@@ -581,6 +581,91 @@ snap_repeat_txn(TINFO *tinfo)
     }
 
     return (0);
+}
+
+/*
+ * __snap_stepdown_write --
+ *     Find the last write, whose expected value cannot be superseded within the transaction.
+ */
+static SNAP_OPS *
+__snap_stepdown_write(TINFO *tinfo)
+{
+    SNAP_OPS *snap;
+
+    snap = tinfo->snap_current;
+    for (u_int i = 0; i < SNAP_LIST_SIZE; ++i) {
+        snap = snap == tinfo->snap_list ? tinfo->snap_end - 1 : snap - 1;
+        if (snap->opid != tinfo->opid)
+            break;
+        if (snap->op != READ)
+            return (snap);
+    }
+    testutil_die(0, "prepared step-down transaction has no recorded write");
+}
+
+/*
+ * snap_stepdown_read --
+ *     Read an affected key in a fresh follower snapshot without retrying prepare conflicts.
+ */
+int
+snap_stepdown_read(TINFO *tinfo, wt_timestamp_t ts, bool ignore_prepare, WT_ITEM *valuep)
+{
+    SAP sap = {0};
+    SNAP_OPS *snap;
+    TABLE *table;
+    WT_CURSOR *cursor;
+    WT_ITEM key = {0}, value;
+    WT_SESSION *session;
+    int ret;
+
+    snap = __snap_stepdown_write(tinfo);
+    table = tables[ntables == 0 ? 0 : snap->id];
+    testutil_assert(table->type == ROW && DATASOURCE(table, "layered"));
+    if (snap->op != INSERT) {
+        key_gen_init(&key);
+        key_gen(table, &key, snap->keyno);
+    }
+
+    wt_wrap_open_session(g.wts_conn, &sap, NULL, NULL, &session);
+    wt_wrap_open_cursor(session, table->uri, NULL, &cursor);
+    wt_wrap_begin_transaction(session, ignore_prepare ? "ignore_prepare=true" : NULL);
+    testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, ts));
+    cursor->set_key(cursor, snap->op == INSERT ? &snap->key : &key);
+    ret = cursor->search(cursor);
+    if (ret == 0 && valuep != NULL) {
+        testutil_check(cursor->get_value(cursor, &value));
+        testutil_check(__wt_buf_set(NULL, valuep, value.data, value.size));
+    }
+    testutil_check(session->rollback_transaction(session, NULL));
+    wt_wrap_close_session(session);
+    key_gen_teardown(&key);
+    return (ret);
+}
+
+/*
+ * snap_stepdown_verify --
+ *     Check that a new follower read sees the transaction's outcome.
+ */
+void
+snap_stepdown_verify(TINFO *tinfo, wt_timestamp_t ts, const WT_ITEM *previous, int previous_ret)
+{
+    SNAP_OPS *snap;
+    WT_ITEM value = {0};
+    const WT_ITEM *expected;
+    int expected_ret, ret;
+
+    snap = __snap_stepdown_write(tinfo);
+    expected = previous == NULL ? &snap->value : previous;
+    expected_ret = previous == NULL ? (snap->op == REMOVE ? WT_NOTFOUND : 0) : previous_ret;
+    ret = snap_stepdown_read(tinfo, ts, false, &value);
+    testutil_assertfmt(ret == expected_ret,
+      "follower read after prepared resolution: key %" PRIu64 " returned %d, expected %d",
+      snap->keyno, ret, expected_ret);
+    if (ret == 0)
+        testutil_assertfmt(value.size == expected->size &&
+            (value.size == 0 || memcmp(value.data, expected->data, value.size) == 0),
+          "follower read after prepared resolution: wrong value for key %" PRIu64, snap->keyno);
+    __wt_buf_free(NULL, &value);
 }
 
 /*

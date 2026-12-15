@@ -174,6 +174,7 @@ tinfo_init(void)
         tinfo->search = 0;
         tinfo->truncate = 0;
         tinfo->update = 0;
+        tinfo->stepdown_prepared = tinfo->stepdown_commit = tinfo->stepdown_rollback = false;
 
         tinfo->session = NULL;
         memset(tinfo->cursors, 0, WT_MAX(ntables, 1) * sizeof(tinfo->cursors[0]));
@@ -551,8 +552,20 @@ operations(u_int ops_seconds, u_int run_current, u_int run_total)
 
     /* Wait for the special-purpose threads. */
     g.workers_finished = true;
-    if (GV(DISAGG_STEPDOWN_ASYNC) && stepdown_triggered)
+    if (GV(DISAGG_STEPDOWN_ASYNC) && stepdown_triggered) {
+        u_int commits, prepared, rollbacks;
+
         testutil_check(__wt_thread_join(NULL, &stepdown_tid));
+        commits = prepared = rollbacks = 0;
+        for (i = 0; i < GV(RUNS_THREADS); ++i) {
+            commits += tinfo_list[i]->stepdown_commit;
+            prepared += tinfo_list[i]->stepdown_prepared;
+            rollbacks += tinfo_list[i]->stepdown_rollback;
+        }
+        testutil_assert(commits + rollbacks == prepared);
+        track_msg("[stepdown] resolved on follower: %u prepared commits, %u prepared rollbacks",
+          commits, rollbacks);
+    }
     if (g.transaction_timestamps_config && !stepdown_triggered)
         testutil_check(__wt_thread_join(NULL, &timestamp_tid));
 
@@ -723,6 +736,36 @@ next_timestamp(WT_SESSION *session)
 }
 
 /*
+ * __stepdown_resolution_lock --
+ *     Serialize prepared resolution with demotion. Transactions ineligible to span step-down must
+ *     resolve before acknowledging the write pause, so they do not take this lock.
+ */
+static bool
+__stepdown_resolution_lock(TINFO *tinfo, bool prepared, bool *crossedp)
+{
+    WT_SESSION *session;
+
+    *crossedp = false;
+    if (!prepared || !tinfo->layered_write || tinfo->other_write || !GV(DISAGG_STEPDOWN_ASYNC) ||
+      !disagg_is_mode_switch())
+        return (false);
+
+    session = tinfo->session;
+    lock_writelock(session, &g.stepdown_gate);
+    if (g.stepdown_pause_resolution) {
+        /* The worker's cursors have been reset; only prepared resolution remains. */
+        tinfo->stepdown_prepared = true;
+        *crossedp = true;
+        lock_writeunlock(session, &g.stepdown_gate);
+        lock_readlock(session, &g.stepdown_lock);
+    } else {
+        lock_readlock(session, &g.stepdown_lock);
+        lock_writeunlock(session, &g.stepdown_gate);
+    }
+    return (true);
+}
+
+/*
  * commit_transaction --
  *     Commit a transaction.
  */
@@ -732,15 +775,19 @@ commit_transaction(TINFO *tinfo, bool prepared)
     WT_DECL_RET;
     WT_SESSION *session;
     wt_timestamp_t durable_ts, ts;
+    bool crossed, locked;
 
     session = tinfo->session;
 
     tinfo->ignore_prepare = false;
+    locked = __stepdown_resolution_lock(tinfo, prepared, &crossed);
 
     durable_ts = ts = WT_TS_NONE;
     if (g.transaction_timestamps_config) {
         if (GV(RUNS_PREDICTABLE_REPLAY))
             durable_ts = ts = replay_commit_ts(tinfo);
+        else if (crossed)
+            durable_ts = ts = next_timestamp(session);
         else if (prepared && rng(&tinfo->data_rnd) % 10 == 0)
             /* Stable stays below the worker's previous commit while this transaction is active. */
             durable_ts = ts = tinfo->prepare_ts;
@@ -759,7 +806,16 @@ commit_transaction(TINFO *tinfo, bool prepared)
     } else
         ret = session->commit_transaction(session, NULL);
 
-    tinfo->layered_write = false;
+    if (locked)
+        lock_readunlock(session, &g.stepdown_lock);
+    tinfo->layered_write = tinfo->other_write = false;
+    if (crossed) {
+        testutil_check(ret);
+        snap_stepdown_verify(tinfo, ts, NULL, 0);
+        lock_writelock(session, &g.stepdown_gate);
+        tinfo->stepdown_commit = true;
+        lock_writeunlock(session, &g.stepdown_gate);
+    }
     if (ret == WT_ROLLBACK) {
         ++tinfo->rollback;
         trace_uri_op(tinfo, NULL, "commit rolled back read-ts=%" PRIu64 ", commit-ts=%" PRIu64,
@@ -790,27 +846,44 @@ commit_transaction(TINFO *tinfo, bool prepared)
 static void
 rollback_transaction(TINFO *tinfo, bool prepared)
 {
+    WT_ITEM previous = {0};
     WT_SESSION *session;
     uint64_t ts;
+    int previous_ret = 0;
+    bool crossed, locked;
 
     session = tinfo->session;
     ts = 0;
 
     ++tinfo->rollback;
     tinfo->ignore_prepare = false;
+    locked = __stepdown_resolution_lock(tinfo, prepared, &crossed);
 
     if (prepared) {
         if (GV(RUNS_PREDICTABLE_REPLAY))
             ts = replay_rollback_ts(tinfo);
-        else if (rng(&tinfo->data_rnd) % 10 == 0)
+        else if (!crossed && rng(&tinfo->data_rnd) % 10 == 0)
             ts = tinfo->prepare_ts;
         else
             ts = next_timestamp(session);
 
         testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_ROLLBACK, ts));
     }
+    if (crossed) {
+        previous_ret = snap_stepdown_read(tinfo, ts, true, &previous);
+        testutil_check_error_ok(previous_ret, WT_NOTFOUND);
+    }
     testutil_check(session->rollback_transaction(session, NULL));
-    tinfo->layered_write = false;
+    if (locked)
+        lock_readunlock(session, &g.stepdown_lock);
+    tinfo->layered_write = tinfo->other_write = false;
+    if (crossed) {
+        snap_stepdown_verify(tinfo, ts, &previous, previous_ret);
+        __wt_buf_free(NULL, &previous);
+        lock_writelock(session, &g.stepdown_gate);
+        tinfo->stepdown_rollback = true;
+        lock_writeunlock(session, &g.stepdown_gate);
+    }
     replay_rollback(tinfo);
 
     trace_uri_op(
@@ -856,29 +929,6 @@ prepare_transaction(TINFO *tinfo)
     trace_uri_op(tinfo, NULL, "prepare ts=%" PRIu64 ", prepared id=%" PRIu64, ts, prepared_id);
 
     return (ret);
-}
-
-/*
- * __stepdown_hold_prepared --
- *     Hold a prepared layered writer until step-down sets its timestamp.
- */
-static void
-__stepdown_hold_prepared(WT_SESSION *session)
-{
-    bool hold;
-
-    lock_writelock(session, &g.timestamp_lock);
-    hold = g.stepdown_hold_prepared && g.stepdown_prepare_waiting < WT_MAX(1, GV(RUNS_THREADS) / 2);
-    if (hold)
-        ++g.stepdown_prepare_waiting;
-    lock_writeunlock(session, &g.timestamp_lock);
-
-    while (hold) {
-        __wt_sleep(0, WT_THOUSAND);
-        lock_readlock(session, &g.timestamp_lock);
-        hold = g.stepdown_hold_prepared;
-        lock_readunlock(session, &g.timestamp_lock);
-    }
 }
 
 /*
@@ -969,9 +1019,10 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
     TABLE *table;
     uint32_t mod_count;
     u_int i, j;
-    bool bound_set, evict_page, next, positioned;
+    bool bound_set, evict_page, next, positioned, wrote;
 
     bound_set = false;
+    wrote = op != READ;
     table = tinfo->table;
 
     /* Acquire a cursor. */
@@ -1135,7 +1186,8 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
         }
         if (ret == 0) {
             /* A no-op blind remove has no delete to verify at commit time. */
-            if (txn == NULL || txn->mod_count != mod_count)
+            wrote = txn == NULL || txn->mod_count != mod_count;
+            if (wrote)
                 SNAP_TRACK(tinfo, REMOVE);
         } else
             OP_FAILED(true);
@@ -1177,9 +1229,12 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
     /* Track the return, our caller needs it for modify cleanup. */
     tinfo->op_ret = ret;
 
-    if (intxn && ret == 0 && (op == INSERT || op == MODIFY || op == REMOVE || op == UPDATE) &&
-      table->type == ROW && DATASOURCE(table, "layered"))
-        tinfo->layered_write = true;
+    if (intxn && ret == 0 && wrote) {
+        if (op != TRUNCATE && table->type == ROW && DATASOURCE(table, "layered"))
+            tinfo->layered_write = true;
+        else
+            tinfo->other_write = true;
+    }
 
     /*
      * If the cursor is positioned, do a small number of next/prev cursor operations in a random
@@ -1375,7 +1430,7 @@ ops(void *arg)
     table_lock_state_t lock_state;
 
     tinfo = arg;
-    tinfo->layered_write = false;
+    tinfo->layered_write = tinfo->other_write = false;
     mirrored_truncate = false;
     prepared = false;
     memset(&lock_state, 0, sizeof(lock_state));
@@ -1854,9 +1909,6 @@ skip_operation:
             else if (ret != ENOTSUP) {
                 testutil_assert(ret == 0);
                 prepared = true;
-                if (tinfo->layered_write && !pause_writes && GV(DISAGG_STEPDOWN_ASYNC) &&
-                  disagg_is_mode_switch())
-                    __stepdown_hold_prepared(session);
             }
             /* ENOTSUP: prepare was skipped (no valid timestamp), treat as unprepared. */
         }
@@ -1964,11 +2016,11 @@ read_row_worker(TINFO *tinfo, TABLE *table, WT_CURSOR *cursor, uint64_t keyno, W
      * depending on the structure of the Btree.
      */
     if (sn && !GV(RUNS_PREDICTABLE_REPLAY)) {
-        ret = read_op(cursor, SEARCH_NEAR, &exact);
+        ret = read_op_internal(cursor, SEARCH_NEAR, &exact, tinfo != NULL);
         if (ret == 0 && exact != 0)
             ret = WT_NOTFOUND;
     } else
-        ret = read_op(cursor, SEARCH, NULL);
+        ret = read_op_internal(cursor, SEARCH, NULL, tinfo != NULL);
     switch (ret) {
     case 0:
         testutil_check(cursor->get_value(cursor, value));
@@ -2173,7 +2225,7 @@ nextprev(TINFO *tinfo, bool next)
     cursor = tinfo->cursor;
     keyno = 0;
 
-    if ((ret = read_op(cursor, next ? NEXT : PREV, NULL)) != 0)
+    if ((ret = read_op_internal(cursor, next ? NEXT : PREV, NULL, true)) != 0)
         return (ret);
 
     switch (table->type) {

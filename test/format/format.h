@@ -316,9 +316,9 @@ typedef struct {
      */
     RWLOCK timestamp_lock;
 
-    /* Protected by the timestamp lock. */
-    u_int stepdown_prepare_waiting; /* Prepared writers held at the boundary */
-    bool stepdown_hold_prepared;    /* Admit prepared writers to the hold */
+    RWLOCK stepdown_gate; /* Orders entry to the resolution lock and protects pause state */
+    RWLOCK stepdown_lock; /* Serializes eligible prepared resolutions with the role change */
+    bool stepdown_pause_resolution;
 
     /* Pause worker writes for the step-down checkpoint and role transition. */
     volatile bool stepdown_pause_writes;
@@ -459,6 +459,10 @@ typedef struct {
 
     bool ignore_prepare;       /* read with ignore_prepare */
     bool layered_write;        /* Successful row-store layered write in the current transaction */
+    bool other_write;          /* Write outside the set allowed to span step-down */
+    bool stepdown_prepared;    /* Ready for demotion while prepared, protected by stepdown_gate */
+    bool stepdown_commit;      /* Verified follower commit, protected by stepdown_gate */
+    bool stepdown_rollback;    /* Verified follower rollback, protected by stepdown_gate */
     bool repeatable_reads;     /* if read ops repeatable */
     bool repeatable_wrap;      /* if circular buffer wrapped */
     uint64_t opid;             /* Operation ID */
@@ -521,6 +525,7 @@ void config_single(TABLE *, const char *, bool);
 void create_database(const char *home, WT_CONNECTION **connp);
 void cursor_dump_page(WT_CURSOR *, const char *);
 void disagg_async_stepdown(wt_thread_t *, wt_thread_t *);
+bool disagg_stepdown_resolution_paused(WT_SESSION *);
 WT_THREAD_RET disagg_stepdown_thread(void *);
 bool disagg_is_mode_switch(void);
 bool disagg_is_multi_node(void);
@@ -549,6 +554,8 @@ void snap_repeat_single(TINFO *);
 wt_timestamp_t snap_repeat_ts_span(void);
 int snap_repeat_txn(TINFO *);
 void snap_repeat_update(TINFO *, bool);
+int snap_stepdown_read(TINFO *, wt_timestamp_t, bool, WT_ITEM *);
+void snap_stepdown_verify(TINFO *, wt_timestamp_t, const WT_ITEM *, int);
 void snap_teardown(TINFO *);
 void snap_track(TINFO *, thread_op);
 void table_dump_page(WT_SESSION *, const char *, TABLE *, uint64_t, const char *);

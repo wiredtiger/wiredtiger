@@ -153,6 +153,8 @@ locks_init(WT_CONNECTION *conn)
 
     testutil_check(conn->open_session(conn, NULL, NULL, &session));
     lock_init(session, &g.backup_lock);
+    lock_init(session, &g.stepdown_gate);
+    lock_init(session, &g.stepdown_lock);
     lock_init(session, &g.timestamp_lock);
 
     u_int first = ntables == 0 ? 0 : 1;
@@ -173,6 +175,8 @@ locks_destroy(WT_CONNECTION *conn)
 
     testutil_check(conn->open_session(conn, NULL, NULL, &session));
     lock_destroy(session, &g.backup_lock);
+    lock_destroy(session, &g.stepdown_gate);
+    lock_destroy(session, &g.stepdown_lock);
     lock_destroy(session, &g.timestamp_lock);
 
     u_int first = ntables == 0 ? 0 : 1;

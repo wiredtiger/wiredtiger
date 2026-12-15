@@ -243,6 +243,23 @@ disagg_is_mode_switch(void)
 }
 
 /*
+ * disagg_stepdown_resolution_paused --
+ *     Check whether a worker can wait for prepared resolution.
+ */
+bool
+disagg_stepdown_resolution_paused(WT_SESSION *session)
+{
+    bool paused;
+
+    if (!GV(DISAGG_STEPDOWN_ASYNC) || !disagg_is_mode_switch())
+        return (false);
+    lock_readlock(session, &g.stepdown_gate);
+    paused = g.stepdown_pause_resolution;
+    lock_readunlock(session, &g.stepdown_gate);
+    return (paused);
+}
+
+/*
  * stepdown_workers_drained --
  *     Return true once every worker's most recent commit is past step_down_ts, proving no worker
  *     can commit at or below the boundary again. Only commits the workers have completed count:
@@ -259,24 +276,45 @@ stepdown_workers_drained(wt_timestamp_t step_down_ts)
 
 /*
  * stepdown_writers_paused --
- *     Return true once every worker has acknowledged the write pause. An acknowledgment is only
- *     published with no transaction in flight, so once all workers have acknowledged, no write is
- *     in progress and none can start until the pause is lifted.
+ *     Return true once every worker is read-only or blocked trying to resolve a prepared write.
  */
 static bool
-stepdown_writers_paused(void)
+stepdown_writers_paused(WT_SESSION *session, u_int *preparedp)
 {
     TINFO **tlp;
-    bool ack;
+    bool paused;
 
+    *preparedp = 0;
     if (tinfo_list == NULL)
         return (true);
+    paused = true;
+    lock_readlock(session, &g.stepdown_gate);
     for (tlp = tinfo_list; *tlp != NULL; ++tlp) {
-        ack = __wt_atomic_load_bool_v_acquire(&(*tlp)->pause_ack);
-        if (!ack)
-            return (false);
+        if ((*tlp)->stepdown_prepared)
+            ++*preparedp;
+        else if (!__wt_atomic_load_bool_v_acquire(&(*tlp)->pause_ack))
+            paused = false;
     }
-    return (true);
+    lock_readunlock(session, &g.stepdown_gate);
+    return (paused);
+}
+
+/*
+ * __stepdown_verified --
+ *     Count follower resolutions whose resulting value has been checked.
+ */
+static u_int
+__stepdown_verified(WT_SESSION *session)
+{
+    TINFO **tlp;
+    u_int verified = 0;
+
+    lock_readlock(session, &g.stepdown_gate);
+    for (tlp = tinfo_list; tlp != NULL && *tlp != NULL; ++tlp)
+        if ((*tlp)->stepdown_commit || (*tlp)->stepdown_rollback)
+            ++verified;
+    lock_readunlock(session, &g.stepdown_gate);
+    return (verified);
 }
 
 /*
@@ -330,12 +368,11 @@ disagg_stepdown_drain_dump_stragglers(wt_timestamp_t step_down_ts)
  *     3. Drain: wait until every worker has committed or rolled back at or below step_down_ts.
  *     4. Let the workers keep writing above the boundary for a window, exercising post-step-down
  *        leader writes.
- *     5. Pause worker writes and wait for every worker to acknowledge, guaranteeing no writer is
- *        still active.
+ *     5. Exclude prepared resolution while workers are still writing, then pause writes and wait
+ *        for writers to finish or to reach prepared resolution with their cursors reset.
  *     6. Pin stable at step_down_ts and take the step-down checkpoint; with writes paused it sees
  *        only the bounded set of pages at the boundary.
- *     7. Complete the transition: reconfigure to follower, re-enable worker writes (now follower
- *        writes) and read the latest checkpoint.
+ *     7. Reconfigure to follower and verify prepared resolutions before resuming worker writes.
  */
 void
 disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
@@ -344,7 +381,7 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     WT_SESSION *session;
     wt_timestamp_t stable_after, step_down_ts;
     uint64_t drain_polls;
-    u_int prepare_waiting;
+    u_int prepare_waiting = 0;
     char config[128];
 
     memset(&sap, 0, sizeof(sap));
@@ -371,26 +408,6 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     }
 
     /*
-     * Collect prepared layered writes without stopping the workload. The wait is bounded because
-     * some configurations may not generate layered writes.
-     */
-    prepare_waiting = 0;
-    if (GV(OPS_PREPARE)) {
-        lock_writelock(session, &g.timestamp_lock);
-        g.stepdown_prepare_waiting = 0;
-        g.stepdown_hold_prepared = true;
-        lock_writeunlock(session, &g.timestamp_lock);
-        for (drain_polls = 0; drain_polls < 20; ++drain_polls) {
-            lock_readlock(session, &g.timestamp_lock);
-            prepare_waiting = g.stepdown_prepare_waiting;
-            lock_readunlock(session, &g.timestamp_lock);
-            if (prepare_waiting >= WT_MAX(1, GV(RUNS_THREADS) / 2))
-                break;
-            __wt_sleep(0, 100 * WT_THOUSAND);
-        }
-    }
-
-    /*
      * Write lock: prevents any new timestamp from being allocated while we capture step_down_ts,
      * bump g.timestamp past it, and notify WT. Holding the lock through the set_timestamp call
      * ensures WT begins enforcing the boundary before any new allocations are handed out. Threads
@@ -406,12 +423,8 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     g.timestamp += 2;
     testutil_snprintf(config, sizeof(config), "step_down_timestamp=%" PRIx64, step_down_ts);
     testutil_check(g.wts_conn->set_timestamp(g.wts_conn, config));
-    prepare_waiting = g.stepdown_prepare_waiting;
-    g.stepdown_hold_prepared = false;
     lock_writeunlock(session, &g.timestamp_lock);
 
-    if (GV(OPS_PREPARE))
-        track_msg("[stepdown] released %u prepared worker transactions", prepare_waiting);
     track_msg(
       "[stepdown] notified WT at ts=%" PRIu64 "; draining in-flight transactions", step_down_ts);
 
@@ -444,13 +457,30 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     __wt_sleep(DISAGG_STEPDOWN_INGEST_WINDOW_SEC, 0);
 
     /*
-     * Pause worker writes and wait until every worker acknowledges with no transaction in flight,
-     * guaranteeing no writer is still active (e.g. stuck in eviction) when the checkpoint starts.
+     * Exclude prepared resolution before raising the write pause so eligible prepared transactions
+     * can acknowledge the pause without resolving on the leader.
      */
+    lock_writelock(session, &g.stepdown_gate);
+    lock_writelock(session, &g.stepdown_lock);
+    g.stepdown_pause_resolution = true;
+    lock_writeunlock(session, &g.stepdown_gate);
+
+    /*
+     * Give the randomized workload a chance to reach the resolution lock before the write pause
+     * makes it read-only. Some configurations never generate eligible prepared writes.
+     */
+    if (GV(OPS_PREPARE))
+        for (drain_polls = 0; drain_polls < 4; ++drain_polls) {
+            __wt_sleep(0, 100 * WT_THOUSAND);
+            (void)stepdown_writers_paused(session, &prepare_waiting);
+            if (prepare_waiting != 0)
+                break;
+        }
+
     track_msg("[stepdown] pausing worker writes");
     stepdown_pause_worker_writes();
     for (drain_polls = 60 * WT_THOUSAND / 250; drain_polls > 0; --drain_polls) {
-        if (stepdown_writers_paused())
+        if (stepdown_writers_paused(session, &prepare_waiting))
             break;
         __wt_sleep(0, 250 * WT_THOUSAND);
     }
@@ -458,6 +488,7 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
       drain_polls > 0, "step-down write pause timed out at step_down_ts=%" PRIu64, step_down_ts);
     track_msg(
       "[stepdown] writes paused after %" PRIu64 "ms", (60 * WT_THOUSAND / 250 - drain_polls) * 250);
+    track_msg("[stepdown] taking %u prepared transactions through demotion", prepare_waiting);
 
     /*
      * Pin stable at exactly step_down_ts. The subsequent checkpoint captures exactly this boundary.
@@ -486,7 +517,7 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
      */
     disagg_key_history_clear();
 
-    /* Complete the role transition while the workers are read-only. */
+    /* Complete the role transition before allowing prepared resolution. */
     track_msg("[role change] leader -> follower (async)");
     __wt_atomic_store_bool_v_release(&g.disagg_leader, false);
     testutil_check(g.wts_conn->reconfigure(g.wts_conn, "disaggregated=(role=follower)"));
@@ -496,7 +527,18 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
      */
     follower_read_latest_checkpoint();
 
-    /* Re-enable worker writes; they now run as follower writes into ingest. */
+    /* Keep writes paused so no other update can mask an incorrect resolution. */
+    lock_writelock(session, &g.stepdown_gate);
+    g.stepdown_pause_resolution = false;
+    lock_writeunlock(session, &g.stepdown_lock);
+    lock_writeunlock(session, &g.stepdown_gate);
+    for (drain_polls = 60 * WT_THOUSAND / 250; drain_polls > 0; --drain_polls) {
+        if (__stepdown_verified(session) == prepare_waiting)
+            break;
+        __wt_sleep(0, 250 * WT_THOUSAND);
+    }
+    testutil_assertfmt(
+      drain_polls > 0, "timed out verifying %u prepared resolutions on follower", prepare_waiting);
     __wt_atomic_store_bool_v_release(&g.stepdown_pause_writes, false);
 
     /* Reset the quit flags now that the threads are joined. */
