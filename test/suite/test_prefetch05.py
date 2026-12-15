@@ -78,7 +78,8 @@ class test_prefetch05(wttest.WiredTigerTestCase):
 class test_prefetch05_disagg(wttest.WiredTigerTestCase):
     test_name = __qualname__
     disagg_storages = gen_disagg_storages(disagg_only=True)
-    scenarios = make_scenarios(disagg_storages)
+    roles = [('leader', dict(role='leader')), ('follower', dict(role='follower'))]
+    scenarios = make_scenarios(disagg_storages, roles)
 
     conn_config = 'statistics=(all),disaggregated=(role="leader")'
     ntables = 60
@@ -89,8 +90,15 @@ class test_prefetch05_disagg(wttest.WiredTigerTestCase):
             self.session.create(f'layered:{self.test_name}_{i}',
                 'key_format=S,value_format=S,block_manager=disagg,app_metadata=' + 'm' * 1000)
         self.session.checkpoint()
+        (checkpoint_meta, checkpoint_lsn) = self.disagg_get_checkpoint_install()
+
+        # Step down before closing so WiredTiger skips the shutdown checkpoint.
+        self.conn.reconfigure('disaggregated=(role="follower")')
         self.close_conn()
 
+        role_cfg = 'role="leader"'
+        if self.role == 'follower':
+            role_cfg = f'role="follower",checkpoint_meta="{checkpoint_meta}",checkpoint_lsn={checkpoint_lsn}'
         self.open_conn(config='statistics=(all),verify_metadata=true,'
-            'disaggregated=(role="leader"),prefetch=(available=true,default=true)')
+            f'disaggregated=({role_cfg}),prefetch=(available=true,default=true)')
         check_startup_prefetch(self)
