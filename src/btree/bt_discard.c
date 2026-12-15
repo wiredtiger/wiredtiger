@@ -476,7 +476,7 @@ __free_page_int(WT_SESSION_IMPL *session, WT_PAGE *page, bool exclusive)
     WT_PAGE_INDEX *pindex;
     uint32_t i;
 
-    WT_INTL_INDEX_GET_SAFE(page, pindex);
+    WT_INTL_INDEX_GET_RELAXED(page, pindex);
     for (i = 0; i < pindex->entries; ++i)
         __free_ref(session, pindex->index[i], page->type, false, exclusive);
 

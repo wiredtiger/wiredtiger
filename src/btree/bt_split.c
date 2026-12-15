@@ -434,7 +434,7 @@ __split_root(WT_SESSION_IMPL *session, WT_PAGE *root)
      * Our caller is holding the root page locked to single-thread splits, which means we can safely
      * look at the page's index without setting a split generation.
      */
-    WT_INTL_INDEX_GET_SAFE(root, pindex);
+    WT_INTL_INDEX_GET_RELAXED(root, pindex);
 
     /*
      * Decide how many child pages to create, then calculate the standard chunk and whatever
@@ -504,7 +504,7 @@ __split_root(WT_SESSION_IMPL *session, WT_PAGE *root)
          * have to fix that, because the disk image for the page that has a page index entry for the
          * WT_REF is about to change.
          */
-        WT_INTL_INDEX_GET_SAFE(child, child_pindex);
+        WT_INTL_INDEX_GET_RELAXED(child, child_pindex);
         child_incr = 0;
         for (child_refp = child_pindex->index, j = 0; j < slots; ++child_refp, ++root_refp, ++j)
             WT_ERR(__split_ref_move(session, root, root_refp, &root_decr, child_refp, &child_incr));
@@ -530,7 +530,7 @@ __split_root(WT_SESSION_IMPL *session, WT_PAGE *root)
      * threads descending the tree.
      */
 #ifdef HAVE_DIAGNOSTIC
-    WT_INTL_INDEX_GET_SAFE(root, check_root);
+    WT_INTL_INDEX_GET_RELAXED(root, check_root);
     WT_ASSERT(session, check_root == pindex);
 #endif
     WT_INTL_INDEX_SET(root, alloc_index);
@@ -699,7 +699,7 @@ __split_parent(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF **ref_new, uint32_t
      * We've locked the parent, which means it cannot split (which is the only reason to worry about
      * split generation values).
      */
-    WT_INTL_INDEX_GET_SAFE(parent, pindex);
+    WT_INTL_INDEX_GET_RELAXED(parent, pindex);
     parent_entries = pindex->entries;
 
     /*
@@ -817,7 +817,7 @@ __split_parent(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF **ref_new, uint32_t
      * threads descending the tree.
      */
 #ifdef HAVE_DIAGNOSTIC
-    WT_INTL_INDEX_GET_SAFE(parent, check_pindex);
+    WT_INTL_INDEX_GET_RELAXED(parent, check_pindex);
     WT_ASSERT(session, check_pindex == pindex);
 #endif
     WT_INTL_INDEX_SET(parent, alloc_index);
@@ -981,7 +981,7 @@ __split_internal(WT_SESSION_IMPL *session, WT_PAGE *parent, WT_PAGE *page)
      * Our caller is holding the page locked to single-thread splits, which means we can safely look
      * at the page's index without setting a split generation.
      */
-    WT_INTL_INDEX_GET_SAFE(page, pindex);
+    WT_INTL_INDEX_GET_RELAXED(page, pindex);
 
     /*
      * Decide how many child pages to create, then calculate the standard chunk and whatever
@@ -1076,7 +1076,7 @@ __split_internal(WT_SESSION_IMPL *session, WT_PAGE *parent, WT_PAGE *page)
          * have to fix that, because the disk image for the page that has a page index entry for the
          * WT_REF is about to be discarded.
          */
-        WT_INTL_INDEX_GET_SAFE(child, child_pindex);
+        WT_INTL_INDEX_GET_RELAXED(child, child_pindex);
         child_incr = 0;
         for (child_refp = child_pindex->index, j = 0; j < slots; ++child_refp, ++page_refp, ++j)
             WT_ERR(__split_ref_move(session, page, page_refp, &page_decr, child_refp, &child_incr));
@@ -1106,7 +1106,7 @@ __split_internal(WT_SESSION_IMPL *session, WT_PAGE *parent, WT_PAGE *page)
      * threads descending the tree.
      */
 #ifdef HAVE_DIAGNOSTIC
-    WT_INTL_INDEX_GET_SAFE(page, check_pindex);
+    WT_INTL_INDEX_GET_RELAXED(page, check_pindex);
     WT_ASSERT(session, check_pindex == pindex);
 #endif
     WT_INTL_INDEX_SET(page, replace_index);
@@ -1198,7 +1198,7 @@ err:
                 continue;
 
             child = ref->page;
-            WT_INTL_INDEX_GET_SAFE(child, child_pindex);
+            WT_INTL_INDEX_GET_RELAXED(child, child_pindex);
             __wt_free(session, child_pindex);
             WT_INTL_INDEX_SET(child, NULL);
         }
@@ -1310,7 +1310,7 @@ __split_internal_should_split(WT_SESSION_IMPL *session, WT_REF *ref)
      * Our caller is holding the parent page locked to single-thread splits, which means we can
      * safely look at the page's index without setting a split generation.
      */
-    WT_INTL_INDEX_GET_SAFE(page, pindex);
+    WT_INTL_INDEX_GET_RELAXED(page, pindex);
 
     /* Sanity check for a reasonable number of on-page keys. */
     if (pindex->entries < WT_INTERNAL_SPLIT_MIN_KEYS)

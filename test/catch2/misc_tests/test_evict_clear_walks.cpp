@@ -366,7 +366,7 @@ TEST_CASE("A walk that moves on to the root does not save it as a walk point", "
             before_last = leaf_of(key);
     REQUIRE(before_last != nullptr);
     WT_PAGE_INDEX *pindex;
-    WT_INTL_INDEX_GET_SAFE(btree->root.page, pindex);
+    WT_INTL_INDEX_GET_RELAXED(btree->root.page, pindex);
     REQUIRE(pindex->entries >= 3);
     REQUIRE(pindex->index[pindex->entries - 1] == last);
     REQUIRE(pindex->index[pindex->entries - 2] == before_last);
