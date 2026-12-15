@@ -8,11 +8,27 @@
 
 #pragma once
 
+#include <filesystem>
 #include <string>
 
 #include "wt_internal.h"
 #include "test_util.h"
 #include <catch2/catch.hpp>
+
+/*
+ * create_shared_page_log --
+ *     Recreate the leader and follower home directories, with the page log shared between them.
+ */
+static inline void
+create_shared_page_log(const std::string &leader_home, const std::string &follower_home)
+{
+    std::filesystem::remove_all(leader_home);
+    std::filesystem::remove_all(follower_home);
+    std::filesystem::create_directory(leader_home);
+    std::filesystem::create_directory(follower_home);
+    std::filesystem::create_directory_symlink(
+      std::filesystem::absolute(leader_home) / "kv_home", follower_home + "/kv_home");
+}
 
 /*
  * layered_disagg_build_cfg --

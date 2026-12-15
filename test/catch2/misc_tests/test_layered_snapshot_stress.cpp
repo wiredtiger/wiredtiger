@@ -7,7 +7,6 @@
  */
 
 #include <atomic>
-#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -136,13 +135,7 @@ reader(WT_CONNECTION *conn, std::atomic<bool> *stop, std::mutex *errors_mutex,
 TEST_CASE("Layered follower: snapshot readers racing checkpoint pickups",
   "[layered_snapshot_pickup][layered_snapshot_stress]")
 {
-    /* Fresh homes with the page log store shared between leader and follower. */
-    std::filesystem::remove_all(LEADER_HOME);
-    std::filesystem::remove_all(FOLLOWER_HOME);
-    std::filesystem::create_directory(LEADER_HOME);
-    std::filesystem::create_directory(FOLLOWER_HOME);
-    std::filesystem::create_directory_symlink(
-      std::filesystem::absolute(LEADER_HOME) / "kv_home", FOLLOWER_HOME + "/kv_home");
+    create_shared_page_log(LEADER_HOME, FOLLOWER_HOME);
 
     connection_wrapper conn_leader_wrap(LEADER_HOME, layered_disagg_build_cfg("leader").c_str());
     WT_CONNECTION *conn_leader = conn_leader_wrap.get_wt_connection();
