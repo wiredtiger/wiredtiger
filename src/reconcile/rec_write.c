@@ -2559,7 +2559,7 @@ __rec_ref_addr_is_deleted(WT_SESSION_IMPL *session, WT_REF *ref)
     /*
      * The proxy cell cannot be modified concurrently and split generations protect its lifetime, so
      * no copy is needed; parent splits can replace the address, requiring home to be read before
-     * addr with an acquire read. See __wt_ref_addr_copy.
+     * addr with an acquire read.
      */
     home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
     addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);

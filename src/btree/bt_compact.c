@@ -115,7 +115,7 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
      * structure, otherwise, the address has already been instantiated, replace the cookie.
      *
      * Read the home page once and before the address, with an acquire read: the off-page test and
-     * the cell it selects have to agree. See __wt_ref_addr_copy.
+     * the cell it selects have to agree.
      */
     home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
     addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
