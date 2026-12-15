@@ -31,6 +31,7 @@ import wttest
 from wiredtiger import stat
 
 # The root entry count reported by a cache walk stays valid while the root gains children.
+@wttest.skip_for_hook("disagg", "the hook cannot find the test case from a worker thread")
 class test_stat21(wttest.WiredTigerTestCase):
     # The timing stress delays the cache walk while it reads the root's entry count.
     conn_config = 'cache_size=1GB,statistics=(cache_walk,fast),' + \

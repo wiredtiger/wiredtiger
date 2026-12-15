@@ -728,14 +728,19 @@ struct __wt_page {
  * A reader that excludes splits of the page, because the page is locked for splitting or being
  * created or destroyed, reads with a relaxed load.
  */
-#define WT_INTL_INDEX_GET_RELAXED(page, pindex) \
-    (pindex) = __wt_atomic_load_ptr_relaxed(&(page)->u.intl.__index)
+#define WT_INTL_INDEX_GET_RELAXED(page, pindex)                           \
+    do {                                                                  \
+        (pindex) = __wt_atomic_load_ptr_relaxed(&(page)->u.intl.__index); \
+    } while (0)
 #define WT_INTL_INDEX_GET(session, page, pindex)                          \
     do {                                                                  \
         WT_ASSERT(session, __wt_session_gen(session, WT_GEN_SPLIT) != 0); \
         (pindex) = __wt_atomic_load_ptr(&(page)->u.intl.__index);         \
     } while (0)
-#define WT_INTL_INDEX_SET(page, v) __wt_atomic_store_ptr(&(page)->u.intl.__index, (v))
+#define WT_INTL_INDEX_SET(page, v)                           \
+    do {                                                     \
+        __wt_atomic_store_ptr(&(page)->u.intl.__index, (v)); \
+    } while (0)
 
 /*
  * Macro to walk the list of references in an internal page.
