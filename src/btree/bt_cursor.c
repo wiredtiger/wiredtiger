@@ -1307,7 +1307,7 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
     WT_DECL_ITEM(seek_key);
     WT_DECL_RET;
     WT_SESSION_IMPL *session;
-    int cmp;
+    int cmp, pass_ret;
 
     cursor = &cbt->iface;
     session = CUR2S(cbt);
@@ -1323,8 +1323,9 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
     WT_RET(__wt_scr_alloc(session, cursor->key.size, &seek_key));
     WT_ERR(__wt_buf_set(session, seek_key, cursor->key.data, cursor->key.size));
     for (;;) {
-        ret = __btcur_seek(cbt, next, inclusive);
-        if (ret != 0 && ret != WT_PREPARE_CONFLICT)
+        /* Keep the pass result apart from ret, which the calls below overwrite. */
+        pass_ret = __btcur_seek(cbt, next, inclusive);
+        if (pass_ret != 0 && pass_ret != WT_PREPARE_CONFLICT)
             break;
         WT_ERR(__wt_compare(session, CUR2BT(cbt)->collator, &cursor->key, seek_key, &cmp));
         if (__btcur_seek_requested_side(cmp, next, inclusive))
@@ -1333,6 +1334,7 @@ __wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
         WT_ERR(__wt_buf_set(session, &cursor->key, seek_key->data, seek_key->size));
         F_SET(cursor, WT_CURSTD_KEY_EXT);
     }
+    ret = pass_ret;
 
     if (0) {
 err:

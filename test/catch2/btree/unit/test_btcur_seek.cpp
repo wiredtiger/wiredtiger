@@ -91,16 +91,18 @@ prepare(connection_wrapper &conn, std::initializer_list<int> ranks)
 
 /*
  * reader --
- *     Open a cursor in a transaction that reads above the prepare timestamp.
+ *     Open a cursor in a transaction that sees the prepared updates: one reading above the prepare
+ *     timestamp, or one with read-uncommitted isolation.
  */
 static WT_CURSOR *
-reader(connection_wrapper &conn)
+reader(connection_wrapper &conn, bool read_uncommitted = false)
 {
     WT_SESSION *session = (WT_SESSION *)conn.create_session();
     WT_CURSOR *cursor;
 
     REQUIRE(session->open_cursor(session, URI, nullptr, nullptr, &cursor) == 0);
-    REQUIRE(session->begin_transaction(session, "read_timestamp=1e") == 0);
+    REQUIRE(session->begin_transaction(
+              session, read_uncommitted ? "isolation=read-uncommitted" : "read_timestamp=1e") == 0);
     return (cursor);
 }
 
@@ -157,11 +159,12 @@ TEST_CASE("Seek keeps its position on a prepared record and retries it", "[btcur
     const bool next = GENERATE(true, false);
     /* Seek from the prepared key itself, or from just before it. */
     const bool exact = GENERATE(true, false);
+    const bool read_uncommitted = GENERATE(false, true);
     const int rank = exact ? 30 : (next ? 25 : 35);
 
     auto conn = open_with_data(on_disk);
     WT_SESSION *prepared = prepare(*conn, {30});
-    WT_CURSOR *cursor = reader(*conn);
+    WT_CURSOR *cursor = reader(*conn, read_uncommitted);
 
     CHECK(seek(cursor, rank, next, true) == std::make_pair(WT_PREPARE_CONFLICT, key(30)));
 
