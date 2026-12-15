@@ -96,7 +96,7 @@ typedef enum { /* Start position for eviction walk */
 } WT_EVICT_WALK_TYPE;
 
 typedef enum {
-    WT_VERFIY_STATE_INACTIVE,
+    WT_VERIFY_STATE_INACTIVE,
     WT_VERIFY_STATE_DISAGG_DB_SIZE,
     WT_VERIFY_STATE_META_CONSISTENCY,
     WT_VERIFY_STATE_CONFIG,

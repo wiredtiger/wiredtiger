@@ -754,6 +754,7 @@ err:
     __wt_scr_free(session, &vs->tmp3);
     __wt_scr_free(session, &vs->tmp4);
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_INACTIVE);
     return (ret);
 }
 
