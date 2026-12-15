@@ -171,8 +171,8 @@ class test_prefetch04(wttest.WiredTigerTestCase):
             hot_c.close()
             session.close()
 
-            self.assertGreater(self.stat(wiredtiger.stat.conn.prefetch_pages_queued),
-                queued_before, f'lookups starved the scan of pre-fetching, backward={backward}')
+            self.assertStatGreaterSoon(wiredtiger.stat.conn.prefetch_pages_queued, queued_before,
+                msg=f'lookups starved the scan of pre-fetching, backward={backward}')
 
     # Two pre-fetching scans alternating on one session must each remember the parent page they
     # last queued from, so they skip queueing its children again.
@@ -192,5 +192,5 @@ class test_prefetch04(wttest.WiredTigerTestCase):
         right_c.close()
         session.close()
 
-        self.assertGreater(self.stat(wiredtiger.stat.conn.prefetch_skipped_same_ref),
-            skipped_before, 'alternating scans never hit the same-parent skip')
+        self.assertStatGreaterSoon(wiredtiger.stat.conn.prefetch_skipped_same_ref, skipped_before,
+            msg='alternating scans never hit the same-parent skip')
