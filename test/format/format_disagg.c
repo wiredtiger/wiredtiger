@@ -247,15 +247,15 @@ disagg_is_mode_switch(void)
  *     Check whether a worker can wait for prepared resolution.
  */
 bool
-disagg_stepdown_resolution_paused(WT_SESSION *session)
+disagg_stepdown_resolution_paused(void)
 {
     bool paused;
 
-    if (!GV(DISAGG_STEPDOWN_ASYNC) || !disagg_is_mode_switch())
+    if (!g.stepdown_prepare_enabled)
         return (false);
-    lock_readlock(session, &g.stepdown_gate);
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
     paused = g.stepdown_pause_resolution;
-    lock_readunlock(session, &g.stepdown_gate);
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     return (paused);
 }
 
@@ -276,10 +276,11 @@ stepdown_workers_drained(wt_timestamp_t step_down_ts)
 
 /*
  * stepdown_writers_paused --
- *     Return true once every worker is read-only or blocked trying to resolve a prepared write.
+ *     Wait for ordinary and already-started resolutions via the write-pause acknowledgments. A
+ *     parked prepared writer is ready without resolving, since it cannot resume until demotion.
  */
 static bool
-stepdown_writers_paused(WT_SESSION *session, u_int *preparedp)
+stepdown_writers_paused(u_int *preparedp)
 {
     TINFO **tlp;
     bool paused;
@@ -288,14 +289,14 @@ stepdown_writers_paused(WT_SESSION *session, u_int *preparedp)
     if (tinfo_list == NULL)
         return (true);
     paused = true;
-    lock_readlock(session, &g.stepdown_gate);
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
     for (tlp = tinfo_list; *tlp != NULL; ++tlp) {
         if ((*tlp)->stepdown_prepared)
             ++*preparedp;
         else if (!__wt_atomic_load_bool_v_acquire(&(*tlp)->pause_ack))
             paused = false;
     }
-    lock_readunlock(session, &g.stepdown_gate);
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     return (paused);
 }
 
@@ -304,16 +305,16 @@ stepdown_writers_paused(WT_SESSION *session, u_int *preparedp)
  *     Count follower resolutions whose resulting value has been checked.
  */
 static u_int
-__stepdown_verified(WT_SESSION *session)
+__stepdown_verified(void)
 {
     TINFO **tlp;
     u_int verified = 0;
 
-    lock_readlock(session, &g.stepdown_gate);
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
     for (tlp = tinfo_list; tlp != NULL && *tlp != NULL; ++tlp)
         if ((*tlp)->stepdown_commit || (*tlp)->stepdown_rollback)
             ++verified;
-    lock_readunlock(session, &g.stepdown_gate);
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     return (verified);
 }
 
@@ -460,27 +461,24 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
      * Exclude prepared resolution before raising the write pause so eligible prepared transactions
      * can acknowledge the pause without resolving on the leader.
      */
-    lock_writelock(session, &g.stepdown_gate);
-    lock_writelock(session, &g.stepdown_lock);
-    g.stepdown_pause_resolution = true;
-    lock_writeunlock(session, &g.stepdown_gate);
+    if (g.stepdown_prepare_enabled) {
+        testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+        g.stepdown_pause_resolution = true;
+        testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
 
-    /*
-     * Give the randomized workload a chance to reach the resolution lock before the write pause
-     * makes it read-only. Some configurations never generate eligible prepared writes.
-     */
-    if (GV(OPS_PREPARE))
+        /* Let the randomized workload reach prepared resolution before it becomes read-only. */
         for (drain_polls = 0; drain_polls < 4; ++drain_polls) {
             __wt_sleep(0, 100 * WT_THOUSAND);
-            (void)stepdown_writers_paused(session, &prepare_waiting);
+            (void)stepdown_writers_paused(&prepare_waiting);
             if (prepare_waiting != 0)
                 break;
         }
+    }
 
     track_msg("[stepdown] pausing worker writes");
     stepdown_pause_worker_writes();
     for (drain_polls = 60 * WT_THOUSAND / 250; drain_polls > 0; --drain_polls) {
-        if (stepdown_writers_paused(session, &prepare_waiting))
+        if (stepdown_writers_paused(&prepare_waiting))
             break;
         __wt_sleep(0, 250 * WT_THOUSAND);
     }
@@ -528,12 +526,12 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     follower_read_latest_checkpoint();
 
     /* Keep writes paused so no other update can mask an incorrect resolution. */
-    lock_writelock(session, &g.stepdown_gate);
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
     g.stepdown_pause_resolution = false;
-    lock_writeunlock(session, &g.stepdown_lock);
-    lock_writeunlock(session, &g.stepdown_gate);
+    testutil_check(pthread_cond_broadcast(&g.stepdown_cond));
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     for (drain_polls = 60 * WT_THOUSAND / 250; drain_polls > 0; --drain_polls) {
-        if (__stepdown_verified(session) == prepare_waiting)
+        if (__stepdown_verified() == prepare_waiting)
             break;
         __wt_sleep(0, 250 * WT_THOUSAND);
     }

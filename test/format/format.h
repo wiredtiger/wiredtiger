@@ -316,9 +316,10 @@ typedef struct {
      */
     RWLOCK timestamp_lock;
 
-    RWLOCK stepdown_gate; /* Orders entry to the resolution lock and protects pause state */
-    RWLOCK stepdown_lock; /* Serializes eligible prepared resolutions with the role change */
+    pthread_cond_t stepdown_cond;   /* Wake parked workers after demotion */
+    pthread_mutex_t stepdown_mutex; /* Protects the resolution pause and worker status */
     bool stepdown_pause_resolution;
+    bool stepdown_prepare_enabled; /* All workload tables support prepares spanning demotion */
 
     /* Pause worker writes for the step-down checkpoint and role transition. */
     volatile bool stepdown_pause_writes;
@@ -403,6 +404,12 @@ typedef struct {
 } SNAP_OPS;
 
 typedef struct {
+    SAP sap;
+    WT_CURSOR *cursor;
+    WT_ITEM key;
+} STEPDOWN_READER;
+
+typedef struct {
     SNAP_OPS *snap_state_current;
     SNAP_OPS *snap_state_end;
     SNAP_OPS *snap_state_first;
@@ -458,11 +465,10 @@ typedef struct {
     WT_ITEM *lastkey, _lastkey;
 
     bool ignore_prepare;       /* read with ignore_prepare */
-    bool layered_write;        /* Successful row-store layered write in the current transaction */
-    bool other_write;          /* Write outside the set allowed to span step-down */
-    bool stepdown_prepared;    /* Ready for demotion while prepared, protected by stepdown_gate */
-    bool stepdown_commit;      /* Verified follower commit, protected by stepdown_gate */
-    bool stepdown_rollback;    /* Verified follower rollback, protected by stepdown_gate */
+    bool stepdown_write;       /* Recorded write in the current transaction */
+    bool stepdown_prepared;    /* Ready for demotion while prepared, protected by stepdown_mutex */
+    bool stepdown_commit;      /* Verified follower commit, protected by stepdown_mutex */
+    bool stepdown_rollback;    /* Verified follower rollback, protected by stepdown_mutex */
     bool repeatable_reads;     /* if read ops repeatable */
     bool repeatable_wrap;      /* if circular buffer wrapped */
     uint64_t opid;             /* Operation ID */
@@ -525,7 +531,7 @@ void config_single(TABLE *, const char *, bool);
 void create_database(const char *home, WT_CONNECTION **connp);
 void cursor_dump_page(WT_CURSOR *, const char *);
 void disagg_async_stepdown(wt_thread_t *, wt_thread_t *);
-bool disagg_stepdown_resolution_paused(WT_SESSION *);
+bool disagg_stepdown_resolution_paused(void);
 WT_THREAD_RET disagg_stepdown_thread(void *);
 bool disagg_is_mode_switch(void);
 bool disagg_is_multi_node(void);
@@ -555,6 +561,8 @@ wt_timestamp_t snap_repeat_ts_span(void);
 int snap_repeat_txn(TINFO *);
 void snap_repeat_update(TINFO *, bool);
 int snap_stepdown_read(TINFO *, wt_timestamp_t, bool, WT_ITEM *);
+void snap_stepdown_reader_block(TINFO *, STEPDOWN_READER *);
+void snap_stepdown_reader_retry(STEPDOWN_READER *);
 void snap_stepdown_verify(TINFO *, wt_timestamp_t, const WT_ITEM *, int);
 void snap_teardown(TINFO *);
 void snap_track(TINFO *, thread_op);

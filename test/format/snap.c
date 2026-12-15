@@ -604,6 +604,56 @@ __snap_stepdown_write(TINFO *tinfo)
 }
 
 /*
+ * snap_stepdown_reader_block --
+ *     Pin a follower snapshot and confirm the search conflicts before resolution.
+ */
+void
+snap_stepdown_reader_block(TINFO *tinfo, STEPDOWN_READER *reader)
+{
+    SNAP_OPS *snap;
+    TABLE *table;
+    WT_SESSION *session;
+
+    snap = __snap_stepdown_write(tinfo);
+    table = tables[ntables == 0 ? 0 : snap->id];
+    if (snap->op == INSERT)
+        testutil_check(__wt_buf_set(NULL, &reader->key, snap->key.data, snap->key.size));
+    else {
+        key_gen_init(&reader->key);
+        key_gen(table, &reader->key, snap->keyno);
+    }
+
+    wt_wrap_open_session(g.wts_conn, &reader->sap, NULL, NULL, &session);
+    wt_wrap_open_cursor(session, table->uri, NULL, &reader->cursor);
+    wt_wrap_begin_transaction(session, NULL);
+    testutil_check(
+      session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, tinfo->prepare_ts));
+    reader->cursor->set_key(reader->cursor, &reader->key);
+    int ret = reader->cursor->search(reader->cursor);
+    testutil_assertfmt(ret == WT_PREPARE_CONFLICT,
+      "follower search before prepared resolution returned %d, expected WT_PREPARE_CONFLICT", ret);
+}
+
+/*
+ * snap_stepdown_reader_retry --
+ *     Retry the blocked search on the same cursor and snapshot after resolution.
+ */
+void
+snap_stepdown_reader_retry(STEPDOWN_READER *reader)
+{
+    WT_CURSOR *cursor;
+    WT_SESSION *session;
+
+    cursor = reader->cursor;
+    session = cursor->session;
+    cursor->set_key(cursor, &reader->key);
+    testutil_check_error_ok(cursor->search(cursor), WT_NOTFOUND);
+    testutil_check(session->rollback_transaction(session, NULL));
+    wt_wrap_close_session(session);
+    __wt_buf_free(NULL, &reader->key);
+}
+
+/*
  * snap_stepdown_read --
  *     Read an affected key in a fresh follower snapshot without retrying prepare conflicts.
  */

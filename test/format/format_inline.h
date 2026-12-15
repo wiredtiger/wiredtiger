@@ -31,49 +31,78 @@
 #define FORMAT_PREPARE_TIMEOUT 120
 
 /*
+ * __read_op_retry --
+ *     Wait for a prepare conflict unless a worker must drain for step-down.
+ */
+static inline bool
+__read_op_retry(bool worker, const char *name, uint64_t start)
+{
+    uint64_t now;
+
+    /*
+     * The step-down waits for the worker to drain, but the prepared writer cannot resolve until
+     * after demotion.
+     */
+    if (worker && disagg_stepdown_resolution_paused())
+        return (false);
+    __wt_yield();
+    __wt_seconds(NULL, &now);
+    testutil_assertfmt(now < start || now - start < FORMAT_PREPARE_TIMEOUT,
+      "%s: timed out with prepare-conflict", name);
+    return (true);
+}
+
+/*
  * read_op_internal --
- *     Perform a read operation, waiting out prepare conflicts.
+ *     Perform a read operation, retrying prepare conflicts on the same cursor.
  */
 static inline int
 read_op_internal(WT_CURSOR *cursor, read_operation op, int *exactp, bool worker)
 {
     WT_DECL_RET;
-    uint64_t start, now;
-    const char *name = NULL;
+    uint64_t start;
 
-    for (start = 0;;) {
-        switch (op) {
-        case NEXT:
-            ret = cursor->next(cursor);
-            name = "WT_CURSOR.next";
-            break;
-        case PREV:
-            ret = cursor->prev(cursor);
-            name = "WT_CURSOR.prev";
-            break;
-        case SEARCH:
-            ret = cursor->search(cursor);
-            name = "WT_CURSOR.search";
-            break;
-        case SEARCH_NEAR:
-            ret = cursor->search_near(cursor, exactp);
-            name = "WT_CURSOR.search_near";
-            break;
-        }
-        if (ret != WT_PREPARE_CONFLICT)
-            return (ret);
-
-        /* Workers must be able to finish their transactions before demotion. */
-        if (worker && disagg_stepdown_resolution_paused(cursor->session))
-            return (WT_ROLLBACK);
-
-        __wt_seconds(NULL, &now);
-        if (start == 0)
-            start = now;
-        testutil_assertfmt(now < start || now - start < FORMAT_PREPARE_TIMEOUT,
-          "%s: timed out with prepare-conflict", name);
-        __wt_yield();
+    switch (op) {
+    case NEXT:
+        ret = cursor->next(cursor);
+        break;
+    case PREV:
+        ret = cursor->prev(cursor);
+        break;
+    case SEARCH:
+        ret = cursor->search(cursor);
+        break;
+    case SEARCH_NEAR:
+        ret = cursor->search_near(cursor, exactp);
+        break;
     }
+    if (ret != WT_PREPARE_CONFLICT)
+        return (ret);
+
+    __wt_seconds(NULL, &start);
+    switch (op) {
+    case NEXT:
+        while ((ret = cursor->next(cursor)) == WT_PREPARE_CONFLICT)
+            if (!__read_op_retry(worker, "WT_CURSOR.next", start))
+                return (WT_ROLLBACK);
+        break;
+    case PREV:
+        while ((ret = cursor->prev(cursor)) == WT_PREPARE_CONFLICT)
+            if (!__read_op_retry(worker, "WT_CURSOR.prev", start))
+                return (WT_ROLLBACK);
+        break;
+    case SEARCH:
+        while ((ret = cursor->search(cursor)) == WT_PREPARE_CONFLICT)
+            if (!__read_op_retry(worker, "WT_CURSOR.search", start))
+                return (WT_ROLLBACK);
+        break;
+    case SEARCH_NEAR:
+        while ((ret = cursor->search_near(cursor, exactp)) == WT_PREPARE_CONFLICT)
+            if (!__read_op_retry(worker, "WT_CURSOR.search_near", start))
+                return (WT_ROLLBACK);
+        break;
+    }
+    return (ret);
 }
 
 /*

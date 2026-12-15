@@ -399,6 +399,15 @@ operations(u_int ops_seconds, u_int run_current, u_int run_total)
     /* Initialize and start the worker threads. */
     lanes_init();
     tinfo_init();
+    /*
+     * Only prepares that modify row-store layered tables and do not truncate can span demotion.
+     * Async step-down already disables truncate; leave mixed-table runs on the normal drain path.
+     */
+    g.stepdown_prepare_enabled =
+      GV(OPS_PREPARE) && GV(DISAGG_STEPDOWN_ASYNC) && disagg_is_mode_switch();
+    for (i = ntables == 0 ? 0 : 1; g.stepdown_prepare_enabled && i <= ntables; ++i)
+        if (tables[i]->type != ROW || !DATASOURCE(tables[i], "layered"))
+            g.stepdown_prepare_enabled = false;
     trace_msg(session, "%s", "=============== thread ops start");
 
     replay_run_begin(session);
@@ -736,33 +745,24 @@ next_timestamp(WT_SESSION *session)
 }
 
 /*
- * __stepdown_resolution_lock --
- *     Serialize prepared resolution with demotion. Transactions ineligible to span step-down must
- *     resolve before acknowledging the write pause, so they do not take this lock.
+ * __stepdown_wait_to_resolve --
+ *     Report readiness before parking a prepared writer until demotion completes.
  */
 static bool
-__stepdown_resolution_lock(TINFO *tinfo, bool prepared, bool *crossedp)
+__stepdown_wait_to_resolve(TINFO *tinfo, bool prepared)
 {
-    WT_SESSION *session;
-
-    *crossedp = false;
-    if (!prepared || !tinfo->layered_write || tinfo->other_write || !GV(DISAGG_STEPDOWN_ASYNC) ||
-      !disagg_is_mode_switch())
+    if (!prepared || !g.stepdown_prepare_enabled || !tinfo->stepdown_write)
         return (false);
 
-    session = tinfo->session;
-    lock_writelock(session, &g.stepdown_gate);
-    if (g.stepdown_pause_resolution) {
-        /* The worker's cursors have been reset; only prepared resolution remains. */
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    bool crossed = g.stepdown_pause_resolution;
+    if (crossed) {
         tinfo->stepdown_prepared = true;
-        *crossedp = true;
-        lock_writeunlock(session, &g.stepdown_gate);
-        lock_readlock(session, &g.stepdown_lock);
-    } else {
-        lock_readlock(session, &g.stepdown_lock);
-        lock_writeunlock(session, &g.stepdown_gate);
+        while (g.stepdown_pause_resolution)
+            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
     }
-    return (true);
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+    return (crossed);
 }
 
 /*
@@ -772,15 +772,16 @@ __stepdown_resolution_lock(TINFO *tinfo, bool prepared, bool *crossedp)
 static bool
 commit_transaction(TINFO *tinfo, bool prepared)
 {
+    STEPDOWN_READER reader = {0};
     WT_DECL_RET;
     WT_SESSION *session;
     wt_timestamp_t durable_ts, ts;
-    bool crossed, locked;
+    bool crossed;
 
     session = tinfo->session;
 
     tinfo->ignore_prepare = false;
-    locked = __stepdown_resolution_lock(tinfo, prepared, &crossed);
+    crossed = __stepdown_wait_to_resolve(tinfo, prepared);
 
     durable_ts = ts = WT_TS_NONE;
     if (g.transaction_timestamps_config) {
@@ -802,19 +803,20 @@ commit_transaction(TINFO *tinfo, bool prepared)
             testutil_check(
               session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_DURABLE, durable_ts));
 
+        if (crossed)
+            snap_stepdown_reader_block(tinfo, &reader);
         ret = session->commit_transaction(session, NULL);
     } else
         ret = session->commit_transaction(session, NULL);
 
-    if (locked)
-        lock_readunlock(session, &g.stepdown_lock);
-    tinfo->layered_write = tinfo->other_write = false;
+    tinfo->stepdown_write = false;
     if (crossed) {
         testutil_check(ret);
+        snap_stepdown_reader_retry(&reader);
         snap_stepdown_verify(tinfo, ts, NULL, 0);
-        lock_writelock(session, &g.stepdown_gate);
+        testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
         tinfo->stepdown_commit = true;
-        lock_writeunlock(session, &g.stepdown_gate);
+        testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     }
     if (ret == WT_ROLLBACK) {
         ++tinfo->rollback;
@@ -846,18 +848,19 @@ commit_transaction(TINFO *tinfo, bool prepared)
 static void
 rollback_transaction(TINFO *tinfo, bool prepared)
 {
+    STEPDOWN_READER reader = {0};
     WT_ITEM previous = {0};
     WT_SESSION *session;
     uint64_t ts;
     int previous_ret = 0;
-    bool crossed, locked;
+    bool crossed;
 
     session = tinfo->session;
     ts = 0;
 
     ++tinfo->rollback;
     tinfo->ignore_prepare = false;
-    locked = __stepdown_resolution_lock(tinfo, prepared, &crossed);
+    crossed = __stepdown_wait_to_resolve(tinfo, prepared);
 
     if (prepared) {
         if (GV(RUNS_PREDICTABLE_REPLAY))
@@ -870,19 +873,19 @@ rollback_transaction(TINFO *tinfo, bool prepared)
         testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_ROLLBACK, ts));
     }
     if (crossed) {
+        snap_stepdown_reader_block(tinfo, &reader);
         previous_ret = snap_stepdown_read(tinfo, ts, true, &previous);
         testutil_check_error_ok(previous_ret, WT_NOTFOUND);
     }
     testutil_check(session->rollback_transaction(session, NULL));
-    if (locked)
-        lock_readunlock(session, &g.stepdown_lock);
-    tinfo->layered_write = tinfo->other_write = false;
+    tinfo->stepdown_write = false;
     if (crossed) {
+        snap_stepdown_reader_retry(&reader);
         snap_stepdown_verify(tinfo, ts, &previous, previous_ret);
         __wt_buf_free(NULL, &previous);
-        lock_writelock(session, &g.stepdown_gate);
+        testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
         tinfo->stepdown_rollback = true;
-        lock_writeunlock(session, &g.stepdown_gate);
+        testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     }
     replay_rollback(tinfo);
 
@@ -1229,12 +1232,8 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
     /* Track the return, our caller needs it for modify cleanup. */
     tinfo->op_ret = ret;
 
-    if (intxn && ret == 0 && wrote) {
-        if (op != TRUNCATE && table->type == ROW && DATASOURCE(table, "layered"))
-            tinfo->layered_write = true;
-        else
-            tinfo->other_write = true;
-    }
+    if (g.stepdown_prepare_enabled && intxn && ret == 0 && wrote)
+        tinfo->stepdown_write = true;
 
     /*
      * If the cursor is positioned, do a small number of next/prev cursor operations in a random
@@ -1430,7 +1429,7 @@ ops(void *arg)
     table_lock_state_t lock_state;
 
     tinfo = arg;
-    tinfo->layered_write = tinfo->other_write = false;
+    tinfo->stepdown_write = false;
     mirrored_truncate = false;
     prepared = false;
     memset(&lock_state, 0, sizeof(lock_state));
