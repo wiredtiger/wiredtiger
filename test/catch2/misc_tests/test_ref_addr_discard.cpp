@@ -89,7 +89,7 @@ TEST_CASE(
     dhandle_guard guard{session, saved_dhandle};
 
     REQUIRE(__wt_page_alloc(session, WT_PAGE_ROW_INT, 2, true, &root.page, 0) == 0);
-    WT_INTL_INDEX_GET_RELAXED(root.page, pindex);
+    WT_INTL_INDEX_GET_SAFE(root.page, pindex);
     for (uint32_t i = 0; i < pindex->entries; ++i) {
         init_ref_addr(session, pindex->index[i]);
         F_SET(pindex->index[i], WT_REF_FLAG_LEAF);
