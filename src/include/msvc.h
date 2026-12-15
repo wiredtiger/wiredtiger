@@ -285,6 +285,9 @@ __wt_atomic_store_double_relaxed(double *vp, double v)
         *(vp) = (v);                          \
     } while (0)
 
+#define __wt_atomic_load_ptr(vp) (*(vp))
+#define __wt_atomic_store_ptr(vp, v) \
+    (void)_InterlockedExchangePointer((void *volatile *)(vp), (void *)(v))
 #define __wt_atomic_load_ptr_relaxed(vp) (*(vp))
 #define __wt_atomic_store_ptr_relaxed(vp, v) (*(vp) = (v))
 

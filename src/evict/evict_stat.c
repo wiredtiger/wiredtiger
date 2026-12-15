@@ -141,8 +141,10 @@ __wt_evict_cache_stat_walk(WT_SESSION_IMPL *session)
       __wt_atomic_load_uint64_relaxed(&conn->evict->evict_pass_gen));
 
     /* Root page statistics */
-    WT_INTL_INDEX_GET_SAFE(btree->root.page, root_idx);
+    WT_ENTER_PAGE_INDEX(session);
+    WT_INTL_INDEX_GET(session, btree->root.page, root_idx);
     WT_STAT_DSRC_SET(session, cache_state_root_entries, root_idx->entries);
+    WT_LEAVE_PAGE_INDEX(session);
     WT_STAT_DSRC_SET(session, cache_state_root_size,
       __wt_atomic_load_size_relaxed(&btree->root.page->memory_footprint));
 

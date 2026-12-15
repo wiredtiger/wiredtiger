@@ -3020,7 +3020,7 @@ __wt_bulk_init(WT_SESSION_IMPL *session, WT_CURSOR_BULK *cbulk)
      * Get a reference to the empty leaf page; we have exclusive access so we can take a copy of the
      * page, confident the parent won't split.
      */
-    WT_INTL_INDEX_GET_SAFE(btree->root.page, pindex);
+    WT_INTL_INDEX_GET_RELAXED(btree->root.page, pindex);
     cbulk->ref = pindex->index[0];
     cbulk->leaf = cbulk->ref->page;
 
