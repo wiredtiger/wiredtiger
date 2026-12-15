@@ -115,7 +115,7 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
      * structure, otherwise, the address has already been instantiated, replace the cookie.
      *
      * Read the home page once and before the address, with an acquire read: the off-page test and
-     * the cell it selects have to agree. See __wt_ref_addr_copy.
+     * the cell it selects have to agree.
      *
      * The ref is locked, so only a split of the parent can change the address, instantiating it.
      * The acquire read of the address pairs with that swap, making the instantiated address safe to

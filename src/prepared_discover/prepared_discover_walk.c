@@ -326,7 +326,7 @@ __prepared_discover_tree_walk_skip(
 
     WT_UNUSED(context);
     WT_UNUSED(visible_all);
-    /* Read the home page before the address, with an acquire read. See __wt_ref_addr_copy. */
+    /* Read the home page before the address, with an acquire read, so the two agree. */
     home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
     addr = __wt_atomic_load_ptr(&ref->addr);
 
