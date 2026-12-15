@@ -89,13 +89,8 @@ class test_prefetch05_disagg(wttest.WiredTigerTestCase):
             self.session.create(f'layered:{self.test_name}_{i}',
                 'key_format=S,value_format=S,block_manager=disagg,app_metadata=' + 'm' * 1000)
         self.session.checkpoint()
-        (checkpoint_meta, checkpoint_lsn) = self.disagg_get_checkpoint_install()
-
-        # Step down before closing so WiredTiger skips the shutdown checkpoint.
-        self.conn.reconfigure('disaggregated=(role="follower")')
         self.close_conn()
 
         self.open_conn(config='statistics=(all),verify_metadata=true,'
-            f'disaggregated=(role="follower",checkpoint_meta="{checkpoint_meta}",'
-            f'checkpoint_lsn={checkpoint_lsn}),prefetch=(available=true,default=true)')
+            'disaggregated=(role="leader"),prefetch=(available=true,default=true)')
         check_startup_prefetch(self)
