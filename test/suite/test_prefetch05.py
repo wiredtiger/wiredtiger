@@ -34,8 +34,7 @@ from wtscenario import make_scenarios
 
 # Startup verification with verify_metadata=true reads whole btrees on an internal session.
 def check_startup_prefetch(test):
-    test.assertStatGreaterSoon(stat.conn.prefetch_skipped_internal_session, 0)
-    test.assertEqual(test.get_stat(stat.conn.prefetch_pages_read), 0)
+    test.assertStatGreaterSoon(stat.conn.prefetch_pages_read, 0)
 
 class test_prefetch05(wttest.WiredTigerTestCase):
     conn_config = 'statistics=(all)'
