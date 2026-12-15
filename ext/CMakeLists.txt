@@ -13,17 +13,17 @@ add_subdirectory(collators/revint)
 # Build the encryptor extensions.
 add_subdirectory(encryptors/nop)
 
+# Build the page log extensions.
+if(ENABLE_PALITE)
+    add_subdirectory(page_log/palite)
+endif()
+
 # We currently don't support these tests extensions on non-POSIX systems since they are designed around the
 # existence of POSIX utilities or certain system headers e.g Linux signals.
 if(WT_POSIX)
     # Build the encryptor extensions.
     add_subdirectory(encryptors/rotn)
     add_subdirectory(encryptors/sodium)
-
-    # Build the page log extensions.
-    if(ENABLE_PALITE)
-        add_subdirectory(page_log/palite)
-    endif()
 
     # Build the test extensions.
     add_subdirectory(test/fail_fs)
