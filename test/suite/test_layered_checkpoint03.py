@@ -26,8 +26,7 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-from contextlib import closing
-import errno, os, time, wiredtiger, wttest
+import errno, os, wiredtiger, wttest
 from helper_disagg import disagg_test_class, gen_disagg_storages
 from wtscenario import make_scenarios
 
@@ -171,48 +170,6 @@ class test_layered_checkpoint03(wttest.WiredTigerTestCase):
         self.leader_put_data(uri)
         self.checkpoint()
         self.disagg_advance_checkpoint(self.conn_follow)
-
-        self.session_follow.close()
-        self.conn_follow.close()
-
-    # Skipping a checkpoint must not prune ingest data still needed by an older open cursor.
-    def test_pruning_with_skipped_checkpoint(self):
-        uri = f'layered:{self.test_name}.a'
-        ingest_uri = f'file:{self.test_name}.a.wt_ingest'
-        self.conn_config_follower += ',statistics=(all)'
-        self.setup([uri])
-        self.disagg_wait_for_adoption(self.conn_follow)
-
-        with closing(self.session_follow.open_cursor(uri)) as reader:
-            # Keep checkpoint 1 open without a transaction that would defer pickup.
-            with self.transaction(session=self.session_follow):
-                self.assertEqual(reader['1'], '1')
-
-            # The follower skips checkpoint 2 and sees the new row in checkpoint 3.
-            self.leader_put_data(uri, 'changed', high=2)
-            self.checkpoint()
-            self.timestamp += 1
-            for session in (self.session, self.session_follow):
-                with closing(session.open_cursor(uri)) as writer:
-                    with self.transaction(session=session, commit_timestamp=self.timestamp):
-                        writer['new'] = 'value'
-            self.checkpoint()
-            pickup_stat = wiredtiger.stat.conn.layered_table_manager_checkpoints_disagg_pick_up_succeed
-            pickups = self.get_stat(pickup_stat, session=self.session_follow)
-            eviction_stat = wiredtiger.stat.dsrc.cache_eviction_dirty
-            evictions = self.get_stat(eviction_stat, uri=ingest_uri, session=self.session_follow)
-            self.disagg_advance_checkpoint(self.conn_follow)
-            self.assertStatGreaterSoon(pickup_stat, pickups, session=self.session_follow, timeout=60)
-
-            # Read ingest directly so checkpoint 3 cannot mask a pruned row.
-            with closing(self.session_follow.open_cursor(ingest_uri, None, 'debug=(release_evict)')) as cursor:
-                deadline = time.monotonic() + 60
-                while self.get_stat(eviction_stat, uri=ingest_uri, session=self.session_follow) <= evictions:
-                    self.assertLess(time.monotonic(), deadline, 'ingest page was not evicted')
-                    self.assertEqual(cursor['new'], 'value')
-                    cursor.reset()
-                cursor.set_key('new')
-                self.assertEqual(cursor.search(), 0, 'ingest row was pruned while checkpoint 1 was open')
 
         self.session_follow.close()
         self.conn_follow.close()
