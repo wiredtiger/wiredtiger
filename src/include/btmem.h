@@ -726,11 +726,12 @@ struct __wt_page {
  * see the old index.
  *
  * A reader that excludes splits of the page, because the page is locked for splitting or being
- * created or destroyed, reads with a relaxed load.
+ * created or destroyed, needs no split generation. It reads with an acquire load for the address
+ * dependency on the index contents.
  */
 #define WT_INTL_INDEX_GET_SAFE(page, pindex)                              \
     do {                                                                  \
-        (pindex) = __wt_atomic_load_ptr_relaxed(&(page)->u.intl.__index); \
+        (pindex) = __wt_atomic_load_ptr_acquire(&(page)->u.intl.__index); \
     } while (0)
 #define WT_INTL_INDEX_GET(session, page, pindex)                          \
     do {                                                                  \
