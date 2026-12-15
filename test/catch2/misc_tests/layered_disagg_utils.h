@@ -23,7 +23,7 @@ layered_disagg_build_cfg(const std::string &role)
 {
     std::string cfg;
     cfg += "create,statistics=(all),";
-    cfg += "extensions=[./ext/page_log/palite/libwiredtiger_palite.so],";
+    cfg += "extensions=[\"" PALITE_EXTENSION "\"],";
     cfg += std::string("disaggregated=(role=") + role + ",page_log=palite)";
     return cfg;
 }

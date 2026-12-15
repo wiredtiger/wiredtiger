@@ -7734,6 +7734,7 @@ buildvariants:
     - name: ".unit_test"
     - name: fops
     - name: catch2-test
+    - name: catch2-assertions
 
 - <<: *mac_test_template
   name: macos-15-arm64

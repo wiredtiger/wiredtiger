@@ -6,8 +6,7 @@
  * See the file LICENSE for redistribution information.
  */
 
-#ifndef _WIN32
-
+#include <filesystem>
 #include <string>
 
 #include <catch2/catch.hpp>
@@ -105,9 +104,12 @@ check_prune_timestamps(connection_wrapper &conn_wrap, wt_timestamp_t expected)
 TEST_CASE("Layered follower: checkpoint pickup advances the prune timestamp of every ingest table",
   "[layered_ingest_prune_walk]")
 {
-    testutil_system("rm -rf %s %s && mkdir -p %s/kv_home %s && ln -s ../%s/kv_home %s/kv_home",
-      LEADER_HOME.c_str(), FOLLOWER_HOME.c_str(), LEADER_HOME.c_str(), FOLLOWER_HOME.c_str(),
-      LEADER_HOME.c_str(), FOLLOWER_HOME.c_str());
+    std::filesystem::remove_all(LEADER_HOME);
+    std::filesystem::remove_all(FOLLOWER_HOME);
+    std::filesystem::create_directory(LEADER_HOME);
+    std::filesystem::create_directory(FOLLOWER_HOME);
+    std::filesystem::create_directory_symlink(
+      std::filesystem::absolute(LEADER_HOME) / "kv_home", FOLLOWER_HOME + "/kv_home");
 
     connection_wrapper conn_leader_wrap(LEADER_HOME, layered_disagg_build_cfg("leader").c_str());
     WT_CONNECTION *conn_leader = conn_leader_wrap.get_wt_connection();
@@ -137,5 +139,3 @@ TEST_CASE("Layered follower: checkpoint pickup advances the prune timestamp of e
     layered_disagg_pickup_latest_checkpoint(conn_follow, session_follow);
     check_prune_timestamps(conn_follow_wrap, 0x20);
 }
-
-#endif /* !_WIN32 */
