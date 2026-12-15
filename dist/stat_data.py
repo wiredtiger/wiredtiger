@@ -172,6 +172,10 @@ class TxnStat(Stat):
     prefix = 'transaction'
     def __init__(self, name, desc, flags='', otel_type='otel_none'):
         Stat.__init__(self, name, TxnStat.prefix, desc, flags, otel_type)
+class VerifyStat(Stat):
+    prefix = 'verify'
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, VerifyStat.prefix, desc, flags, otel_type)
 class YieldStat(Stat):
     prefix = 'thread-yield'
     def __init__(self, name, desc, flags='', otel_type='otel_none'):
@@ -1068,6 +1072,13 @@ conn_stats = [
     TxnStat('txn_walk_sessions', 'transaction walk of concurrent sessions'),
 
     ##########################################
+    # Verify statistics
+    ##########################################
+    VerifyStat('verify_dsk_image_time', 'verify disk image time (usecs)'),
+    VerifyStat('verify_hs_time', 'history store verify time (usecs)'),
+    VerifyStat('verify_row_key_order_time', 'verify row key order time (usecs)'),
+
+    ##########################################
     # Yield statistics
     ##########################################
     YieldStat('application_cache_interruptible_ops', 'application thread operations waiting for interruptible cache eviction'),
@@ -1405,6 +1416,8 @@ conn_dsrc_stats = [
     CacheStat('cache_read_leaf_delta', 'number of leaf pages read that had deltas attached'),
     CacheStat('cache_read_overflow', 'overflow pages read into cache'),
     CacheStat('cache_read_restored_tombstone_bytes', 'size of tombstones restored when reading a page'),
+    CacheStat('cache_read_trimmed', 'pages read into cache whose read buffer was trimmed to the page size'),
+    CacheStat('cache_read_trimmed_bytes', 'bytes released by trimming page read buffers', 'size'),
     CacheStat('cache_reverse_splits', 'reverse splits performed'),
     CacheStat('cache_reverse_splits_skipped_vlcs', 'reverse splits skipped because of VLCS namespace gap restrictions'),
     CacheStat('cache_scrub_restore', 'reconciled pages scrubbed and added back to the cache clean'),

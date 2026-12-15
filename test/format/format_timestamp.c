@@ -209,9 +209,7 @@ timestamp_once_internal(WT_SESSION *session, bool allow_lag, bool final, uint32_
       LF_ISSET(TIMESTAMP_OLDEST) ? oldest_timestamp : g.oldest_timestamp, stable_timestamp_str,
       LF_ISSET(TIMESTAMP_STABLE) ? stable_timestamp : g.stable_timestamp);
 
-    lock_writelock(session, &g.prepare_commit_lock);
     testutil_check(conn->set_timestamp(conn, buf));
-    lock_writeunlock(session, &g.prepare_commit_lock);
 
     if (LF_ISSET(TIMESTAMP_OLDEST))
         g.oldest_timestamp = oldest_timestamp;
