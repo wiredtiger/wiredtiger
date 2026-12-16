@@ -174,8 +174,8 @@ tinfo_init(void)
         tinfo->search = 0;
         tinfo->truncate = 0;
         tinfo->update = 0;
-        tinfo->stepdown_prepared = tinfo->stepdown_commit = tinfo->stepdown_rollback = false;
-        tinfo->stepdown_pre_notify = tinfo->stepdown_leader_done = false;
+        tinfo->stepdown_resolution = STEPDOWN_RESOLVE_NONE;
+        tinfo->stepdown_outcome = STEPDOWN_OUTCOME_NONE;
 
         tinfo->session = NULL;
         memset(tinfo->cursors, 0, WT_MAX(ntables, 1) * sizeof(tinfo->cursors[0]));
@@ -554,30 +554,33 @@ operations(u_int ops_seconds, u_int run_current, u_int run_total)
     /* Wait for the special-purpose threads. */
     g.workers_finished = true;
     if (GV(DISAGG_STEPDOWN_ASYNC) && stepdown_triggered) {
-        u_int commits, leader, pre_notify_commits, pre_notify_rollbacks, prepared, rollbacks;
+        u_int commits[4] = {0}, rollbacks[4] = {0};
 
         testutil_check(__wt_thread_join(NULL, &stepdown_tid));
-        commits = leader = pre_notify_commits = pre_notify_rollbacks = prepared = rollbacks = 0;
         for (i = 0; i < GV(RUNS_THREADS); ++i) {
             tinfo = tinfo_list[i];
-            commits += tinfo->stepdown_commit;
-            leader += tinfo->stepdown_leader_done;
-            prepared += tinfo->stepdown_prepared;
-            rollbacks += tinfo->stepdown_rollback;
-            pre_notify_commits += tinfo->stepdown_pre_notify && tinfo->stepdown_commit;
-            pre_notify_rollbacks += tinfo->stepdown_pre_notify && tinfo->stepdown_rollback;
+            if (tinfo->stepdown_outcome == STEPDOWN_OUTCOME_COMMIT)
+                ++commits[tinfo->stepdown_resolution];
+            else if (tinfo->stepdown_outcome == STEPDOWN_OUTCOME_ROLLBACK)
+                ++rollbacks[tinfo->stepdown_resolution];
         }
-        testutil_assert(commits + rollbacks == prepared);
         if (g.stepdown_prepare_enabled) {
-            testutil_assert(
-              leader + pre_notify_commits + pre_notify_rollbacks == g.stepdown_pre_notify);
-            track_msg(
-              "[stepdown] pre-notification prepares resolved: %u on leader, "
-              "%u commits and %u rollbacks on follower",
-              leader, pre_notify_commits, pre_notify_rollbacks);
+            testutil_assert(commits[STEPDOWN_RESOLVE_LEADER] + rollbacks[STEPDOWN_RESOLVE_LEADER] +
+                commits[STEPDOWN_RESOLVE_FOLLOWER_EARLY] +
+                rollbacks[STEPDOWN_RESOLVE_FOLLOWER_EARLY] ==
+              g.stepdown_pre_notify);
+            /* Print under quiet so CI logs show which paths ran. */
+            printf(
+              "%s: [stepdown] prepared before the timestamp: %u commits, %u rollbacks on the "
+              "leader; %u commits, %u rollbacks on the follower\n",
+              progname, commits[STEPDOWN_RESOLVE_LEADER], rollbacks[STEPDOWN_RESOLVE_LEADER],
+              commits[STEPDOWN_RESOLVE_FOLLOWER_EARLY], rollbacks[STEPDOWN_RESOLVE_FOLLOWER_EARLY]);
+            printf(
+              "%s: [stepdown] prepared after the timestamp: %u commits, %u rollbacks on the "
+              "follower\n",
+              progname, commits[STEPDOWN_RESOLVE_FOLLOWER], rollbacks[STEPDOWN_RESOLVE_FOLLOWER]);
+            fflush(stdout);
         }
-        track_msg("[stepdown] resolved on follower: %u prepared commits, %u prepared rollbacks",
-          commits, rollbacks);
     }
     if (g.transaction_timestamps_config && !stepdown_triggered)
         testutil_check(__wt_thread_join(NULL, &timestamp_tid));
@@ -748,47 +751,65 @@ next_timestamp(WT_SESSION *session)
     return (ts);
 }
 
-typedef enum {
-    PREPARED_RESOLVE_NORMALLY,
-    PREPARED_RESOLVE_AFTER_NOTIFICATION,
-    PREPARED_RESOLVE_AFTER_DEMOTION
-} prepared_resolution_t;
-
 /*
- * __stepdown_wait_to_resolve --
- *     Park a prepared writer and report which side of reconfigure it will resolve on.
+ * __stepdown_resolution --
+ *     Decide which side of the step-down a prepared writer resolves on and register it.
  */
-static prepared_resolution_t
-__stepdown_wait_to_resolve(TINFO *tinfo, bool prepared)
+static stepdown_resolution_t
+__stepdown_resolution(TINFO *tinfo, bool prepared)
 {
-    prepared_resolution_t resolution;
+    stepdown_resolution_t resolution;
 
+    /* A worker takes at most one path per run so its recorded outcome survives to the summary. */
     if (!prepared || !g.stepdown_prepare_enabled || !tinfo->stepdown_write ||
-      tinfo->repeatable_wrap)
-        return (PREPARED_RESOLVE_NORMALLY);
+      tinfo->repeatable_wrap || tinfo->stepdown_resolution != STEPDOWN_RESOLVE_NONE)
+        return (STEPDOWN_RESOLVE_NONE);
 
-    resolution = PREPARED_RESOLVE_NORMALLY;
+    resolution = STEPDOWN_RESOLVE_NONE;
     testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
     /*
      * Reserve the first pre-notification prepare for the follower and a second for the leader.
      * Other workers can keep writing until the final pause.
      */
-    if (g.stepdown_phase == STEPDOWN_CAPTURE && g.stepdown_pre_notify < WT_MIN(2, GV(RUNS_THREADS)))
-        resolution = ++g.stepdown_pre_notify == 1 ? PREPARED_RESOLVE_AFTER_DEMOTION :
-                                                    PREPARED_RESOLVE_AFTER_NOTIFICATION;
+    if (g.stepdown_phase == STEPDOWN_CAPTURE &&
+      g.stepdown_pre_notify < disagg_stepdown_capture_limit())
+        resolution =
+          ++g.stepdown_pre_notify == 1 ? STEPDOWN_RESOLVE_FOLLOWER_EARLY : STEPDOWN_RESOLVE_LEADER;
     else if (g.stepdown_phase == STEPDOWN_PAUSE)
-        resolution = PREPARED_RESOLVE_AFTER_DEMOTION;
-
-    if (resolution == PREPARED_RESOLVE_AFTER_DEMOTION) {
-        tinfo->stepdown_pre_notify = g.stepdown_phase == STEPDOWN_CAPTURE;
-        tinfo->stepdown_prepared = true;
-        while (g.stepdown_phase != STEPDOWN_FOLLOWER)
-            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
-    } else if (resolution == PREPARED_RESOLVE_AFTER_NOTIFICATION)
-        while (g.stepdown_phase == STEPDOWN_CAPTURE || g.stepdown_phase == STEPDOWN_NOTIFY)
-            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
+        resolution = STEPDOWN_RESOLVE_FOLLOWER;
+    if (resolution != STEPDOWN_RESOLVE_NONE)
+        tinfo->stepdown_resolution = resolution;
     testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     return (resolution);
+}
+
+/*
+ * __stepdown_wait --
+ *     Park a prepared writer until its side of the step-down is reached.
+ */
+static void
+__stepdown_wait(stepdown_resolution_t resolution)
+{
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    if (STEPDOWN_RESOLVES_ON_FOLLOWER(resolution))
+        while (g.stepdown_phase != STEPDOWN_FOLLOWER)
+            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
+    else
+        while (g.stepdown_phase == STEPDOWN_CAPTURE)
+            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+}
+
+/*
+ * __stepdown_resolved --
+ *     Publish a verified resolution.
+ */
+static void
+__stepdown_resolved(TINFO *tinfo, stepdown_outcome_t outcome)
+{
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    tinfo->stepdown_outcome = outcome;
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
 }
 
 /*
@@ -802,19 +823,24 @@ commit_transaction(TINFO *tinfo, bool prepared)
     WT_DECL_RET;
     WT_SESSION *session;
     wt_timestamp_t durable_ts, ts;
-    prepared_resolution_t resolution;
+    stepdown_resolution_t resolution;
 
     memset(&reader, 0, sizeof(reader));
     session = tinfo->session;
 
     tinfo->ignore_prepare = false;
-    resolution = __stepdown_wait_to_resolve(tinfo, prepared);
+    resolution = __stepdown_resolution(tinfo, prepared);
+    if (resolution != STEPDOWN_RESOLVE_NONE) {
+        /* The reader begins before the step-down and must still see the conflict after it. */
+        snap_stepdown_reader_open(tinfo, &reader);
+        __stepdown_wait(resolution);
+    }
 
     durable_ts = ts = WT_TS_NONE;
     if (g.transaction_timestamps_config) {
         if (GV(RUNS_PREDICTABLE_REPLAY))
             durable_ts = ts = replay_commit_ts(tinfo);
-        else if (resolution != PREPARED_RESOLVE_NORMALLY)
+        else if (resolution != STEPDOWN_RESOLVE_NONE)
             durable_ts = ts = next_timestamp(session);
         else if (prepared && rng(&tinfo->data_rnd) % 10 == 0)
             /* Stable stays below the worker's previous commit while this transaction is active. */
@@ -830,20 +856,19 @@ commit_transaction(TINFO *tinfo, bool prepared)
             testutil_check(
               session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_DURABLE, durable_ts));
 
-        if (resolution == PREPARED_RESOLVE_AFTER_DEMOTION)
-            snap_stepdown_reader_block(tinfo, &reader, ts, false);
+        if (resolution != STEPDOWN_RESOLVE_NONE)
+            snap_stepdown_reader_block(tinfo, &reader, STEPDOWN_RESOLVES_ON_FOLLOWER(resolution));
         ret = session->commit_transaction(session, NULL);
     } else
         ret = session->commit_transaction(session, NULL);
 
     tinfo->stepdown_write = false;
-    if (resolution != PREPARED_RESOLVE_NORMALLY)
+    if (resolution != STEPDOWN_RESOLVE_NONE) {
         testutil_check(ret);
-    if (resolution == PREPARED_RESOLVE_AFTER_DEMOTION) {
-        snap_stepdown_verify(&reader, ts, true);
-        testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-        tinfo->stepdown_commit = true;
-        testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+        /* Publish the commit before verifying so concurrent resolutions can read past it. */
+        __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
+        snap_stepdown_verify(tinfo, &reader, ts, true);
+        __stepdown_resolved(tinfo, STEPDOWN_OUTCOME_COMMIT);
     }
     if (ret == WT_ROLLBACK) {
         ++tinfo->rollback;
@@ -861,10 +886,6 @@ commit_transaction(TINFO *tinfo, bool prepared)
      */
     __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
 
-    if (resolution == PREPARED_RESOLVE_AFTER_NOTIFICATION) {
-        tinfo->stepdown_leader_done = true;
-        track_msg("[stepdown] pre-notification prepare committed on leader");
-    }
     trace_uri_op(tinfo, NULL,
       "commit read-ts=%" PRIu64 ", commit-ts=%" PRIu64 ", durable-ts=%" PRIu64, tinfo->read_ts, ts,
       durable_ts);
@@ -882,7 +903,7 @@ rollback_transaction(TINFO *tinfo, bool prepared)
     STEPDOWN_READER reader;
     WT_SESSION *session;
     uint64_t ts;
-    prepared_resolution_t resolution;
+    stepdown_resolution_t resolution;
 
     memset(&reader, 0, sizeof(reader));
     session = tinfo->session;
@@ -890,30 +911,31 @@ rollback_transaction(TINFO *tinfo, bool prepared)
 
     ++tinfo->rollback;
     tinfo->ignore_prepare = false;
-    resolution = __stepdown_wait_to_resolve(tinfo, prepared);
+    resolution = __stepdown_resolution(tinfo, prepared);
+    if (resolution != STEPDOWN_RESOLVE_NONE) {
+        snap_stepdown_reader_open(tinfo, &reader);
+        __stepdown_wait(resolution);
+    }
 
     if (prepared) {
         if (GV(RUNS_PREDICTABLE_REPLAY))
             ts = replay_rollback_ts(tinfo);
-        else if (resolution == PREPARED_RESOLVE_NORMALLY && rng(&tinfo->data_rnd) % 10 == 0)
+        else if (resolution == STEPDOWN_RESOLVE_NONE && rng(&tinfo->data_rnd) % 10 == 0)
             ts = tinfo->prepare_ts;
         else
             ts = next_timestamp(session);
 
         testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_ROLLBACK, ts));
     }
-    if (resolution == PREPARED_RESOLVE_AFTER_DEMOTION)
-        snap_stepdown_reader_block(tinfo, &reader, ts, true);
+    if (resolution != STEPDOWN_RESOLVE_NONE)
+        snap_stepdown_reader_block(tinfo, &reader, STEPDOWN_RESOLVES_ON_FOLLOWER(resolution));
     testutil_check(session->rollback_transaction(session, NULL));
     tinfo->stepdown_write = false;
-    if (resolution == PREPARED_RESOLVE_AFTER_DEMOTION) {
-        snap_stepdown_verify(&reader, ts, false);
-        testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-        tinfo->stepdown_rollback = true;
-        testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-    } else if (resolution == PREPARED_RESOLVE_AFTER_NOTIFICATION) {
-        tinfo->stepdown_leader_done = true;
-        track_msg("[stepdown] pre-notification prepare rolled back on leader");
+    if (resolution != STEPDOWN_RESOLVE_NONE) {
+        /* The rollback timestamp is no longer in use; publish it so other resolutions proceed. */
+        __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
+        snap_stepdown_verify(tinfo, &reader, ts, false);
+        __stepdown_resolved(tinfo, STEPDOWN_OUTCOME_ROLLBACK);
     }
     replay_rollback(tinfo);
 
@@ -1640,8 +1662,8 @@ rollback_retry:
          * Select an operation: updates cannot happen at lower isolation levels or with
          * ignore_prepare and modify must be in an explicit transaction.
          *
-         * While pause_writes is set, run read-only: new dirty pages would compete with a concurrent
-         * checkpoint for cache.
+         * While pause_writes is set, run read-only: writers must not span the step-down
+         * reconfiguration.
          */
         op = READ;
         if (!pause_writes && (iso_level == ISOLATION_IMPLICIT || iso_level == ISOLATION_SNAPSHOT) &&

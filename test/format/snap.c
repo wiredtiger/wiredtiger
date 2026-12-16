@@ -665,39 +665,97 @@ __snap_stepdown_search(WT_CURSOR *cursor, const WT_ITEM *key, WT_ITEM *valuep)
 }
 
 /*
- * snap_stepdown_reader_block --
- *     Check each key for a prepare conflict and keep one cursor for a same-snapshot retry.
+ * __snap_stepdown_expect --
+ *     Check a search result and value against the expected state of a recorded key.
+ */
+static void
+__snap_stepdown_expect(const struct stepdown_write *write, const char *when, int ret,
+  const WT_ITEM *value, int expected_ret, const WT_ITEM *expected)
+{
+    testutil_assertfmt(ret == expected_ret, "%s: %s key %" PRIu64 " returned %d, expected %d", when,
+      write->table->uri, write->snap->keyno, ret, expected_ret);
+    if (ret == 0)
+        testutil_assertfmt(value->size == expected->size &&
+            (value->size == 0 || memcmp(value->data, expected->data, value->size) == 0),
+          "%s: wrong value for %s key %" PRIu64, when, write->table->uri, write->snap->keyno);
+}
+
+/*
+ * __snap_stepdown_wait_readable --
+ *     Wait until no other worker can still commit at or below the timestamp to be read.
+ */
+static void
+__snap_stepdown_wait_readable(TINFO *tinfo, wt_timestamp_t ts)
+{
+    uint64_t now, start;
+
+    __wt_seconds(NULL, &start);
+    while (timestamp_minimum_committed_others(tinfo) < ts) {
+        __wt_yield();
+        __wt_seconds(NULL, &now);
+        testutil_assertfmt(now < start || now - start < FORMAT_PREPARE_TIMEOUT,
+          "timed out waiting to read at %" PRIu64 " after prepared resolution", ts);
+    }
+}
+
+/*
+ * snap_stepdown_reader_open --
+ *     Start a reader before the prepared writer parks; the read timestamp is set once it is safe.
  */
 void
-snap_stepdown_reader_block(TINFO *tinfo, STEPDOWN_READER *reader, wt_timestamp_t ts, bool rollback)
+snap_stepdown_reader_open(TINFO *tinfo, STEPDOWN_READER *reader)
+{
+    WT_SESSION *session;
+
+    __snap_stepdown_collect(tinfo, reader);
+    reader->prepare_ts = tinfo->prepare_ts;
+    wt_wrap_open_session(g.wts_conn, &reader->sap, NULL, NULL, &session);
+    wt_wrap_begin_transaction(session, NULL);
+    wt_wrap_open_cursor(session, reader->writes[0].table->uri, NULL, &reader->cursor);
+}
+
+/*
+ * snap_stepdown_reader_block --
+ *     Check every key for a prepare conflict, record each pre-image and, on the follower, check
+ *     that a write to a prepared key rolls back. All reads are at the prepare timestamp.
+ */
+void
+snap_stepdown_reader_block(TINFO *tinfo, STEPDOWN_READER *reader, bool follower)
 {
     struct stepdown_write *write;
     SAP sap;
     WT_CURSOR *cursor;
+    WT_ITEM probe;
     WT_SESSION *session;
+    wt_timestamp_t ts;
     int ret;
 
-    __snap_stepdown_collect(tinfo, reader);
-    wt_wrap_open_session(g.wts_conn, &reader->sap, NULL, NULL, &session);
-    wt_wrap_begin_transaction(session, NULL);
-    testutil_check(
-      session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, tinfo->prepare_ts));
+    /*
+     * On the leader, unrelated writers may still be committing below the prepare timestamp. On the
+     * follower every earlier commit drained before the role change, and waiting here would deadlock
+     * with the other parked resolutions.
+     */
+    ts = reader->prepare_ts;
+    if (!follower)
+        __snap_stepdown_wait_readable(tinfo, ts);
+    session = reader->cursor->session;
+    testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, ts));
     for (size_t i = 0; i < reader->write_count; ++i) {
         write = &reader->writes[i];
-        wt_wrap_open_cursor(session, write->table->uri, NULL, &cursor);
+        if (i == 0)
+            cursor = reader->cursor;
+        else
+            wt_wrap_open_cursor(session, write->table->uri, NULL, &cursor);
         ret = __snap_stepdown_search(cursor, &write->key, NULL);
         testutil_assertfmt(ret == WT_PREPARE_CONFLICT,
-          "follower search before prepared resolution: %s key %" PRIu64
+          "read before prepared resolution: %s key %" PRIu64
           " returned %d, expected WT_PREPARE_CONFLICT",
           write->table->uri, write->snap->keyno, ret);
-        if (i == 0)
-            reader->cursor = cursor;
-        else
+        if (i != 0)
             testutil_check(cursor->close(cursor));
     }
 
-    if (!rollback)
-        return;
+    /* No other writer can commit a prepared key, so the pre-image holds through the resolution. */
     memset(&sap, 0, sizeof(sap));
     wt_wrap_open_session(g.wts_conn, &sap, NULL, NULL, &session);
     wt_wrap_begin_transaction(session, "ignore_prepare=true");
@@ -711,46 +769,67 @@ snap_stepdown_reader_block(TINFO *tinfo, STEPDOWN_READER *reader, wt_timestamp_t
     }
     testutil_check(session->rollback_transaction(session, NULL));
     wt_wrap_close_session(session);
+
+    if (!follower)
+        return;
+    /* A read timestamp makes the follower's ingest write probe the stable constituent as well. */
+    memset(&sap, 0, sizeof(sap));
+    wt_wrap_open_session(g.wts_conn, &sap, NULL, NULL, &session);
+    wt_wrap_begin_transaction(session, NULL);
+    testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, ts));
+    write = &reader->writes[0];
+    WT_CLEAR(probe);
+    probe.data = "stepdown";
+    probe.size = strlen("stepdown");
+    wt_wrap_open_cursor(session, write->table->uri, NULL, &cursor);
+    cursor->set_key(cursor, &write->key);
+    cursor->set_value(cursor, &probe);
+    ret = cursor->update(cursor);
+    testutil_assertfmt(ret == WT_ROLLBACK,
+      "follower write before prepared resolution: %s key %" PRIu64 " returned %d, expected %d",
+      write->table->uri, write->snap->keyno, ret, WT_ROLLBACK);
+    testutil_check(cursor->close(cursor));
+    testutil_check(session->rollback_transaction(session, NULL));
+    wt_wrap_close_session(session);
 }
 
 /*
  * snap_stepdown_verify --
- *     Retry on the original cursor, then verify every key in a fresh follower snapshot.
+ *     Retry on the pinned reader, then verify every key in a fresh snapshot at the resolution
+ *     timestamp.
  */
 void
-snap_stepdown_verify(STEPDOWN_READER *reader, wt_timestamp_t ts, bool committed)
+snap_stepdown_verify(TINFO *tinfo, STEPDOWN_READER *reader, wt_timestamp_t ts, bool committed)
 {
     struct stepdown_write *write;
     WT_CURSOR *cursor;
     WT_ITEM value = {0};
     WT_SESSION *session;
-    const WT_ITEM *expected;
-    int expected_ret, ret;
+    int ret;
 
+    /* The reader is pinned below the resolution, so it sees the pre-image either way. */
+    write = &reader->writes[0];
     cursor = reader->cursor;
     session = cursor->session;
-    ret = __snap_stepdown_search(cursor, &reader->writes[0].key, NULL);
-    testutil_check_error_ok(ret, WT_NOTFOUND);
+    ret = __snap_stepdown_search(cursor, &write->key, &value);
+    __snap_stepdown_expect(write, "pinned read after prepared resolution", ret, &value,
+      write->previous_ret, &write->previous);
     testutil_check(session->rollback_transaction(session, NULL));
     testutil_check(cursor->close(cursor));
 
+    __snap_stepdown_wait_readable(tinfo, ts);
     wt_wrap_begin_transaction(session, NULL);
     testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, ts));
     for (size_t i = 0; i < reader->write_count; ++i) {
         write = &reader->writes[i];
-        expected = committed ? &write->snap->value : &write->previous;
-        expected_ret =
-          committed ? (write->snap->op == REMOVE ? WT_NOTFOUND : 0) : write->previous_ret;
         wt_wrap_open_cursor(session, write->table->uri, NULL, &cursor);
         ret = __snap_stepdown_search(cursor, &write->key, &value);
-        testutil_assertfmt(ret == expected_ret,
-          "follower read after prepared resolution: %s key %" PRIu64 " returned %d, expected %d",
-          write->table->uri, write->snap->keyno, ret, expected_ret);
-        if (ret == 0)
-            testutil_assertfmt(value.size == expected->size &&
-                (value.size == 0 || memcmp(value.data, expected->data, value.size) == 0),
-              "follower read after prepared resolution: wrong value for %s key %" PRIu64,
-              write->table->uri, write->snap->keyno);
+        if (committed)
+            __snap_stepdown_expect(write, "read after prepared commit", ret, &value,
+              write->snap->op == REMOVE ? WT_NOTFOUND : 0, &write->snap->value);
+        else
+            __snap_stepdown_expect(write, "read after prepared rollback", ret, &value,
+              write->previous_ret, &write->previous);
         testutil_check(cursor->close(cursor));
         __wt_buf_free(NULL, &write->key);
         __wt_buf_free(NULL, &write->previous);

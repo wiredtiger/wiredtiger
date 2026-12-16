@@ -41,7 +41,7 @@ __read_op_retry(bool worker, const char *name, uint64_t start)
 
     /*
      * The step-down waits for the worker to drain, but the prepared writer cannot resolve until
-     * after demotion.
+     * after the step-down.
      */
     if (worker && disagg_stepdown_resolution_paused())
         return (false);
