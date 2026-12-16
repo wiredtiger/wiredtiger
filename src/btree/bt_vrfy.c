@@ -999,8 +999,8 @@ __verify_tree(
      * utilizing the regular tree walk function. Check for potential pages to pre-fetch here as
      * well.
      */
-    if (__wt_session_prefetch_check(session, ref, 0))
-        WT_RET(__wti_btree_prefetch(session, ref));
+    if (__wt_session_prefetch_check(session, &session->pf, ref, 0))
+        WT_RET(__wti_btree_prefetch(session, &session->pf, ref));
 
     __wt_verbose(session, WT_VERB_VERIFY, "%s, %s, write_gen: %" PRIu64 ", entries: %" PRIu32,
       __wt_page_type_string(page->type), __verify_block_meta_string(session, ref, vs->tmp1),
