@@ -177,6 +177,15 @@ typedef struct {
 /* AUTOMATIC FLAG VALUE GENERATION STOP 32 */
 
 typedef enum { ROW, VAR } table_type;
+
+typedef enum {
+    STEPDOWN_IDLE,
+    STEPDOWN_CAPTURE,
+    STEPDOWN_NOTIFY,
+    STEPDOWN_DRAIN,
+    STEPDOWN_PAUSE,
+    STEPDOWN_FOLLOWER
+} stepdown_phase_t;
 typedef struct {
     u_int id;              /* table ID */
     char uri[32];          /* table URI */
@@ -316,9 +325,10 @@ typedef struct {
      */
     RWLOCK timestamp_lock;
 
-    pthread_cond_t stepdown_cond;   /* Wake parked workers after demotion */
-    pthread_mutex_t stepdown_mutex; /* Protects the resolution pause and worker status */
-    bool stepdown_pause_resolution;
+    pthread_cond_t stepdown_cond;   /* Wake parked workers at the timestamp or role boundary */
+    pthread_mutex_t stepdown_mutex; /* Protects the phase and prepared-worker acknowledgments */
+    stepdown_phase_t stepdown_phase;
+    u_int stepdown_pre_notify;     /* Prepared writers parked before notification */
     bool stepdown_prepare_enabled; /* All workload tables support prepares spanning demotion */
 
     /* Pause worker writes for the step-down checkpoint and role transition. */
@@ -406,7 +416,8 @@ typedef struct {
 typedef struct {
     SAP sap;
     WT_CURSOR *cursor;
-    WT_ITEM key;
+    struct stepdown_write *writes;
+    size_t write_count;
 } STEPDOWN_READER;
 
 typedef struct {
@@ -466,6 +477,8 @@ typedef struct {
 
     bool ignore_prepare;       /* read with ignore_prepare */
     bool stepdown_write;       /* Recorded write in the current transaction */
+    bool stepdown_pre_notify;  /* Follower-bound prepare captured before notification */
+    bool stepdown_leader_done; /* Verified resolution between notification and demotion */
     bool stepdown_prepared;    /* Ready for demotion while prepared, protected by stepdown_mutex */
     bool stepdown_commit;      /* Verified follower commit, protected by stepdown_mutex */
     bool stepdown_rollback;    /* Verified follower rollback, protected by stepdown_mutex */
@@ -560,16 +573,15 @@ void snap_repeat_single(TINFO *);
 wt_timestamp_t snap_repeat_ts_span(void);
 int snap_repeat_txn(TINFO *);
 void snap_repeat_update(TINFO *, bool);
-int snap_stepdown_read(TINFO *, wt_timestamp_t, bool, WT_ITEM *);
-void snap_stepdown_reader_block(TINFO *, STEPDOWN_READER *);
-void snap_stepdown_reader_retry(STEPDOWN_READER *);
-void snap_stepdown_verify(TINFO *, wt_timestamp_t, const WT_ITEM *, int);
+void snap_stepdown_reader_block(TINFO *, STEPDOWN_READER *, wt_timestamp_t, bool);
+void snap_stepdown_verify(STEPDOWN_READER *, wt_timestamp_t, bool);
 void snap_teardown(TINFO *);
 void snap_track(TINFO *, thread_op);
 void table_dump_page(WT_SESSION *, const char *, TABLE *, uint64_t, const char *);
 void table_verify(TABLE *, void *);
 void timestamp_init(void);
 wt_timestamp_t timestamp_minimum_committed(void);
+wt_timestamp_t timestamp_minimum_committed_for_stepdown(void);
 uint64_t next_timestamp(WT_SESSION *);
 void timestamp_once(WT_SESSION *, bool, bool);
 void timestamp_once_internal(WT_SESSION *, bool, bool, uint32_t);

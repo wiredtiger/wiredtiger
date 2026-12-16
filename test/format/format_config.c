@@ -468,6 +468,18 @@ config_table(TABLE *table, void *arg)
 }
 
 /*
+ * __config_stepdown_prepare_table --
+ *     Reject cross-demotion prepares if any workload table cannot participate.
+ */
+static void
+__config_stepdown_prepare_table(TABLE *table, void *arg)
+{
+    (void)arg;
+    if (table->type != ROW || !DATASOURCE(table, "layered") || TV(OPS_TRUNCATE))
+        g.stepdown_prepare_enabled = false;
+}
+
+/*
  * config_run --
  *     Run initialization.
  */
@@ -540,6 +552,14 @@ config_run(void)
 
     /* Adjust run length if needed. */
     config_run_length();
+
+    /*
+     * Only prepared writes to row-store layered tables without truncate may span demotion.
+     */
+    g.stepdown_prepare_enabled =
+      GV(OPS_PREPARE) && GV(DISAGG_STEPDOWN_ASYNC) && disagg_is_mode_switch();
+    if (g.stepdown_prepare_enabled)
+        tables_apply(__config_stepdown_prepare_table, NULL);
 
     config_random_generators_before_run();
 }

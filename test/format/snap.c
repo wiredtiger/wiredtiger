@@ -583,139 +583,182 @@ snap_repeat_txn(TINFO *tinfo)
     return (0);
 }
 
-/*
- * __snap_stepdown_write --
- *     Find the last write, whose expected value cannot be superseded within the transaction.
- */
-static SNAP_OPS *
-__snap_stepdown_write(TINFO *tinfo)
-{
-    SNAP_OPS *snap;
-
-    snap = tinfo->snap_current;
-    for (u_int i = 0; i < SNAP_LIST_SIZE; ++i) {
-        snap = snap == tinfo->snap_list ? tinfo->snap_end - 1 : snap - 1;
-        if (snap->opid != tinfo->opid)
-            break;
-        if (snap->op != READ)
-            return (snap);
-    }
-    testutil_die(0, "prepared step-down transaction has no recorded write");
-}
-
-/*
- * snap_stepdown_reader_block --
- *     Pin a follower snapshot and confirm the search conflicts before resolution.
- */
-void
-snap_stepdown_reader_block(TINFO *tinfo, STEPDOWN_READER *reader)
-{
-    SNAP_OPS *snap;
+struct stepdown_write {
+    const SNAP_OPS *snap;
     TABLE *table;
-    WT_SESSION *session;
+    WT_ITEM key;
+    WT_ITEM previous;
+    int previous_ret;
+};
 
-    snap = __snap_stepdown_write(tinfo);
-    table = tables[ntables == 0 ? 0 : snap->id];
+/*
+ * __snap_stepdown_key --
+ *     Recover the exact written key, including the random suffix recorded for inserts.
+ */
+static void
+__snap_stepdown_key(TABLE *table, const SNAP_OPS *snap, WT_ITEM *key)
+{
     if (snap->op == INSERT)
-        testutil_check(__wt_buf_set(NULL, &reader->key, snap->key.data, snap->key.size));
+        testutil_check(__wt_buf_set(NULL, key, snap->key.data, snap->key.size));
     else {
-        key_gen_init(&reader->key);
-        key_gen(table, &reader->key, snap->keyno);
+        key_gen_init(key);
+        key_gen(table, key, snap->keyno);
     }
-
-    wt_wrap_open_session(g.wts_conn, &reader->sap, NULL, NULL, &session);
-    wt_wrap_open_cursor(session, table->uri, NULL, &reader->cursor);
-    wt_wrap_begin_transaction(session, NULL);
-    testutil_check(
-      session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, tinfo->prepare_ts));
-    reader->cursor->set_key(reader->cursor, &reader->key);
-    int ret = reader->cursor->search(reader->cursor);
-    testutil_assertfmt(ret == WT_PREPARE_CONFLICT,
-      "follower search before prepared resolution returned %d, expected WT_PREPARE_CONFLICT", ret);
 }
 
 /*
- * snap_stepdown_reader_retry --
- *     Retry the blocked search on the same cursor and snapshot after resolution.
+ * __snap_stepdown_collect --
+ *     Walk backward so repeated writes to a key use the final operation's expected value.
  */
-void
-snap_stepdown_reader_retry(STEPDOWN_READER *reader)
+static void
+__snap_stepdown_collect(TINFO *tinfo, STEPDOWN_READER *reader)
 {
-    WT_CURSOR *cursor;
-    WT_SESSION *session;
-
-    cursor = reader->cursor;
-    session = cursor->session;
-    cursor->set_key(cursor, &reader->key);
-    testutil_check_error_ok(cursor->search(cursor), WT_NOTFOUND);
-    testutil_check(session->rollback_transaction(session, NULL));
-    wt_wrap_close_session(session);
-    __wt_buf_free(NULL, &reader->key);
-}
-
-/*
- * snap_stepdown_read --
- *     Read an affected key in a fresh follower snapshot without retrying prepare conflicts.
- */
-int
-snap_stepdown_read(TINFO *tinfo, wt_timestamp_t ts, bool ignore_prepare, WT_ITEM *valuep)
-{
-    SAP sap = {0};
+    struct stepdown_write *write;
     SNAP_OPS *snap;
     TABLE *table;
-    WT_CURSOR *cursor;
-    WT_ITEM key = {0}, value;
-    WT_SESSION *session;
+    WT_ITEM key = {0};
+    size_t i;
+
+    testutil_assert(!tinfo->repeatable_wrap);
+    reader->writes = dcalloc(SNAP_LIST_SIZE, sizeof(*reader->writes));
+    for (snap = tinfo->snap_current; snap != tinfo->snap_first;) {
+        snap = snap == tinfo->snap_list ? tinfo->snap_end - 1 : snap - 1;
+        if (snap->op == READ)
+            continue;
+        table = tables[ntables == 0 ? 0 : snap->id];
+        testutil_assert(table->type == ROW && DATASOURCE(table, "layered") && snap->op != TRUNCATE);
+        __snap_stepdown_key(table, snap, &key);
+        for (i = 0; i < reader->write_count; ++i) {
+            write = &reader->writes[i];
+            if (write->table == table && write->key.size == key.size &&
+              memcmp(write->key.data, key.data, key.size) == 0)
+                break;
+        }
+        if (i == reader->write_count) {
+            write = &reader->writes[reader->write_count++];
+            write->snap = snap;
+            write->table = table;
+            testutil_check(__wt_buf_set(NULL, &write->key, key.data, key.size));
+        }
+        key_gen_teardown(&key);
+    }
+    testutil_assert(reader->write_count != 0);
+}
+
+/*
+ * __snap_stepdown_search --
+ *     Search for a recorded key without masking a prepare conflict.
+ */
+static int
+__snap_stepdown_search(WT_CURSOR *cursor, const WT_ITEM *key, WT_ITEM *valuep)
+{
+    WT_ITEM value;
     int ret;
 
-    snap = __snap_stepdown_write(tinfo);
-    table = tables[ntables == 0 ? 0 : snap->id];
-    testutil_assert(table->type == ROW && DATASOURCE(table, "layered"));
-    if (snap->op != INSERT) {
-        key_gen_init(&key);
-        key_gen(table, &key, snap->keyno);
-    }
-
-    wt_wrap_open_session(g.wts_conn, &sap, NULL, NULL, &session);
-    wt_wrap_open_cursor(session, table->uri, NULL, &cursor);
-    wt_wrap_begin_transaction(session, ignore_prepare ? "ignore_prepare=true" : NULL);
-    testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, ts));
-    cursor->set_key(cursor, snap->op == INSERT ? &snap->key : &key);
+    cursor->set_key(cursor, key);
     ret = cursor->search(cursor);
     if (ret == 0 && valuep != NULL) {
         testutil_check(cursor->get_value(cursor, &value));
         testutil_check(__wt_buf_set(NULL, valuep, value.data, value.size));
     }
-    testutil_check(session->rollback_transaction(session, NULL));
-    wt_wrap_close_session(session);
-    key_gen_teardown(&key);
     return (ret);
 }
 
 /*
- * snap_stepdown_verify --
- *     Check that a new follower read sees the transaction's outcome.
+ * snap_stepdown_reader_block --
+ *     Check each key for a prepare conflict and keep one cursor for a same-snapshot retry.
  */
 void
-snap_stepdown_verify(TINFO *tinfo, wt_timestamp_t ts, const WT_ITEM *previous, int previous_ret)
+snap_stepdown_reader_block(TINFO *tinfo, STEPDOWN_READER *reader, wt_timestamp_t ts, bool rollback)
 {
-    SNAP_OPS *snap;
+    struct stepdown_write *write;
+    SAP sap;
+    WT_CURSOR *cursor;
+    WT_SESSION *session;
+    int ret;
+
+    __snap_stepdown_collect(tinfo, reader);
+    wt_wrap_open_session(g.wts_conn, &reader->sap, NULL, NULL, &session);
+    wt_wrap_begin_transaction(session, NULL);
+    testutil_check(
+      session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, tinfo->prepare_ts));
+    for (size_t i = 0; i < reader->write_count; ++i) {
+        write = &reader->writes[i];
+        wt_wrap_open_cursor(session, write->table->uri, NULL, &cursor);
+        ret = __snap_stepdown_search(cursor, &write->key, NULL);
+        testutil_assertfmt(ret == WT_PREPARE_CONFLICT,
+          "follower search before prepared resolution: %s key %" PRIu64
+          " returned %d, expected WT_PREPARE_CONFLICT",
+          write->table->uri, write->snap->keyno, ret);
+        if (i == 0)
+            reader->cursor = cursor;
+        else
+            testutil_check(cursor->close(cursor));
+    }
+
+    if (!rollback)
+        return;
+    memset(&sap, 0, sizeof(sap));
+    wt_wrap_open_session(g.wts_conn, &sap, NULL, NULL, &session);
+    wt_wrap_begin_transaction(session, "ignore_prepare=true");
+    testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, ts));
+    for (size_t i = 0; i < reader->write_count; ++i) {
+        write = &reader->writes[i];
+        wt_wrap_open_cursor(session, write->table->uri, NULL, &cursor);
+        write->previous_ret = __snap_stepdown_search(cursor, &write->key, &write->previous);
+        testutil_check_error_ok(write->previous_ret, WT_NOTFOUND);
+        testutil_check(cursor->close(cursor));
+    }
+    testutil_check(session->rollback_transaction(session, NULL));
+    wt_wrap_close_session(session);
+}
+
+/*
+ * snap_stepdown_verify --
+ *     Retry on the original cursor, then verify every key in a fresh follower snapshot.
+ */
+void
+snap_stepdown_verify(STEPDOWN_READER *reader, wt_timestamp_t ts, bool committed)
+{
+    struct stepdown_write *write;
+    WT_CURSOR *cursor;
     WT_ITEM value = {0};
+    WT_SESSION *session;
     const WT_ITEM *expected;
     int expected_ret, ret;
 
-    snap = __snap_stepdown_write(tinfo);
-    expected = previous == NULL ? &snap->value : previous;
-    expected_ret = previous == NULL ? (snap->op == REMOVE ? WT_NOTFOUND : 0) : previous_ret;
-    ret = snap_stepdown_read(tinfo, ts, false, &value);
-    testutil_assertfmt(ret == expected_ret,
-      "follower read after prepared resolution: key %" PRIu64 " returned %d, expected %d",
-      snap->keyno, ret, expected_ret);
-    if (ret == 0)
-        testutil_assertfmt(value.size == expected->size &&
-            (value.size == 0 || memcmp(value.data, expected->data, value.size) == 0),
-          "follower read after prepared resolution: wrong value for key %" PRIu64, snap->keyno);
+    cursor = reader->cursor;
+    session = cursor->session;
+    ret = __snap_stepdown_search(cursor, &reader->writes[0].key, NULL);
+    testutil_check_error_ok(ret, WT_NOTFOUND);
+    testutil_check(session->rollback_transaction(session, NULL));
+    testutil_check(cursor->close(cursor));
+
+    wt_wrap_begin_transaction(session, NULL);
+    testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, ts));
+    for (size_t i = 0; i < reader->write_count; ++i) {
+        write = &reader->writes[i];
+        expected = committed ? &write->snap->value : &write->previous;
+        expected_ret =
+          committed ? (write->snap->op == REMOVE ? WT_NOTFOUND : 0) : write->previous_ret;
+        wt_wrap_open_cursor(session, write->table->uri, NULL, &cursor);
+        ret = __snap_stepdown_search(cursor, &write->key, &value);
+        testutil_assertfmt(ret == expected_ret,
+          "follower read after prepared resolution: %s key %" PRIu64 " returned %d, expected %d",
+          write->table->uri, write->snap->keyno, ret, expected_ret);
+        if (ret == 0)
+            testutil_assertfmt(value.size == expected->size &&
+                (value.size == 0 || memcmp(value.data, expected->data, value.size) == 0),
+              "follower read after prepared resolution: wrong value for %s key %" PRIu64,
+              write->table->uri, write->snap->keyno);
+        testutil_check(cursor->close(cursor));
+        __wt_buf_free(NULL, &write->key);
+        __wt_buf_free(NULL, &write->previous);
+    }
+    testutil_check(session->rollback_transaction(session, NULL));
+    wt_wrap_close_session(session);
     __wt_buf_free(NULL, &value);
+    free(reader->writes);
 }
 
 /*
