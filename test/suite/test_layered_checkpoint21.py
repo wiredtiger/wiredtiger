@@ -64,7 +64,7 @@ class test_layered_checkpoint21(wttest.WiredTigerTestCase):
         cursor.reset()
         session.close()
 
-    def test_reader_in_transaction(self):
+    def test_skipping_checkpoint_preserves_transaction_visibility(self):
         # The follower starts on checkpoint 1, which holds a single key.
         self.session.create(self.uri, 'key_format=S,value_format=S,block_manager=disagg')
         self.put('old', 'v1', [self.session])
