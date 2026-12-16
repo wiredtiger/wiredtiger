@@ -60,24 +60,25 @@ __block_disagg_destroy(WT_SESSION_IMPL *session, WT_BLOCK_DISAGG *block_disagg)
     return (ret);
 }
 
+/* Identifies lookups made here; only its address is used. */
+static const char __block_disagg_lookup;
+
 /*
  * __block_disagg_matches --
  *     Return whether a block handle is the one a lookup for this file and table ID wants. The
- *     connection's block list is shared with other block types, so only a lookup for this type can
+ *     connection's block list is shared with other block types, so only a lookup made here can
  *     match. Matching the table as well as the name stops a recreated table, which takes the name
  *     of the table it replaced, from adopting a handle that outlived the drop.
  */
 static bool
-__block_disagg_matches(WT_BLOCK *block, const WT_BLOCK_OPS *ops, const char *name, uint64_t id)
+__block_disagg_matches(WT_BLOCK *block, const void *lookup, const char *name, uint64_t id)
 {
     /* Only disaggregated handles install this comparator, so the cast is safe. */
     WT_BLOCK_DISAGG *block_disagg = (WT_BLOCK_DISAGG *)block;
 
-    return (ops == block_disagg->ops && block_disagg->tableid == id &&
+    return (lookup == &__block_disagg_lookup && block_disagg->tableid == id &&
       strcmp(name, block_disagg->name) == 0);
 }
-
-static const WT_BLOCK_OPS __block_disagg_ops = {__block_disagg_matches};
 
 /*
  * __wti_block_disagg_open --
@@ -111,7 +112,7 @@ __wti_block_disagg_open(WT_SESSION_IMPL *session, const char *filename, const ch
     bucket = hash & (conn->hash_size - 1);
     __wt_spin_lock(session, &conn->block_lock);
     TAILQ_FOREACH (block, &conn->blockhash[bucket], hashq)
-        if (block->ops->matches(block, &__block_disagg_ops, filename, tableid)) {
+        if (block->matches(block, &__block_disagg_lookup, filename, tableid)) {
             ++block->ref;
             *blockp = block;
             __wt_spin_unlock(session, &conn->block_lock);
@@ -126,7 +127,7 @@ __wti_block_disagg_open(WT_SESSION_IMPL *session, const char *filename, const ch
      * lists.
      */
     WT_ERR(__wt_calloc_one(session, &block_disagg));
-    block_disagg->ops = &__block_disagg_ops;
+    block_disagg->matches = __block_disagg_matches;
     block_disagg->ref = 1;
 
     WT_ERR(__wt_strdup(session, filename, &block_disagg->name));

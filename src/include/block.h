@@ -261,21 +261,12 @@ struct __wt_bm {
 };
 
 /*
- * WT_BLOCK_OPS --
- *	Methods shared by every block handle of one type. Each type has a single static instance, so
- *	its address also identifies the type.
- */
-struct __wt_block_ops {
-    bool (*matches)(WT_BLOCK *, const WT_BLOCK_OPS *, const char *, uint64_t); /* Lookup */
-};
-
-/*
  * WT_BLOCK --
  *	Block manager file handle.
  */
 struct __wt_block {
     /*
-     * The fields up to and including ops must match the layout of WT_BLOCK_DISAGG exactly. The
+     * The fields up to and including matches must match the layout of WT_BLOCK_DISAGG exactly. The
      * shared-prefix invariant is enforced by static_asserts in verify_build.h.
      *
      * Ideally we would split this into a public/private structure, similar to session handles, and
@@ -291,7 +282,7 @@ struct __wt_block {
     TAILQ_ENTRY(__wt_block) q;     /* Linked list of handles */
     TAILQ_ENTRY(__wt_block) hashq; /* Hashed list of handles */
 
-    const WT_BLOCK_OPS *ops; /* Block type methods */
+    bool (*matches)(WT_BLOCK *, const void *, const char *, uint64_t); /* Lookup comparator */
     /* ===== End shared prefix with WT_BLOCK_DISAGG ===== */
 
     WT_FH *fh;            /* Backing file handle */
@@ -485,7 +476,7 @@ struct __wt_block_header {
  */
 struct __wt_block_disagg {
     /*
-     * The fields up to and including ops must match the layout of WT_BLOCK exactly. The
+     * The fields up to and including matches must match the layout of WT_BLOCK exactly. The
      * shared-prefix invariant is enforced by static_asserts in verify_build.h.
      *
      * Ideally we would split this into a public/private structure, similar to session handles, and
@@ -501,7 +492,7 @@ struct __wt_block_disagg {
     TAILQ_ENTRY(__wt_block) q;     /* Linked list of handles */
     TAILQ_ENTRY(__wt_block) hashq; /* Hashed list of handles */
 
-    const WT_BLOCK_OPS *ops; /* Block type methods */
+    bool (*matches)(WT_BLOCK *, const void *, const char *, uint64_t); /* Lookup comparator */
     /* ===== End shared prefix with WT_BLOCK ===== */
 
     /* Custom disaggregated fields. */
