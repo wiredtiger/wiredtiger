@@ -143,6 +143,25 @@ handle_general(WT_EVENT_HANDLER *handler, WT_CONNECTION *conn, WT_SESSION *sessi
 static WT_EVENT_HANDLER event_handler = {NULL, NULL, NULL, NULL, handle_general};
 
 /*
+ * get_stat --
+ *     Return a connection statistic.
+ */
+static int64_t
+get_stat(WT_SESSION *session, int key)
+{
+    WT_CURSOR *stat_cursor;
+    int64_t value;
+    const char *description, *value_string;
+
+    testutil_check(session->open_cursor(session, "statistics:", NULL, NULL, &stat_cursor));
+    stat_cursor->set_key(stat_cursor, key);
+    testutil_check(stat_cursor->search(stat_cursor));
+    testutil_check(stat_cursor->get_value(stat_cursor, &description, &value_string, &value));
+    testutil_check(stat_cursor->close(stat_cursor));
+    return (value);
+}
+
+/*
  * create_data --
  *     Create the table and populate it with enough pages to evict.
  */
@@ -391,10 +410,12 @@ main(int argc, char *argv[])
     TEST_OPTS *opts, _opts;
     WT_CONNECTION *conn;
     WT_SESSION *session;
+    WT_SESSION *stat_session;
     PAGE_OWNER_ARGS owner_args;
     PAGE_WAIT_ROUTE routes[NUM_PAGE_WAIT_ROUTES];
     char home[1024];
     uint64_t previous_key, target_key, next_key;
+    int64_t eviction_page_locked_before, eviction_page_locked_after;
     bool callback_called, owner_is_paused;
     int ret;
     size_t i;
@@ -436,6 +457,9 @@ main(int argc, char *argv[])
 
     owner_is_paused = wait_for_page_owner();
     testutil_assert(owner_is_paused);
+    testutil_check(conn->open_session(conn, NULL, NULL, &stat_session));
+    eviction_page_locked_before = get_stat(stat_session, WT_STAT_CONN_EVICTION_PAGE_LOCKED);
+    testutil_check(stat_session->close(stat_session, NULL));
 
     for (i = 0; i < NUM_PAGE_WAIT_ROUTES; ++i) {
         printf("Testing cursor %s against an eviction-locked page\n", routes[i].name);
@@ -450,6 +474,12 @@ main(int argc, char *argv[])
         testutil_assertfmt(
           owner_is_paused, "%s: page owner finished before route completed", routes[i].name);
     }
+
+    testutil_check(conn->open_session(conn, NULL, NULL, &stat_session));
+    eviction_page_locked_after = get_stat(stat_session, WT_STAT_CONN_EVICTION_PAGE_LOCKED);
+    testutil_check(stat_session->close(stat_session, NULL));
+    testutil_assert(
+      eviction_page_locked_after - eviction_page_locked_before == NUM_PAGE_WAIT_ROUTES);
 
     release_page_owner();
     testutil_check(pthread_join(page_owner, NULL));
