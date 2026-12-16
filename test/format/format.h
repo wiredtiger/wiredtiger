@@ -179,14 +179,6 @@ typedef struct {
 typedef enum { ROW, VAR } table_type;
 
 typedef enum {
-    STEPDOWN_IDLE,
-    STEPDOWN_CAPTURE,
-    STEPDOWN_DRAIN,
-    STEPDOWN_PAUSE,
-    STEPDOWN_FOLLOWER
-} stepdown_phase_t;
-
-typedef enum {
     STEPDOWN_RESOLVE_NONE,           /* Not held for the step-down */
     STEPDOWN_RESOLVE_LEADER,         /* Prepared before the timestamp, resolved on the leader */
     STEPDOWN_RESOLVE_FOLLOWER_EARLY, /* Prepared before the timestamp, resolved on the follower */
@@ -341,10 +333,9 @@ typedef struct {
     RWLOCK timestamp_lock;
 
     pthread_cond_t stepdown_cond;   /* Wake parked workers at the timestamp or role boundary */
-    pthread_mutex_t stepdown_mutex; /* Protects the phase and prepared-worker acknowledgments */
-    stepdown_phase_t stepdown_phase;
-    u_int stepdown_pre_notify;     /* Prepared writers parked before notification */
-    bool stepdown_prepare_enabled; /* All workload tables support prepares spanning step-down */
+    pthread_mutex_t stepdown_mutex; /* Protects the step-down state of every worker */
+    u_int stepdown_pre_notify;      /* Prepared writers parked before notification */
+    bool stepdown_prepare_enabled;  /* All workload tables support prepares spanning step-down */
 
     /* Pause worker writes for the step-down reconfiguration. */
     volatile bool stepdown_pause_writes;
@@ -557,8 +548,11 @@ void config_single(TABLE *, const char *, bool);
 void create_database(const char *home, WT_CONNECTION **connp);
 void cursor_dump_page(WT_CURSOR *, const char *);
 void disagg_async_stepdown(wt_thread_t *, wt_thread_t *);
-u_int disagg_stepdown_capture_limit(void);
+void disagg_stepdown_park(stepdown_resolution_t);
+bool disagg_stepdown_parking(void);
+stepdown_resolution_t disagg_stepdown_register(TINFO *, bool);
 bool disagg_stepdown_resolution_paused(void);
+void disagg_stepdown_resolved(TINFO *, stepdown_outcome_t);
 WT_THREAD_RET disagg_stepdown_thread(void *);
 bool disagg_is_mode_switch(void);
 bool disagg_is_multi_node(void);

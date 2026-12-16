@@ -109,8 +109,7 @@ timestamp_minimum_committed_others(TINFO *tinfo)
     bool parked;
 
     testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    parked = g.stepdown_phase == STEPDOWN_CAPTURE || g.stepdown_phase == STEPDOWN_DRAIN ||
-      g.stepdown_phase == STEPDOWN_PAUSE;
+    parked = disagg_stepdown_parking();
     ts = __timestamp_minimum_committed(parked, tinfo);
     testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     return (ts);

@@ -752,67 +752,6 @@ next_timestamp(WT_SESSION *session)
 }
 
 /*
- * __stepdown_resolution --
- *     Decide which side of the step-down a prepared writer resolves on and register it.
- */
-static stepdown_resolution_t
-__stepdown_resolution(TINFO *tinfo, bool prepared)
-{
-    stepdown_resolution_t resolution;
-
-    /* A worker takes at most one path per run so its recorded outcome survives to the summary. */
-    if (!prepared || !g.stepdown_prepare_enabled || !tinfo->stepdown_write ||
-      tinfo->repeatable_wrap || tinfo->stepdown_resolution != STEPDOWN_RESOLVE_NONE)
-        return (STEPDOWN_RESOLVE_NONE);
-
-    resolution = STEPDOWN_RESOLVE_NONE;
-    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    /*
-     * Reserve the first pre-notification prepare for the follower and a second for the leader.
-     * Other workers can keep writing until the final pause.
-     */
-    if (g.stepdown_phase == STEPDOWN_CAPTURE &&
-      g.stepdown_pre_notify < disagg_stepdown_capture_limit())
-        resolution =
-          ++g.stepdown_pre_notify == 1 ? STEPDOWN_RESOLVE_FOLLOWER_EARLY : STEPDOWN_RESOLVE_LEADER;
-    else if (g.stepdown_phase == STEPDOWN_PAUSE)
-        resolution = STEPDOWN_RESOLVE_FOLLOWER;
-    if (resolution != STEPDOWN_RESOLVE_NONE)
-        tinfo->stepdown_resolution = resolution;
-    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-    return (resolution);
-}
-
-/*
- * __stepdown_wait --
- *     Park a prepared writer until its side of the step-down is reached.
- */
-static void
-__stepdown_wait(stepdown_resolution_t resolution)
-{
-    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    if (STEPDOWN_RESOLVES_ON_FOLLOWER(resolution))
-        while (g.stepdown_phase != STEPDOWN_FOLLOWER)
-            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
-    else
-        while (g.stepdown_phase == STEPDOWN_CAPTURE)
-            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
-    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-}
-
-/*
- * __stepdown_resolved --
- *     Publish a verified resolution.
- */
-static void
-__stepdown_resolved(TINFO *tinfo, stepdown_outcome_t outcome)
-{
-    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    tinfo->stepdown_outcome = outcome;
-    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-}
-
-/*
  * commit_transaction --
  *     Commit a transaction.
  */
@@ -829,11 +768,11 @@ commit_transaction(TINFO *tinfo, bool prepared)
     session = tinfo->session;
 
     tinfo->ignore_prepare = false;
-    resolution = __stepdown_resolution(tinfo, prepared);
+    resolution = disagg_stepdown_register(tinfo, prepared);
     if (resolution != STEPDOWN_RESOLVE_NONE) {
         /* The reader begins before the step-down and must still see the conflict after it. */
         snap_stepdown_reader_open(tinfo, &reader);
-        __stepdown_wait(resolution);
+        disagg_stepdown_park(resolution);
     }
 
     durable_ts = ts = WT_TS_NONE;
@@ -868,7 +807,7 @@ commit_transaction(TINFO *tinfo, bool prepared)
         /* Publish the commit before verifying so concurrent resolutions can read past it. */
         __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
         snap_stepdown_verify(tinfo, &reader, ts, true);
-        __stepdown_resolved(tinfo, STEPDOWN_OUTCOME_COMMIT);
+        disagg_stepdown_resolved(tinfo, STEPDOWN_OUTCOME_COMMIT);
     }
     if (ret == WT_ROLLBACK) {
         ++tinfo->rollback;
@@ -911,10 +850,10 @@ rollback_transaction(TINFO *tinfo, bool prepared)
 
     ++tinfo->rollback;
     tinfo->ignore_prepare = false;
-    resolution = __stepdown_resolution(tinfo, prepared);
+    resolution = disagg_stepdown_register(tinfo, prepared);
     if (resolution != STEPDOWN_RESOLVE_NONE) {
         snap_stepdown_reader_open(tinfo, &reader);
-        __stepdown_wait(resolution);
+        disagg_stepdown_park(resolution);
     }
 
     if (prepared) {
@@ -935,7 +874,7 @@ rollback_transaction(TINFO *tinfo, bool prepared)
         /* The rollback timestamp is no longer in use; publish it so other resolutions proceed. */
         __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
         snap_stepdown_verify(tinfo, &reader, ts, false);
-        __stepdown_resolved(tinfo, STEPDOWN_OUTCOME_ROLLBACK);
+        disagg_stepdown_resolved(tinfo, STEPDOWN_OUTCOME_ROLLBACK);
     }
     replay_rollback(tinfo);
 

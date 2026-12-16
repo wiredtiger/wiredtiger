@@ -243,11 +243,26 @@ disagg_is_mode_switch(void)
 }
 
 /*
- * disagg_stepdown_capture_limit --
+ * Harness phases coordinating the worker threads with the step-down thread, following the
+ * application sequence in the role-management documentation: hold a prepare before the step-down
+ * timestamp is set, let the drain finish, pause writes around the reconfiguration and release
+ * afterwards. Protected by the step-down mutex.
+ */
+typedef enum {
+    STEPDOWN_IDLE,
+    STEPDOWN_CAPTURE,
+    STEPDOWN_DRAIN,
+    STEPDOWN_PAUSE,
+    STEPDOWN_FOLLOWER
+} stepdown_phase_t;
+static stepdown_phase_t stepdown_phase = STEPDOWN_IDLE;
+
+/*
+ * __stepdown_capture_limit --
  *     Return how many prepares to park before the step-down timestamp is set.
  */
-u_int
-disagg_stepdown_capture_limit(void)
+static u_int
+__stepdown_capture_limit(void)
 {
     /*
      * The first capture resolves on the follower and a second resolves on the leader.
@@ -273,11 +288,83 @@ disagg_stepdown_resolution_paused(void)
     if (!g.stepdown_prepare_enabled)
         return (false);
     testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    paused = g.stepdown_phase == STEPDOWN_PAUSE ||
+    paused = stepdown_phase == STEPDOWN_PAUSE ||
       (g.stepdown_pre_notify != 0 &&
-        (g.stepdown_phase == STEPDOWN_CAPTURE || g.stepdown_phase == STEPDOWN_DRAIN));
+        (stepdown_phase == STEPDOWN_CAPTURE || stepdown_phase == STEPDOWN_DRAIN));
     testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     return (paused);
+}
+
+/*
+ * disagg_stepdown_parking --
+ *     Return whether prepared writers parked for the follower are still waiting for the role
+ *     change. The caller holds the step-down mutex.
+ */
+bool
+disagg_stepdown_parking(void)
+{
+    return (stepdown_phase == STEPDOWN_CAPTURE || stepdown_phase == STEPDOWN_DRAIN ||
+      stepdown_phase == STEPDOWN_PAUSE);
+}
+
+/*
+ * disagg_stepdown_register --
+ *     Decide which side of the step-down a prepared writer resolves on and record it.
+ */
+stepdown_resolution_t
+disagg_stepdown_register(TINFO *tinfo, bool prepared)
+{
+    stepdown_resolution_t resolution;
+
+    /* A worker takes at most one path per run so its recorded outcome survives to the summary. */
+    if (!prepared || !g.stepdown_prepare_enabled || !tinfo->stepdown_write ||
+      tinfo->repeatable_wrap || tinfo->stepdown_resolution != STEPDOWN_RESOLVE_NONE)
+        return (STEPDOWN_RESOLVE_NONE);
+
+    resolution = STEPDOWN_RESOLVE_NONE;
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    /*
+     * Reserve the first pre-notification prepare for the follower and a second for the leader.
+     * Other workers can keep writing until the final pause.
+     */
+    if (stepdown_phase == STEPDOWN_CAPTURE && g.stepdown_pre_notify < __stepdown_capture_limit())
+        resolution =
+          ++g.stepdown_pre_notify == 1 ? STEPDOWN_RESOLVE_FOLLOWER_EARLY : STEPDOWN_RESOLVE_LEADER;
+    else if (stepdown_phase == STEPDOWN_PAUSE)
+        resolution = STEPDOWN_RESOLVE_FOLLOWER;
+    if (resolution != STEPDOWN_RESOLVE_NONE)
+        tinfo->stepdown_resolution = resolution;
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+    return (resolution);
+}
+
+/*
+ * disagg_stepdown_park --
+ *     Park a prepared writer until its side of the step-down is reached.
+ */
+void
+disagg_stepdown_park(stepdown_resolution_t resolution)
+{
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    if (STEPDOWN_RESOLVES_ON_FOLLOWER(resolution))
+        while (stepdown_phase != STEPDOWN_FOLLOWER)
+            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
+    else
+        while (stepdown_phase == STEPDOWN_CAPTURE)
+            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+}
+
+/*
+ * disagg_stepdown_resolved --
+ *     Publish a verified resolution.
+ */
+void
+disagg_stepdown_resolved(TINFO *tinfo, stepdown_outcome_t outcome)
+{
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    tinfo->stepdown_outcome = outcome;
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
 }
 
 /*
@@ -304,7 +391,7 @@ static void
 __stepdown_set_phase(stepdown_phase_t phase)
 {
     testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    g.stepdown_phase = phase;
+    stepdown_phase = phase;
     testutil_check(pthread_cond_broadcast(&g.stepdown_cond));
     testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
 }
@@ -449,7 +536,7 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     if (g.stepdown_prepare_enabled) {
         testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
         g.stepdown_pre_notify = 0;
-        g.stepdown_phase = STEPDOWN_CAPTURE;
+        stepdown_phase = STEPDOWN_CAPTURE;
         testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
 
         /* Bound the capture window: a randomized mix may produce few prepared writes. */
@@ -457,7 +544,7 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
             testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
             pre_notify = g.stepdown_pre_notify;
             testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-            if (pre_notify == disagg_stepdown_capture_limit())
+            if (pre_notify == __stepdown_capture_limit())
                 break;
             __wt_sleep(0, 100 * WT_THOUSAND);
         }
@@ -487,7 +574,7 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     if (g.stepdown_prepare_enabled) {
         testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
         pre_notify = g.stepdown_pre_notify;
-        g.stepdown_phase = STEPDOWN_DRAIN;
+        stepdown_phase = STEPDOWN_DRAIN;
         testutil_check(pthread_cond_broadcast(&g.stepdown_cond));
         testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     }
