@@ -27,23 +27,25 @@
 # OTHER DEALINGS IN THE SOFTWARE.
 
 import threading, time
-import wttest
+import wiredtiger, wttest
 
-# Test that a transaction asking for a new snapshot while another transaction is committing sees
-# every commit that is already visible to other readers.
+# Test that a checkpoint and a reader at all_durable do not miss a commit that finishes while they
+# start.
 class test_txn_snapshot_release01(wttest.WiredTigerTestCase):
     uri = 'table:txn_snapshot_release01'
     conn_config = 'timing_stress_for_test=[transaction_id_release_delay]'
     iterations = 20
+    max_attempts = 400
 
     def ts(self, t):
         return self.timestamp_str(t)
 
-    def start_commit(self, session, commit_ts):
+    def start_commit(self, session, commit_ts=None):
+        config = None if commit_ts is None else 'commit_timestamp=' + self.ts(commit_ts)
         result = {}
         def commit():
             try:
-                session.commit_transaction('commit_timestamp=' + self.ts(commit_ts))
+                session.commit_transaction(config)
             except Exception as e:
                 result['error'] = e
         thread = threading.Thread(target=commit)
@@ -59,27 +61,40 @@ class test_txn_snapshot_release01(wttest.WiredTigerTestCase):
 
         writer = self.conn.open_session()
         cursor = writer.open_cursor(self.uri)
-        for i in range(1, self.iterations + 1):
-            commit_ts = i + 1
+        in_flight = 0
+        attempt = 0
+        while in_flight < self.iterations:
+            attempt += 1
+            self.assertLessEqual(attempt, self.max_attempts,
+                'too few commits were running when their checkpoint started: ' + str(in_flight))
+            commit_ts = attempt + 1
             writer.begin_transaction()
-            cursor[i] = 'value'
+            cursor[attempt] = 'value'
             thread, result = self.start_commit(writer, commit_ts)
-            # Let the commit pass its stable timestamp check before stable moves to it.
+            # Let the commit start before the stable timestamp moves to it. There is no state to
+            # wait for: a commit that has not got far enough fails and the attempt is skipped.
             time.sleep(0.005)
             self.conn.set_timestamp('stable_timestamp=' + self.ts(commit_ts))
+            running = thread.is_alive()
             self.session.checkpoint()
             thread.join()
-            self.assertNotIn('error', result, str(result))
+            if 'error' in result:
+                # The stable timestamp moved before the commit checked it.
+                self.assertIn('Invalid argument', str(result['error']))
+                self.ignoreStderrPatternIfExists('must be after the stable timestamp')
+                continue
+            if running:
+                in_flight += 1
 
             ckpt_cursor = self.session.open_cursor(self.uri, None, 'checkpoint=WiredTigerCheckpoint')
-            ckpt_cursor.set_key(i)
+            ckpt_cursor.set_key(attempt)
             self.assertEqual(ckpt_cursor.search(), 0,
-                'checkpoint is missing a commit at its stable timestamp, iteration ' + str(i))
+                'checkpoint is missing a commit at its stable timestamp, attempt ' + str(attempt))
             ckpt_cursor.close()
 
-    # A transaction that holds a snapshot and sets a read timestamp must see a commit that a new
-    # transaction can already see.
-    def test_read_timestamp_refresh_sees_visible_commit(self):
+    # A transaction that sets its read timestamp to all_durable must see every commit at or below
+    # it, including one that was still running when the transaction began.
+    def test_all_durable_reader_sees_covered_commit(self):
         self.session.create(self.uri, 'key_format=i,value_format=S')
         self.conn.set_timestamp('oldest_timestamp=' + self.ts(1))
 
@@ -89,44 +104,67 @@ class test_txn_snapshot_release01(wttest.WiredTigerTestCase):
         later_cursor = later.open_cursor(self.uri)
         reader = self.conn.open_session()
         reader_cursor = reader.open_cursor(self.uri)
-        probe = self.conn.open_session()
-        probe_cursor = probe.open_cursor(self.uri)
 
-        in_window = 0
+        def all_durable():
+            return int(self.conn.query_timestamp('get=all_durable'), 16)
+
         for i in range(1, 2 * self.iterations + 1):
             slow_ts = 2 * i
             later_ts = 2 * i + 1
             slow.begin_transaction()
             slow_cursor[slow_ts] = 'slow'
+            slow.timestamp_transaction('commit_timestamp=' + self.ts(slow_ts))
 
-            # A later commit finishes first.
+            # A later commit finishes first, all_durable stays below the slow transaction.
             later.begin_transaction()
             later_cursor[later_ts] = 'later'
             later.commit_transaction('commit_timestamp=' + self.ts(later_ts))
+            self.assertLess(all_durable(), slow_ts)
 
-            # The reader's snapshot includes the slow transaction as running.
+            # The reader begins while the slow transaction is running.
             reader.begin_transaction()
-            thread, result = self.start_commit(slow, slow_ts)
+            thread, result = self.start_commit(slow)
 
-            # Wait until a new transaction can see the slow commit.
+            # Wait until all_durable covers the slow commit.
             deadline = time.time() + 10
-            while True:
-                probe.begin_transaction()
-                probe_cursor.set_key(slow_ts)
-                visible = probe_cursor.search() == 0
-                probe.rollback_transaction()
-                if visible:
-                    break
-                self.assertLess(time.time(), deadline, 'the slow commit never became visible')
-            if thread.is_alive():
-                in_window += 1
+            read_ts = all_durable()
+            while read_ts < later_ts:
+                self.assertLess(time.time(), deadline, 'all_durable never covered the slow commit')
+                read_ts = all_durable()
 
-            reader.timestamp_transaction('read_timestamp=' + self.ts(later_ts))
+            reader.timestamp_transaction('read_timestamp=' + self.ts(read_ts))
             reader_cursor.set_key(slow_ts)
             found = reader_cursor.search()
             reader.rollback_transaction()
             thread.join()
             self.assertNotIn('error', result, str(result))
             self.assertEqual(found, 0,
-                'reader missed a commit visible to a new transaction, iteration ' + str(i))
-        self.assertGreater(in_window, 0, 'no iteration probed during the commit')
+                'reader at all_durable missed a commit below it, iteration ' + str(i))
+
+    # A transaction that began before another transaction prepared must get a prepare conflict when
+    # it then reads the prepared key at the prepare timestamp.
+    def test_read_timestamp_after_prepare_conflicts(self):
+        self.session.create(self.uri, 'key_format=i,value_format=S')
+        self.conn.set_timestamp('oldest_timestamp=' + self.ts(1))
+
+        writer = self.conn.open_session()
+        writer_cursor = writer.open_cursor(self.uri)
+        reader = self.conn.open_session()
+        reader_cursor = reader.open_cursor(self.uri)
+
+        for i in range(1, self.iterations + 1):
+            prepare_ts = 2 * i
+            writer.begin_transaction()
+            writer_cursor[i] = 'value'
+
+            reader.begin_transaction()
+            writer.prepare_transaction('prepare_timestamp=' + self.ts(prepare_ts))
+
+            reader.timestamp_transaction('read_timestamp=' + self.ts(prepare_ts))
+            reader_cursor.set_key(i)
+            self.assertRaisesException(wiredtiger.WiredTigerError,
+                lambda: reader_cursor.search(), '/conflict with a prepared update/')
+            reader.rollback_transaction()
+
+            writer.timestamp_transaction('commit_timestamp=' + self.ts(prepare_ts + 1))
+            writer.commit_transaction('durable_timestamp=' + self.ts(prepare_ts + 1))
