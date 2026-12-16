@@ -22,7 +22,8 @@ public:
 
         constexpr auto conn_config =
           "create,"
-          "extensions=[./ext/page_log/palite/libwiredtiger_palite.so],"
+          "extensions=[\"" PALITE_EXTENSION
+          "\"],"
           "disaggregated=(role=follower,page_log=palite)";
 
         _conn = new connection_wrapper(home, conn_config);

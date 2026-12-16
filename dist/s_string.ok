@@ -136,6 +136,7 @@ DHANDLE
 DHAVE
 DISAGG
 DISAGGREGATED
+DLL
 DNE
 DONTNEED
 DS
@@ -360,6 +361,7 @@ Mutexes
 MySecret
 NN
 NNN
+NOCONFIG
 NOLINT
 NOLINTNEXTLINE
 NONINFRINGEMENT
@@ -595,6 +597,7 @@ Unreferenced
 Unvalued
 Uryyb
 VARCHAR
+VCPKG
 VLCS
 VPM
 VR
@@ -630,16 +633,20 @@ WinDBG
 WinNT
 WiredTiger
 WiredTiger's
+WiredTigerApp
+WiredTigerBad
 WiredTigerCC
 WiredTigerCheckpoint
 WiredTigerChunkCache
 WiredTigerError
+WiredTigerGroup
 WiredTigerHS
 WiredTigerHook
 WiredTigerHookCreator
 WiredTigerHookInfo
 WiredTigerHookManager
 WiredTigerHookPlatformAPI
+WiredTigerIndex
 WiredTigerLAS
 WiredTigerLog
 WiredTigerPreplog
@@ -1208,6 +1215,7 @@ gettimeofday
 ggg
 gid
 github
+glibc
 globals
 globfree
 gobare
@@ -1367,6 +1375,7 @@ lexically
 lexicographically
 lf
 libdatasource
+libdl
 libmagic
 libpthread
 libpython
@@ -1636,6 +1645,7 @@ posix
 postrun
 postsize
 powershell
+ppc
 pragma
 pre
 pread
@@ -1774,6 +1784,7 @@ runone
 runtime
 rw
 rwlock
+rwlockattr
 sHQ
 sXXXXXX
 salvageUntilSuccess
@@ -1794,6 +1805,7 @@ serializable
 sessionp
 setUp
 setUpConnectionOpen
+setkind
 setkv
 setname
 setrlimit
@@ -2090,6 +2102,7 @@ valuep
 valuesize
 valuev
 variadic
+vcpkg
 vcvars
 vd
 vdata

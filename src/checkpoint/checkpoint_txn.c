@@ -43,7 +43,7 @@ static int
 __checkpoint_name_ok(WT_SESSION_IMPL *session, const char *name, size_t len, bool allow_all)
 {
     /* Check for characters we don't want to see in a metadata file. */
-    WT_RET(__wt_name_check(session, name, len, true));
+    WT_RET(__wt_name_check(session, name, len, false, true));
 
     /*
      * The internal checkpoint name is special, applications aren't allowed to use it. Be aggressive
@@ -2122,6 +2122,12 @@ err:
     WT_TRET(__checkpoint_disagg_advance(session, ckpt_tmp_ts, !failed && ret == 0));
 
     WT_TRET(__checkpoint_teardown(session, failed, saved_isolation));
+
+    /* The history store handles are acquired outside the checkpoint handle list. */
+    if (hs_dhandle != NULL)
+        WT_WITH_DHANDLE(session, hs_dhandle, WT_TRET(__wt_session_release_dhandle(session)));
+    if (hs_dhandle_shared != NULL)
+        WT_WITH_DHANDLE(session, hs_dhandle_shared, WT_TRET(__wt_session_release_dhandle(session)));
 
     return (ret);
 }
