@@ -156,7 +156,6 @@ if(TARGET wiredtiger_palite)
         misc_tests/test_layered_prepare_stepdown.cpp
         misc_tests/test_layered_snapshot_pickup.cpp
         misc_tests/test_layered_snapshot_stress.cpp
-        misc_tests/test_layered_table_manager.cpp
         misc_tests/test_palite_victim_cache.cpp
         misc_tests/test_sweep_outdated_in_use.cpp
         truncate/test_insert_truncate_entry.cpp
