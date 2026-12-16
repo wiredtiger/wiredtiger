@@ -415,7 +415,7 @@ main(int argc, char *argv[])
     PAGE_WAIT_ROUTE routes[NUM_PAGE_WAIT_ROUTES];
     char home[1024];
     uint64_t previous_key, target_key, next_key;
-    int64_t eviction_page_locked_before, eviction_page_locked_after;
+    int64_t eviction_page_locked_interrupted_before, eviction_page_locked_interrupted_after;
     bool callback_called, owner_is_paused;
     int ret;
     size_t i;
@@ -458,7 +458,8 @@ main(int argc, char *argv[])
     owner_is_paused = wait_for_page_owner();
     testutil_assert(owner_is_paused);
     testutil_check(conn->open_session(conn, NULL, NULL, &stat_session));
-    eviction_page_locked_before = get_stat(stat_session, WT_STAT_CONN_EVICTION_PAGE_LOCKED);
+    eviction_page_locked_interrupted_before =
+      get_stat(stat_session, WT_STAT_CONN_EVICTION_PAGE_LOCKED_INTERRUPTED);
     testutil_check(stat_session->close(stat_session, NULL));
 
     for (i = 0; i < NUM_PAGE_WAIT_ROUTES; ++i) {
@@ -476,10 +477,12 @@ main(int argc, char *argv[])
     }
 
     testutil_check(conn->open_session(conn, NULL, NULL, &stat_session));
-    eviction_page_locked_after = get_stat(stat_session, WT_STAT_CONN_EVICTION_PAGE_LOCKED);
+    eviction_page_locked_interrupted_after =
+      get_stat(stat_session, WT_STAT_CONN_EVICTION_PAGE_LOCKED_INTERRUPTED);
     testutil_check(stat_session->close(stat_session, NULL));
     testutil_assert(
-      eviction_page_locked_after - eviction_page_locked_before == NUM_PAGE_WAIT_ROUTES);
+      eviction_page_locked_interrupted_after - eviction_page_locked_interrupted_before ==
+      NUM_PAGE_WAIT_ROUTES);
 
     release_page_owner();
     testutil_check(pthread_join(page_owner, NULL));

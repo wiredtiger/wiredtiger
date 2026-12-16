@@ -689,7 +689,7 @@ read:
                     if (event_handler->handle_general != NULL &&
                       event_handler->handle_general(event_handler, &S2C(session)->iface,
                         &session->iface, WT_EVENT_INTERRUPT_EVICTION, NULL) != 0) {
-                        WT_STAT_CONN_INCR(session, eviction_page_locked);
+                        WT_STAT_CONN_INCR(session, eviction_page_locked_interrupted);
                         return (WT_ROLLBACK);
                     }
                 }

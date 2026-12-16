@@ -6587,7 +6587,7 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
 /*! cache: application requested eviction interrupt */
 #define	WT_STAT_CONN_EVICTION_INTERRUPTED_BY_APP	1077
 /*! cache: application requested page acquisition interruption */
-#define	WT_STAT_CONN_EVICTION_PAGE_LOCKED		1078
+#define	WT_STAT_CONN_EVICTION_PAGE_LOCKED_INTERRUPTED	1078
 /*! cache: application thread time evicting (usecs) */
 #define	WT_STAT_CONN_EVICTION_APP_TIME			1079
 /*!
