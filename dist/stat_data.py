@@ -172,6 +172,10 @@ class TxnStat(Stat):
     prefix = 'transaction'
     def __init__(self, name, desc, flags='', otel_type='otel_none'):
         Stat.__init__(self, name, TxnStat.prefix, desc, flags, otel_type)
+class VerifyStat(Stat):
+    prefix = 'verify'
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, VerifyStat.prefix, desc, flags, otel_type)
 class YieldStat(Stat):
     prefix = 'thread-yield'
     def __init__(self, name, desc, flags='', otel_type='otel_none'):
@@ -541,6 +545,7 @@ conn_stats = [
     CheckpointStat('checkpoint_handle_skipped', 'most recent handles skipped'),
     CheckpointStat('checkpoint_handle_walked', 'most recent handles walked'),
     CheckpointStat('checkpoint_hs_pages_reconciled', 'number of history store pages reconciled'),
+    CheckpointStat('checkpoint_hs_pages_skipped_new_dirty', 'number of history store pages skipped because they were first dirtied after the history store pass started'),
     CheckpointStat('checkpoint_pages_reconciled', 'number of pages reconciled'),
     CheckpointStat('checkpoint_pages_reconciled_bytes', 'number of bytes reconciled'),
     CheckpointStat('checkpoint_pages_reconciliation_skipped_evict_snapshot', 'number of pages whose reconciliation was skipped because eviction already reconciled them under the checkpoint snapshot'),
@@ -588,7 +593,7 @@ conn_stats = [
     CursorStat('cursor_cache', 'cursor close calls that result in cache'),
     CursorStat('cursor_cached_count', 'cached cursor count', 'no_clear,no_scale'),
     CursorStat('cursor_create', 'cursor create calls'),
-    CursorStat('cursor_insert', 'cursor insert calls', '', 'otel_counter'),
+    CursorStat('cursor_insert', 'insert calls', '', 'otel_counter'),
     CursorStat('cursor_insert_bulk', 'cursor bulk loaded cursor insert calls'),
     CursorStat('cursor_insert_bytes', 'cursor insert key and value bytes', 'size'),
     CursorStat('cursor_modify', 'cursor modify calls'),
@@ -1068,6 +1073,15 @@ conn_stats = [
     TxnStat('txn_walk_sessions', 'transaction walk of concurrent sessions'),
 
     ##########################################
+    # Verify statistics
+    ##########################################
+    VerifyStat('verify_disagg_bm_time', 'disaggregated storage block manager time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_dsk_image_time', 'disk image time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_hs_time', 'history store time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_row_key_order_time', 'row key order time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_state', 'progress state', 'no_clear,no_scale', otel_type='otel_gauge'),
+
+    ##########################################
     # Yield statistics
     ##########################################
     YieldStat('application_cache_interruptible_ops', 'application thread operations waiting for interruptible cache eviction'),
@@ -1405,6 +1419,8 @@ conn_dsrc_stats = [
     CacheStat('cache_read_leaf_delta', 'number of leaf pages read that had deltas attached'),
     CacheStat('cache_read_overflow', 'overflow pages read into cache'),
     CacheStat('cache_read_restored_tombstone_bytes', 'size of tombstones restored when reading a page'),
+    CacheStat('cache_read_trimmed', 'pages read into cache whose read buffer was trimmed to the page size'),
+    CacheStat('cache_read_trimmed_bytes', 'bytes released by trimming page read buffers', 'size'),
     CacheStat('cache_reverse_splits', 'reverse splits performed'),
     CacheStat('cache_reverse_splits_skipped_vlcs', 'reverse splits skipped because of VLCS namespace gap restrictions'),
     CacheStat('cache_scrub_restore', 'reconciled pages scrubbed and added back to the cache clean'),
@@ -1515,8 +1531,8 @@ conn_dsrc_stats = [
     ##########################################
     # Layered table statistics
     ##########################################
-    LayeredStat('layered_curs_blind_remove_follower', 'Layered table cursor blind remove operations on a follower', otel_type='otel_counter'),
-    LayeredStat('layered_curs_blind_remove_ingest_deleted', 'Layered table cursor blind remove operations on a key already removed locally', otel_type='otel_counter'),
+    LayeredStat('layered_curs_blind_remove_follower', 'cursor blind remove operations on a follower', otel_type='otel_counter'),
+    LayeredStat('layered_curs_blind_remove_ingest_deleted', 'cursor blind remove operations on a key already removed locally', otel_type='otel_counter'),
     LayeredStat('layered_curs_insert', 'Layered table cursor insert operations'),
     LayeredStat('layered_curs_modify', 'Layered table cursor modify operations'),
     LayeredStat('layered_curs_next', 'Layered table cursor next operations'),
@@ -1570,6 +1586,7 @@ conn_dsrc_stats = [
     ##########################################
     RecStat('rec_average_internal_page_delta_chain_length', 'average length of delta chain on internal page with deltas'),
     RecStat('rec_average_leaf_page_delta_chain_length', 'average length of delta chain on leaf page with deltas'),
+    RecStat('rec_deleted_ref_discarded', 'deleted child references discarded'),
     RecStat('rec_free_page_id_due_to_failed_replacement_reconciliation', 'free page ID due to failed page replacement reconciliation in disagg'),
     RecStat('rec_hs_wrapup_next_prev_calls', 'cursor next/prev calls during HS wrapup search_near'),
     RecStat('rec_ingest_garbage_collection_keys_disk_image', 'number of keys that are garbage collected from the disk images in the ingest btrees for disaggregated storage'),

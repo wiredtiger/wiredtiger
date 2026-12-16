@@ -217,13 +217,6 @@ config_bool(
     DEFAULT OFF
 )
 
-config_bool(
-    DYNAMIC_CRT
-    "Link with the MSVCRT DLL version"
-    DEFAULT OFF
-    DEPENDS "WT_WIN"
-)
-
 config_choice(
     SPINLOCK_TYPE
     "Set a spinlock type"
@@ -232,6 +225,14 @@ config_choice(
         "gcc;SPINLOCK_GCC;"
         "msvc;SPINLOCK_MSVC;WT_WIN"
         "pthread_adaptive;SPINLOCK_PTHREAD_MUTEX_ADAPTIVE;HAVE_LIBPTHREAD"
+)
+
+config_choice(
+    READ_WRITE_LOCK_TYPE
+    "Set a read/write lock type"
+    OPTIONS
+        "wiredtiger;READ_WRITE_LOCK_WIREDTIGER;"
+        "pthread;READ_WRITE_LOCK_PTHREAD;HAVE_LIBPTHREAD"
 )
 
 config_bool(
@@ -478,17 +479,6 @@ endif()
 
 if (HAVE_UNITTEST_ASSERTS AND NOT HAVE_UNITTEST)
     message(FATAL_ERROR "`HAVE_UNITTEST_ASSERTS` can only be enabled when `HAVE_UNITTEST` is enabled.")
-endif()
-
-if(WT_WIN)
-    # Check if we a using the dynamic or static run-time library.
-    if(DYNAMIC_CRT)
-        # Use the multithread-specific and DLL-specific version of the run-time library (MSVCRT.lib).
-        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
-    else()
-        # Use the multithread, static version of the run-time library.
-        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
-    endif()
 endif()
 
 if(ENABLE_ANTITHESIS)

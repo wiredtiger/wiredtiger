@@ -235,8 +235,8 @@ class test_layered_async_stepdown26_reversal(LayeredStepdownMixin, wttest.WiredT
         self.session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
         self.assertRaisesException(wiredtiger.WiredTigerError, step,
             '/conflict with a prepared update/')
-        self.assertRaisesException(wiredtiger.WiredTigerError, reverse,
-            '/conflict with a prepared update/')
+        # Nothing precedes the blocked first key, so reversing ends the walk.
+        self.assertEqual(reverse(), wiredtiger.WT_NOTFOUND)
         ingest_session.commit_transaction('commit_timestamp=' + self.timestamp_str(25) +
             ',durable_timestamp=' + self.timestamp_str(25))
         stable_session.rollback_transaction()
@@ -313,15 +313,6 @@ class test_layered_async_stepdown26_reversal_write(LayeredStepdownMixin, wttest.
                     cursor.next if self.forward else cursor.prev,
                     '/conflict with a prepared update/')
 
-            if self.forward:
-                # Repositioning can encounter the prepared key outside the reverse direction.
-                self.assertRaisesException(wiredtiger.WiredTigerError, cursors[1].prev,
-                    '/conflict with a prepared update/')
-                for prepared in prepared_sessions:
-                    prepared.rollback_transaction()
-                    prepared.close()
-                prepared_sessions.clear()
-
             expected = [] if self.remove else [(self.key(20), 'updated')]
             expected.append((self.key(10), 'stable'))
             for item in expected:
@@ -381,6 +372,8 @@ class test_layered_async_stepdown26_search(LayeredStepdownMixin, wttest.WiredTig
 
         try:
             self.complete_step_down(15)
+            # The prepared update still blocks readers on the follower until it is resolved.
+            self.assertEqual(prepared.rollback_transaction(), 0)
             cursor.set_key(self.key(40))
             self.assertEqual(cursor.search_near() if self.near else cursor.search(), 0)
             self.assertEqual((cursor.get_key(), cursor.get_value()), (self.key(40), 'value40'))
@@ -390,6 +383,5 @@ class test_layered_async_stepdown26_search(LayeredStepdownMixin, wttest.WiredTig
         finally:
             self.session.rollback_transaction()
             cursor.close()
-            self.assertEqual(prepared.rollback_transaction(), 0)
             prepare_cursor.close()
             prepared.close()
