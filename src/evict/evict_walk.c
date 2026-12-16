@@ -924,6 +924,8 @@ __evict_walk_target(WT_SESSION_IMPL *session)
 static WT_INLINE bool
 __evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)
 {
+    bool published;
+
     /*
      * Only worth doing where checkpoint reconciliation is the bottleneck being relieved, and where
      * the tree-level walk filters agree that an unvisited tree is still a candidate.
@@ -936,7 +938,10 @@ __evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)
         return (false);
 
     /* Without a published snapshot the image eviction writes is not the checkpoint's. */
-    return (__wt_ckpt_eviction_snap_current(session) != NULL);
+    WT_ENTER_GENERATION(session, WT_GEN_HAS_CKPT_SNAPSHOT);
+    published = __wt_ckpt_eviction_snap_current(session) != NULL;
+    WT_LEAVE_GENERATION(session, WT_GEN_HAS_CKPT_SNAPSHOT);
+    return (published);
 }
 
 /*
@@ -990,23 +995,22 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
                 return (true);
             }
         } else {
-            wt_timestamp_t pinned_stable_timestamp = __wt_txn_pinned_stable_timestamp(session);
-            if (newest_commit_timestamp > pinned_stable_timestamp) {
+            if (newest_commit_timestamp > __wt_txn_pinned_stable_timestamp(session)) {
                 if (!__evict_ahead_of_checkpoint(session, btree)) {
                     WT_STAT_CONN_INCR(session, eviction_server_skip_pages_checkpoint_timestamp);
                     return (true);
                 }
                 /*
                  * The checkpoint adopts one image per page. Reconciling again before the checkpoint
-                 * timestamp moves rewrites the same blocks for nothing.
+                 * timestamp moves rewrites the same blocks for nothing, and eviction would refuse
+                 * it anyway.
                  */
-                if (page->modify->rec_pinned_stable_timestamp >= pinned_stable_timestamp) {
+                if (__wti_evict_ckpt_ts_unmoved(session, page)) {
                     WT_STAT_CONN_INCR(
                       session, eviction_server_skip_pages_checkpoint_timestamp_not_move);
                     return (true);
                 }
                 ahead_of_checkpoint = true;
-                WT_STAT_CONN_INCR(session, eviction_server_pages_queued_ahead_of_checkpoint);
             }
         }
     }
@@ -1058,6 +1062,9 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
         if (!high_pressure)
             return (true);
     }
+
+    if (ahead_of_checkpoint)
+        WT_STAT_CONN_INCR(session, eviction_server_pages_queued_ahead_of_checkpoint);
     return (false);
 }
 
