@@ -354,17 +354,21 @@ __ref_addr_free(WT_SESSION_IMPL *session, WT_REF *ref, bool exclusive)
      *
      * However as we could be the child of a page being split the ref->home pointer which tells us
      * whether the addr is on or off page could change concurrently. To avoid this we save the home
-     * pointer before we do the compare and swap. While the second acquire read should be sufficient
-     * we use an acquire read on the ref->home pointer as that is the standard mechanism to
-     * guarantee we read the current value.
+     * pointer before we do the compare and swap. The acquire read of the home pointer pairs with
+     * the release store that updates it after the address has been instantiated: observing the new
+     * home guarantees the read of the address that follows observes the instantiated address.
      *
      * We don't reread this value inside loop as if it was to change then we would be pointing at a
      * new parent, which would mean that our ref->addr must have been instantiated and thus we are
      * safe to free it at the end of this function.
+     *
+     * The load only supplies the expected value for the compare-and-swap that clears the address,
+     * so it needs no ordering: a successful swap is what orders the free after the stores that
+     * installed it.
      */
-    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
+    home = __wt_atomic_load_ptr_acquire(&ref->home);
     do {
-        WT_ACQUIRE_READ_WITH_BARRIER(ref_addr, ref->addr);
+        ref_addr = __wt_atomic_load_ptr_relaxed(&ref->addr);
         if (ref_addr == NULL)
             return;
     } while (!__wt_atomic_cas_ptr(&ref->addr, ref_addr, NULL));

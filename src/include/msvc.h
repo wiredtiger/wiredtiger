@@ -276,6 +276,8 @@ __wt_atomic_store_double_relaxed(double *vp, double v)
     *vp = v;
 }
 
+#define __wt_atomic_load_enum(vp) (*(vp))
+#define __wt_atomic_store_enum(vp, v) (void)_InterlockedExchange((volatile long *)(vp), (long)(v))
 #define __wt_atomic_load_enum_relaxed(vp) (*(vp))
 #define __wt_atomic_load_enum_acquire(vp) (WT_ACQUIRE_BARRIER(), *(vp))
 #define __wt_atomic_store_enum_relaxed(vp, v) (*(vp) = (v))
@@ -285,6 +287,9 @@ __wt_atomic_store_double_relaxed(double *vp, double v)
         *(vp) = (v);                          \
     } while (0)
 
+#define __wt_atomic_load_ptr(vp) (*(vp))
+#define __wt_atomic_store_ptr(vp, v) \
+    (void)_InterlockedExchangePointer((void *volatile *)(vp), (void *)(v))
 #define __wt_atomic_load_ptr_relaxed(vp) (*(vp))
 #define __wt_atomic_store_ptr_relaxed(vp, v) (*(vp) = (v))
 

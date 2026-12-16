@@ -37,18 +37,20 @@ __wt_session_array_walk(WT_SESSION_IMPL *session,
      * contents change during traversal. We expect the calling code to handle this. See the Slotted
      * array usage pattern in the architecture guide for more details.
      */
-    WT_READ_ONCE(session_cnt, conn->session_array.cnt);
+    session_cnt = __wt_atomic_load_uint32(&conn->session_array.cnt);
     WT_ASSERT(session, session_cnt <= conn->session_array.size);
     WT_ASSERT(session, WT_CONN_SESSIONS_GET(conn) != NULL);
 
     for (i = 0, array_session = WT_CONN_SESSIONS_GET(conn); i < session_cnt; i++, array_session++) {
         /*
-         * This acquire read is paired with a WT_RELEASE_WRITE_WITH_BARRIER from the session create
-         * logic, and guarantees that by the time this thread sees active == 1 all other fields in
-         * the session have been initialized properly. Any other ordering constraints, such as
-         * ensuring this loop occurs in-order, are not intentional.
+         * This read is paired with the store in the session create logic, and guarantees that by
+         * the time this thread sees active == 1 all other fields in the session have been
+         * initialized properly. It and the read of the session count are sequentially consistent so
+         * a walk for a generation cannot miss a session that goes on to enter the generation the
+         * walk is checking. Any other ordering constraints, such as ensuring this loop occurs
+         * in-order, are not intentional.
          */
-        WT_ACQUIRE_READ_WITH_BARRIER(active, array_session->active);
+        active = __wt_atomic_load_uint32(&array_session->active);
 
         /* Skip inactive sessions. */
         if (!active)

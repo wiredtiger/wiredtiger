@@ -2157,12 +2157,10 @@ __checkpoint_db_wrapper(WT_SESSION_IMPL *session, const char *cfg[])
     __wt_atomic_store_bool_v_release(&txn_global->checkpoint_running, true);
 
     /*
-     * FIXME-WT-11149: Some reading threads rely on the value of checkpoint running flag being
-     * written before the checkpoint generation number (set inside the checkpoint call below).
-     * Introduce a release barrier here to guarantee the right order.
+     * Some reading threads rely on the checkpoint running flag being written before the checkpoint
+     * generation number, which is bumped inside the checkpoint call below with a sequentially
+     * consistent increment.
      */
-    WT_RELEASE_BARRIER();
-
     ret = __checkpoint_db_internal(session, cfg);
     __wt_atomic_store_ptr_release(&session->ckpt.db_cfg, NULL);
 

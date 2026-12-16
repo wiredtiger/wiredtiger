@@ -470,7 +470,7 @@ __reconcile(WT_SESSION_IMPL *session, WT_REF *ref, WT_SALVAGE_COOKIE *salvage, u
         WT_STAT_CONN_DSRC_INCR(session, cache_eviction_blocked_no_progress);
         ret = __wt_set_return(session, EBUSY);
     }
-    addr = ref->addr;
+    addr = __wt_atomic_load_ptr_relaxed(&ref->addr);
 
     /*
      * Fail 1% of the time after we have built the disk image but before we wrap up reconciliation.
@@ -487,7 +487,7 @@ __reconcile(WT_SESSION_IMPL *session, WT_REF *ref, WT_SALVAGE_COOKIE *salvage, u
      * inserting updates to the history store and then failing can leave us in a bad state.
      */
     if (ret != 0) {
-        WT_ASSERT_ALWAYS(session, addr == NULL || ref->addr != NULL,
+        WT_ASSERT_ALWAYS(session, addr == NULL || __wt_atomic_load_ptr_relaxed(&ref->addr) != NULL,
           "Reconciliation trying to free the page that has been written to disk");
         WT_IGNORE_RET(__rec_write_err(session, r, page));
         WT_IGNORE_RET(__reconcile_post_wrapup(session, r, page, flags, page_lockedp));
@@ -2561,8 +2561,8 @@ __rec_ref_addr_is_deleted(WT_SESSION_IMPL *session, WT_REF *ref)
      * no copy is needed; parent splits can replace the address, requiring home to be read before
      * addr with an acquire read.
      */
-    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
-    addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
+    home = __wt_atomic_load_ptr_acquire(&ref->home);
+    addr = __wt_atomic_load_ptr_acquire(&ref->addr);
     return (addr != NULL && !__wt_off_page(home, addr) &&
       __wt_cell_type_raw((WT_CELL *)addr) == WT_CELL_ADDR_DEL);
 }
@@ -2615,7 +2615,7 @@ __rec_copy_prev_addr(WT_SESSION_IMPL *session, WTI_RECONCILE *r)
 
     switch (mod->rec_result) {
     case 0:
-        WT_ASSERT(session, r->ref->addr != NULL);
+        WT_ASSERT(session, __wt_atomic_load_ptr_relaxed(&r->ref->addr) != NULL);
         break;
     case WT_PM_REC_EMPTY: /* Page deleted */
         WT_ASSERT_ALWAYS(session, false, "write delta for a new page.");
@@ -2628,7 +2628,7 @@ __rec_copy_prev_addr(WT_SESSION_IMPL *session, WTI_RECONCILE *r)
             multi->addr.type = mod->mod_replace.type;
             WT_TIME_AGGREGATE_COPY(&multi->addr.ta, &mod->mod_replace.ta);
         } else
-            WT_ASSERT(session, r->ref->addr != NULL);
+            WT_ASSERT(session, __wt_atomic_load_ptr_relaxed(&r->ref->addr) != NULL);
         break;
     case WT_PM_REC_MULTIBLOCK: /* Multiple blocks */
         WT_ASSERT(session, mod->mod_multi_entries == 1);
@@ -2639,7 +2639,7 @@ __rec_copy_prev_addr(WT_SESSION_IMPL *session, WTI_RECONCILE *r)
             multi->addr.type = mod->mod_multi->addr.type;
             WT_TIME_AGGREGATE_COPY(&multi->addr.ta, &mod->mod_multi->addr.ta);
         } else
-            WT_ASSERT(session, r->ref->addr != NULL);
+            WT_ASSERT(session, __wt_atomic_load_ptr_relaxed(&r->ref->addr) != NULL);
         break;
     default:
         return (__wt_illegal_value(session, mod->rec_result));
@@ -3063,7 +3063,7 @@ __wt_bulk_wrapup(WT_SESSION_IMPL *session, WT_CURSOR_BULK *cbulk)
     __rec_write_page_status(session, r);
 
     /* Mark the page's parent and the tree dirty. */
-    parent = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&r->ref->home);
+    parent = __wt_atomic_load_ptr_relaxed(&r->ref->home);
     WT_ERR(__wt_page_modify_init(session, parent));
     __wt_page_modify_set(session, parent);
 
@@ -3350,7 +3350,8 @@ __rec_write_wrapup(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_RECONCILE_TIME
             break;
 
         /* We need to retain the block address if we skipped writing the page. */
-        if (r->multi_next == 1 && F_ISSET(r->multi, WT_MULTI_SKIP_WRITE) && ref->addr != NULL) {
+        if (r->multi_next == 1 && F_ISSET(r->multi, WT_MULTI_SKIP_WRITE) &&
+          __wt_atomic_load_ptr_relaxed(&ref->addr) != NULL) {
             WT_ASSERT(session,
               F_ISSET(btree, WT_BTREE_DISAGGREGATED) && r->multi->addr.block_cookie == NULL);
             break;
@@ -3381,7 +3382,7 @@ __rec_write_wrapup(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_RECONCILE_TIME
                  * We need to retain the block address if we skipped writing the page again. Free
                  * the block address otherwise if it is available.
                  */
-                if (ref->addr != NULL) {
+                if (__wt_atomic_load_ptr_relaxed(&ref->addr) != NULL) {
                     if (page->disagg_info == NULL)
                         WT_RET(__wt_ref_block_free(session, ref, true, false));
                     /*
@@ -3535,7 +3536,9 @@ __rec_write_wrapup(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_RECONCILE_TIME
                     page->disagg_info->block_meta = *r->multi->block_meta;
                 WT_TIME_AGGREGATE_MERGE_OBSOLETE_VISIBLE(session, &stop_ta, &mod->mod_replace.ta);
             } else {
-                WT_ASSERT(session, F_ISSET(btree, WT_BTREE_DISAGGREGATED) && r->ref->addr != NULL);
+                WT_ASSERT(session,
+                  F_ISSET(btree, WT_BTREE_DISAGGREGATED) &&
+                    __wt_atomic_load_ptr_relaxed(&r->ref->addr) != NULL);
                 WT_ASSERT(session, F_ISSET(r->multi, WT_MULTI_SKIP_WRITE));
                 /*
                  * Skip-write with no cookie: the previous reconciliation reset rec_result to 0, so
@@ -3649,7 +3652,7 @@ split:
     if (WT_TIME_AGGREGATE_HAS_STOP(&stop_ta)) {
         WT_RET(__wt_calloc_one(session, &stop_tap));
         WT_TIME_AGGREGATE_COPY(stop_tap, &stop_ta);
-        WT_RELEASE_WRITE_WITH_BARRIER(mod->stop_ta, stop_tap);
+        __wt_atomic_store_ptr(&mod->stop_ta, stop_tap);
     }
 
     return (0);

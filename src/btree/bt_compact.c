@@ -116,9 +116,13 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
      *
      * Read the home page once and before the address, with an acquire read: the off-page test and
      * the cell it selects have to agree.
+     *
+     * The ref is locked, so only a split of the parent can change the address, instantiating it.
+     * The acquire read of the address pairs with that swap, making the instantiated address safe to
+     * dereference.
      */
-    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
-    addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
+    home = __wt_atomic_load_ptr_acquire(&ref->home);
+    addr = __wt_atomic_load_ptr_acquire(&ref->addr);
     WT_ASSERT(session, addr != NULL);
 
     new_cookie = NULL;
@@ -155,12 +159,13 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
     addr->block_cookie = new_cookie;
     addr->block_cookie_size = copy->size;
 
-    ref->addr = addr;
+    /* The release is for the address dependency of the readers. */
+    __wt_atomic_store_ptr_release(&ref->addr, addr);
     return (0);
 
 err:
     __wt_free(session, new_cookie);
-    if (addr != ref->addr)
+    if (addr != __wt_atomic_load_ptr_relaxed(&ref->addr))
         __wt_free(session, addr);
     return (ret);
 }
@@ -189,7 +194,8 @@ __compact_page(WT_SESSION_IMPL *session, WT_REF *ref, bool *skipp)
      * Don't bother rewriting deleted pages but also don't skip. The on-disk block with an address
      * is discarded by the next checkpoint, if it has not already been freed.
      */
-    if (previous_state == WT_REF_DELETED && ref->page_del == NULL && ref->addr != NULL)
+    if (previous_state == WT_REF_DELETED && ref->page_del == NULL &&
+      __wt_atomic_load_ptr_relaxed(&ref->addr) != NULL)
         *skipp = false;
 
     /*

@@ -989,7 +989,7 @@ __verify_tree(
     btree = S2BT(session);
     bm = btree->bm;
     unpack = &_unpack;
-    home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    home = __wt_atomic_load_ptr_relaxed(&ref->home);
     page = ref->page;
     from_delta = page->disagg_info != NULL && page->disagg_info->block_meta.delta_count > 0;
     WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_TREE_WALK);
@@ -1219,7 +1219,7 @@ celltype_err:
              * where inmem inserts a blank page to fill a namespace gap on the left-hand side of the
              * tree. If the situation is what we expect, go to the next entry; otherwise complain.
              */
-            if (child_ref->addr == NULL) {
+            if (__wt_atomic_load_ptr_relaxed(&child_ref->addr) == NULL) {
                 /* The entry number has already been incremented above, so 1 is the first. */
                 if (entry == 1)
                     continue;
@@ -1230,9 +1230,8 @@ celltype_err:
             }
 
             /* Unpack the address block and check timestamps */
-            __wt_cell_unpack_addr(session,
-              ((WT_PAGE *)__wt_atomic_load_ptr_relaxed(&child_ref->home))->dsk, child_ref->addr,
-              unpack);
+            __wt_cell_unpack_addr(session, __wt_atomic_load_ptr_relaxed(&child_ref->home)->dsk,
+              __wt_atomic_load_ptr_relaxed(&child_ref->addr), unpack);
             WT_RET(__verify_addr_ts(session, child_ref, unpack, from_delta, vs));
 
             /*
@@ -1308,9 +1307,8 @@ celltype_err:
             }
 
             /* Unpack the address block and check timestamps */
-            __wt_cell_unpack_addr(session,
-              ((WT_PAGE *)__wt_atomic_load_ptr_relaxed(&child_ref->home))->dsk, child_ref->addr,
-              unpack);
+            __wt_cell_unpack_addr(session, __wt_atomic_load_ptr_relaxed(&child_ref->home)->dsk,
+              __wt_atomic_load_ptr_relaxed(&child_ref->addr), unpack);
             WT_RET(__verify_addr_ts(session, child_ref, unpack, from_delta, vs));
 
             /*

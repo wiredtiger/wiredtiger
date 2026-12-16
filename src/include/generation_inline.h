@@ -12,14 +12,13 @@
 
 /*
  * __wt_gen --
- *     Return the resource's generation. The acquire ordering is for readers that must observe the
- *     generation no older than another variable they loaded before it; the protocol's own ordering
- *     comes from the full barriers at its publish points.
+ *     Return the resource's generation. Sequentially consistent, as required by the publish and
+ *     re-check when entering a generation and by the scans of the session generations.
  */
 static WT_INLINE uint64_t
 __wt_gen(WT_SESSION_IMPL *session, int which)
 {
-    return (__wt_atomic_load_uint64_v_acquire(&S2C(session)->generations[which]));
+    return (__wt_atomic_load_uint64_v(&S2C(session)->generations[which]));
 }
 
 /*

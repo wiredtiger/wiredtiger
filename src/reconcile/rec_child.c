@@ -244,7 +244,7 @@ __wti_rec_child_modify(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *ref,
              * happens, the truncate simply isn't reflected in this reconciliation and will be
              * picked up the next time the parent page is reconciled.
              */
-            WT_ASSERT(session, ref->addr != NULL);
+            WT_ASSERT(session, __wt_atomic_load_ptr_relaxed(&ref->addr) != NULL);
             goto done;
 
         case WT_REF_DELETED:
@@ -401,7 +401,7 @@ __wti_rec_child_modify(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *ref,
              * it will have an address; if we didn't find the split page in the first step, it won't
              * have an address and we ignore it, it's not part of the checkpoint.
              */
-            if (ref->addr == NULL)
+            if (__wt_atomic_load_ptr_relaxed(&ref->addr) == NULL)
                 cmsp->state = WTI_CHILD_IGNORE;
             goto done;
 

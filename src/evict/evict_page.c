@@ -602,14 +602,6 @@ __wt_evict(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF_STATE previous_state, u
     WT_ENTER_GENERATION(session, WT_GEN_SPLIT);
 
     /*
-     * Checkpoint waits for evictions only if the tree has one in progress. The full barrier makes
-     * sure checkpoint sees this eviction or this eviction sees the sync state. Entering the
-     * eviction generation already does this for a first-level eviction.
-     */
-    if (timeline.reentry_hs_eviction)
-        WT_FULL_BARRIER();
-
-    /*
      * Immediately increment the forcible eviction counter, we might do an in-memory split and not
      * an eviction, which skips the other statistics.
      */
@@ -806,7 +798,7 @@ __evict_delete_ref(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
      * have already been freed.
      */
     if (!LF_ISSET(WT_EVICT_CALL_NO_SPLIT | WT_EVICT_CALL_CLOSING)) {
-        parent = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+        parent = __wt_atomic_load_ptr_relaxed(&ref->home);
         WT_INTL_INDEX_GET(session, parent, pindex);
         ndeleted = __wt_atomic_add_uint32_v(&pindex->deleted_entries, 1);
 
@@ -887,7 +879,7 @@ __evict_page_clean_update(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
      * to WT_REF_DELETED.
      */
     __wt_ref_out(session, ref);
-    if (ref->addr == NULL) {
+    if (__wt_atomic_load_ptr_relaxed(&ref->addr) == NULL) {
         WT_WITH_PAGE_INDEX(session, ret = __evict_delete_ref(session, ref, flags));
         WT_RET_BUSY_OK(ret);
     } else
@@ -913,7 +905,9 @@ __evict_page_dirty_update(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_
     mod = ref->page->modify;
     closing = FLD_ISSET(evict_flags, WT_EVICT_CALL_CLOSING);
 
-    WT_ASSERT(session, ref->addr == NULL || F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED));
+    WT_ASSERT(session,
+      __wt_atomic_load_ptr_relaxed(&ref->addr) == NULL ||
+        F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED));
 
     switch (mod->rec_result) {
     case WT_PM_REC_EMPTY:
@@ -967,15 +961,16 @@ __evict_page_dirty_update(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_
              * writing the page.
              */
             if (mod->mod_replace.block_cookie != NULL) {
-                WT_ASSERT(session, ref->addr == NULL);
+                WT_ASSERT(session, __wt_atomic_load_ptr_relaxed(&ref->addr) == NULL);
                 WT_RET(__wt_calloc_one(session, &addr));
                 *addr = mod->mod_replace;
                 mod->mod_replace.block_cookie = NULL;
                 mod->mod_replace.block_cookie_size = 0;
-                ref->addr = addr;
+                __wt_atomic_store_ptr_release(&ref->addr, addr);
             } else
-                WT_ASSERT(
-                  session, F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) && ref->addr != NULL);
+                WT_ASSERT(session,
+                  F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) &&
+                    __wt_atomic_load_ptr_relaxed(&ref->addr) != NULL);
             /*
              * A disaggregated page discarded without a disk image must have its backing block
              * behind the materialization frontier so it can be read back safely.
