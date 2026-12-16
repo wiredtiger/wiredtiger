@@ -536,6 +536,21 @@ functions:
     - *gen_github_token
     - *get_automation_scripts
     - *configure_wiredtiger
+    - command: shell.exec
+      type: setup
+      params:
+        shell: bash
+        script: |
+          skip_cache_save="${vcpkg_checkout_cache_hit|false}"
+          if [ ! -d wiredtiger/.vcpkg ]; then
+            echo "No vcpkg checkout to cache; skipping save."
+            skip_cache_save=true
+          fi
+          echo "vcpkg_checkout_cache_hit: '$skip_cache_save'" > skip_vcpkg_cache_save.yml
+    - command: expansions.update
+      type: setup
+      params:
+        file: skip_vcpkg_cache_save.yml
     - command: cache.save
       type: setup
       params:
