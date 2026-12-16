@@ -210,7 +210,7 @@ functions:
         aws_key: ${aws_key}
         aws_secret: ${aws_secret}
         remote_path: wiredtiger/cache/vcpkg
-        key_files: [wiredtiger/cmake/setup_vcpkg.cmake]
+        key_files: [wiredtiger/cmake/setup_vcpkg.cmake, wiredtiger/vcpkg.json]
         key_expansions: ["${distro_id}"]
         preserve_symlinks: true
   "generate github token": &gen_github_token
