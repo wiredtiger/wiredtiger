@@ -2266,11 +2266,18 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
 
     /*
      * If we have made some updates visible, start a new snapshot generation: any cached snapshots
-     * have to be refreshed. The advance follows the ID removal because a snapshot records the
-     * generation before scanning the table. It precedes the durable timestamp clear, so a snapshot
-     * refreshed once all_durable covers this commit sees every update at or below all_durable, and
-     * precedes releasing a waiting checkpoint for the same reason. all_durable trails visibility:
-     * new snapshots see this commit before all_durable advances to cover it.
+     * have to be refreshed. A snapshot records the generation before it scans the table, so the
+     * advance comes after the ID removal.
+     *
+     * The advance also comes before the two steps that let other threads rely on this commit. A
+     * checkpoint waiting for in-flight commits continues once we leave the generation below, and
+     * refreshes its snapshot. A reader can pick a read timestamp that covers this commit once the
+     * durable timestamp is cleared and all_durable moves past it, and refreshes its snapshot. A
+     * refresh keeps the old snapshot when the generation is unchanged. Advancing after either step
+     * would be a bug: the checkpoint or reader would keep a snapshot that excludes this commit, and
+     * both are required to include it.
+     *
+     * A new snapshot sees this commit from the ID removal, which is before all_durable covers it.
      */
     if (!readonly)
         __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
