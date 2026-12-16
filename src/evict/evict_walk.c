@@ -780,6 +780,10 @@ err:
     if (dhandle_list_locked)
         __wt_readunlock(session, &conn->dhandle_lock);
 
+    /* An interrupted walk or a queue already at its limit does not count as an empty scan. */
+    __evict_update_empty_walks(evict, __evict_is_follower(session),
+      ret == 0 && !shutdown && slot < max_entries && slot == queue->evict_entries);
+
     /*
      * If we didn't find any entries on a walk when we weren't interrupted, let our caller know.
      */

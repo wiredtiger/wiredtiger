@@ -1031,6 +1031,33 @@ __evict_queue_empty(WTI_EVICT_QUEUE *queue, bool server_check)
 }
 
 /*
+ * __evict_is_follower --
+ *     Only disaggregated followers wait for checkpoint adoption to advance pruning.
+ */
+static WT_INLINE bool
+__evict_is_follower(WT_SESSION_IMPL *session)
+{
+    return (__wt_conn_is_disagg(session) &&
+      !__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+}
+
+/*
+ * __evict_update_empty_walks --
+ *     A follower may need a newer checkpoint to reclaim ingest pages, even under dirty or update
+ *     pressure. Keep trying when the cache itself is full or urgent work is pending. Count one past
+ *     the threshold to distinguish the first short wait from subsequent adaptive waits.
+ */
+static WT_INLINE void
+__evict_update_empty_walks(WT_EVICT *evict, bool follower, bool empty)
+{
+    if (!empty || !follower || F_ISSET(evict, WT_EVICT_CACHE_CLEAN_HARD) ||
+      !__evict_queue_empty(evict->evict_urgent_queue, false))
+        evict->empty_walks = 0;
+    else if (evict->empty_walks <= WTI_EVICT_EMPTY_WALKS)
+        ++evict->empty_walks;
+}
+
+/*
  * __evict_queue_full --
  *     Is the queue full (i.e., it has been populated with candidates and none of them have been
  *     evicted yet)?

@@ -562,10 +562,15 @@ done:
          */
         if (!WT_EVICT_HAS_WORKERS(session))
             __wt_evict_server_wake(session);
-        else if (F_ISSET(evict, WT_EVICT_CACHE_DIRTY_HARD))
-            __evict_wake_waiters(session, 1);
-        else
-            __wt_cond_signal(session, S2C(session)->evict_config.threads.wait_cond);
+        else {
+            /* A follower may also be waiting after repeated empty walks. */
+            if (__evict_is_follower(session))
+                __wt_evict_server_wake(session);
+            if (F_ISSET(evict, WT_EVICT_CACHE_DIRTY_HARD))
+                __evict_wake_waiters(session, 1);
+            else
+                __wt_cond_signal(session, S2C(session)->evict_config.threads.wait_cond);
+        }
     }
 
     return (queued);
