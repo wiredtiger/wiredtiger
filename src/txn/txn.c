@@ -1827,7 +1827,7 @@ err:
  */
 static int
 __txn_stepdown_copy_op(WT_SESSION_IMPL *session, WT_TXN *txn, WT_BTREE *stable_btree, WT_ITEM *key,
-  WT_CURSOR **stable_cursorp, WT_CURSOR **ingest_cursorp, uint32_t *ingest_cursor_stable_idp,
+  WT_CURSOR **stable_cursorp, WT_CURSOR **ingest_cursorp, uint64_t *ingest_cursor_stable_idp,
   WT_UPDATE **clonep)
 {
     WT_CURSOR *ingest_cursor;
@@ -1918,7 +1918,7 @@ __wt_txn_stepdown_copy_prepared(WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_s
     WT_TXN *txn;
     WT_TXN_OP *op;
     WT_UPDATE *clone;
-    uint32_t ingest_cursor_stable_id;
+    uint64_t ingest_cursor_stable_id;
     u_int i, mod_count;
 
     txn = txn_session->txn;
