@@ -2275,11 +2275,14 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     if (!readonly)
         __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
 
-    __txn_release(session);
-
-    /* Leave the commit generation after snapshot is released. */
+    /*
+     * The commit is complete at this point: its updates are visible to new snapshots and cached
+     * snapshots get refreshed. Stop holding back a checkpoint that waits for in-flight commits.
+     */
     if (!prepare)
         __wt_session_gen_leave(session, WT_GEN_TXN_COMMIT);
+
+    __txn_release(session);
 
     if (locked)
         __wt_readunlock(session, &txn_global->visibility_rwlock);
