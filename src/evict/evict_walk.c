@@ -915,29 +915,26 @@ __evict_walk_target(WT_SESSION_IMPL *session)
 
 /*
  * __evict_ahead_of_checkpoint --
- *     Return true if reconciling a page that holds updates above the checkpoint timestamp writes
- *     the image the running checkpoint would write, so the checkpoint adopts it instead of
- *     reconciling the page itself. That holds while the checkpoint's snapshot is published and the
- *     checkpoint has not yet reached the tree; once it has, a modified page belongs to the next
- *     checkpoint and cannot be evicted at all.
+ *     Return true if eviction can reconcile a page in the tree on behalf of the running checkpoint:
+ *     the checkpoint has published its snapshot but has not yet reached the tree. Eviction
+ *     reconciles under that snapshot, so the checkpoint adopts the resulting image instead of
+ *     reconciling the page itself.
  */
 static WT_INLINE bool
 __evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)
 {
     bool published;
 
-    /*
-     * Only worth doing where checkpoint reconciliation is the bottleneck being relieved, and where
-     * the tree-level walk filters agree that an unvisited tree is still a candidate.
-     */
-    if (!__wt_conn_is_disagg(session) || !F_ISSET(btree, WT_BTREE_DISAGGREGATED))
+    /* The checkpoint always reconciles history store and metadata pages itself. */
+    if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED) || WT_IS_HS(btree->dhandle) ||
+      WT_IS_DISAGG_META(btree->dhandle))
         return (false);
 
+    /* Once the checkpoint reaches the tree, its dirty pages belong to the next checkpoint. */
     if (__wt_atomic_load_uint64_acquire(&btree->checkpoint_gen) >=
       __wt_gen(session, WT_GEN_CHECKPOINT))
         return (false);
 
-    /* Without a published snapshot the image eviction writes is not the checkpoint's. */
     WT_ENTER_GENERATION(session, WT_GEN_HAS_CKPT_SNAPSHOT);
     published = __wt_ckpt_eviction_snap_current(session) != NULL;
     WT_LEAVE_GENERATION(session, WT_GEN_HAS_CKPT_SNAPSHOT);
@@ -1000,16 +997,6 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
                     WT_STAT_CONN_INCR(session, eviction_server_skip_pages_checkpoint_timestamp);
                     return (true);
                 }
-                /*
-                 * The checkpoint adopts one image per page. Reconciling again before the checkpoint
-                 * timestamp moves rewrites the same blocks for nothing, and eviction would refuse
-                 * it anyway.
-                 */
-                if (__wti_evict_ckpt_ts_unmoved(session, page)) {
-                    WT_STAT_CONN_INCR(
-                      session, eviction_server_skip_pages_checkpoint_timestamp_not_move);
-                    return (true);
-                }
                 ahead_of_checkpoint = true;
             }
         }
@@ -1033,8 +1020,7 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
      * Ingest trees are also exempt: pruning can reclaim memory without writing a page to storage,
      * even when no more updates arrive.
      *
-     * Accumulating more changes is not a reason to wait when the reconciliation is work the running
-     * checkpoint would otherwise have to do itself.
+     * Pages ahead of a running checkpoint are exempt too: the checkpoint writes them regardless.
      */
 #define WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD \
     0.9 /* Cache usage below 90% of the eviction trigger threshold is considered low pressure */
