@@ -202,28 +202,17 @@ functions:
       type: setup
       params:
         directory: wiredtiger
-    - command: shell.exec
+    - command: cache.restore
       type: setup
-      params:
-        shell: bash
-        script: |
-          set -e
-          key=$(git hash-object wiredtiger/cmake/setup_vcpkg.cmake)
-          echo "vcpkg_checkout_key: '$key'" > vcpkg_checkout.yml
-    - command: expansions.update
-      type: setup
-      params:
-        file: vcpkg_checkout.yml
-    - command: s3.get
-      type: setup
-      params:
-        <<: &vcpkg_checkout_cache
-          bucket: build_external
-          aws_key: ${aws_key}
-          aws_secret: ${aws_secret}
-          remote_file: wiredtiger/cache/vcpkg/${distro_id}/${vcpkg_checkout_key}.tgz
-        extract_to: wiredtiger
-        optional: true
+      params: &vcpkg_checkout_cache
+        name: vcpkg-checkout
+        bucket: build_external
+        aws_key: ${aws_key}
+        aws_secret: ${aws_secret}
+        remote_path: wiredtiger/cache/vcpkg
+        key_files: [wiredtiger/cmake/setup_vcpkg.cmake]
+        key_expansions: ["${distro_id}"]
+        preserve_symlinks: true
   "generate github token": &gen_github_token
     command: github.generate_token
     params:
@@ -547,24 +536,11 @@ functions:
     - *gen_github_token
     - *get_automation_scripts
     - *configure_wiredtiger
-    - command: shell.exec
-      type: setup
-      params:
-        shell: bash
-        script: |
-          if [ "${requester}" = commit ]; then
-            tar -czf vcpkg-checkout.tgz -C wiredtiger .vcpkg
-          fi
-    - command: s3.put
+    - command: cache.save
       type: setup
       params:
         <<: *vcpkg_checkout_cache
-        local_file: vcpkg-checkout.tgz
-        content_type: application/gzip
-        permissions: private
-        patchable: false
-        optional: true
-        skip_existing: true
+        paths: [wiredtiger/.vcpkg]
     - *make_wiredtiger
   "compile wiredtiger develop":
     - *gen_github_token
