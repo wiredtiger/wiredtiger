@@ -198,24 +198,25 @@ functions:
         echo "build --bes_keywords=evg:project=${project}" >> .bazelrc.evergreen_engflow_creds
         echo "build --workspace_status_command=./evergreen/engflow_workspace_status.sh" >> .bazelrc.evergreen_engflow_creds
   "get project":
-    - command: git.get_project
-      type: setup
-      params:
-        directory: wiredtiger
-    - command: cache.restore
-      type: setup
-      params: &vcpkg_checkout_cache
-        name: vcpkg-checkout
-        bucket: build_external
-        aws_key: ${aws_key}
-        aws_secret: ${aws_secret}
-        remote_path: wiredtiger/cache/vcpkg
-        # The cached is keyed on vcpkg version (setup_vcpkg.cmake) and vcpkg manifest (vcpkg.json).
-        # The cache should be invalidated if these inputs change.
-        key_files: [wiredtiger/cmake/setup_vcpkg.cmake, wiredtiger/vcpkg.json]
-        # Separate binaries by distro ID, because they are incompatible across OS and architectures.
-        key_expansions: ["${distro_id}"]
-        preserve_symlinks: true
+    command: git.get_project
+    type: setup
+    params:
+      directory: wiredtiger
+  "restore vcpkg checkout": &restore_vcpkg_checkout
+    command: cache.restore
+    type: setup
+    params: &vcpkg_checkout_cache
+      name: vcpkg-checkout
+      bucket: build_external
+      aws_key: ${aws_key}
+      aws_secret: ${aws_secret}
+      remote_path: wiredtiger/cache/vcpkg
+      # The cache is keyed on vcpkg version (setup_vcpkg.cmake) and vcpkg manifest (vcpkg.json).
+      # The cache should be invalidated if these inputs change.
+      key_files: [wiredtiger/cmake/setup_vcpkg.cmake, wiredtiger/vcpkg.json]
+      # Separate binaries by distro ID, because they are incompatible across OS and architectures.
+      key_expansions: ["${distro_id}"]
+      preserve_symlinks: true
   "generate github token": &gen_github_token
     command: github.generate_token
     params:
@@ -536,6 +537,7 @@ functions:
         fi
         echo "Ending 'make wiredtiger' step"
   "compile wiredtiger":
+    - *restore_vcpkg_checkout
     - *gen_github_token
     - *get_automation_scripts
     - *configure_wiredtiger
@@ -564,6 +566,7 @@ functions:
     - *gen_github_token
     - *get_automation_scripts
     - *checkout_develop
+    - *restore_vcpkg_checkout
     - *configure_wiredtiger
     - *make_wiredtiger
   "dump stacktraces": &dump_stacktraces
@@ -656,6 +659,7 @@ functions:
           ../../../tools/run_parallel.sh 'nice ./recovery-test.sh "${data_validation_stress_test_args} ${run_test_checkpoint_args}" WT_TEST.$t test_checkpoint' ${validation_stress_num_runs|120}
 
   "compile wiredtiger docs":
+    - *restore_vcpkg_checkout
     - command: shell.exec
       params:
         working_dir: "wiredtiger"
@@ -1061,23 +1065,24 @@ functions:
         ${PREPARE_PATH}
         ./test/evergreen/code_coverage_analysis.sh ${coverage_filter|src} ${num_jobs|4} ${python_binary|python3} ${generate_atlas_format} ${combine_coverage_report} ${first_coverage_file_path} ${second_coverage_file_path}
   "run code coverage tests":
-    command: shell.exec
-    params:
-      working_dir: "wiredtiger"
-      shell: bash
-      script: |
-        set -o errexit
-        set -o verbose
-        ${PREPARE_TEST_ENV}
-        test/evergreen/find_cmake.sh
+    - *restore_vcpkg_checkout
+    - command: shell.exec
+      params:
+        working_dir: "wiredtiger"
+        shell: bash
+        script: |
+          set -o errexit
+          set -o verbose
+          ${PREPARE_TEST_ENV}
+          test/evergreen/find_cmake.sh
 
-        # Record the start time, in seconds
-        date +%s > time.txt
+          # Record the start time, in seconds
+          date +%s > time.txt
 
-        ${python_binary|python3} test/evergreen/code_coverage/parallel_code_coverage.py -c ${code_coverage_test_file|test/evergreen/code_coverage/code_coverage_config.json} -b $(pwd)/build_ -j ${num_jobs} -s ${code_cov_extra_args} -v
+          ${python_binary|python3} test/evergreen/code_coverage/parallel_code_coverage.py -c ${code_coverage_test_file|test/evergreen/code_coverage/code_coverage_config.json} -b $(pwd)/build_ -j ${num_jobs} -s ${code_cov_extra_args} -v
 
-        # Record the end time, in seconds
-        date +%s >> time.txt
+          # Record the end time, in seconds
+          date +%s >> time.txt
 
   "code coverage publish report":
     command: s3.put
@@ -1456,6 +1461,7 @@ functions:
         ./model_test ${model_test_args}
 
   "compatibility test":
+    - *restore_vcpkg_checkout
     - command: shell.exec
       params:
         working_dir: "wiredtiger"
@@ -1463,6 +1469,8 @@ functions:
           set -o errexit
           set -o verbose
           export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
+          # Reuse the same vcpkg checkout when building each release branch.
+          export VCPKG_ROOT="$PWD/.vcpkg"
           test/compatibility/compatibility_test_for_releases.sh ${compat_test_args}
 
   "run-perf-test":
@@ -2080,30 +2088,35 @@ tasks:
       - func: "compile wiredtiger"
         vars:
           CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=Release
-      - func: "compile wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           HAVE_DIAGNOSTIC: -DHAVE_DIAGNOSTIC=0
           CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=Debug
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: gcc-7
           CXX: g++
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: gcc-8
           CXX: g++-8
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: gcc-9
           CXX: g++-9
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: gcc-11
           CXX: g++-11
+      - func: "make wiredtiger"
 
   - name: compile-clang
     tags: ["pull_request", "pull_request_compilers"]
@@ -2118,45 +2131,53 @@ tasks:
       - func: "compile wiredtiger"
         vars:
           CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=Release
-      - func: "compile wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           HAVE_DIAGNOSTIC: -DHAVE_DIAGNOSTIC=0
           CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=Debug
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: clang-7
           CXX: clang++-7
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: clang-8
           CXX: clang++-8
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: clang-9
           CXX: clang++-9
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: clang-10
           CXX: clang++-10
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: clang-11
           CXX: clang++-12
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: clang-13
           CXX: clang++-13
-      - func: "compile wiredtiger"
+      - func: "make wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_PRESET: default
           CC: clang-14
           CXX: clang++-14
+      - func: "make wiredtiger"
 
   # Compile WiredTiger with uncommon build flags to make sure we compile code that
   # is often pre-processed out.
@@ -2169,19 +2190,21 @@ tasks:
 
       # Check that WiredTiger will compile for code coverage, as this may switch to alternative
       # implementations of some code which may generate different compiler errors to a 'normal' build
-      - func: "compile wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=Coverage
           CODE_COVERAGE_FLAGS: -DCODE_COVERAGE_MEASUREMENT=1 -DINLINE_FUNCTIONS_INSTEAD_OF_MACROS=1
+      - func: "make wiredtiger"
 
       # Check that WiredTiger compiles when building for big endian systems.
       # This doesn't need to run on a big endian machine, we're just checking
       # that the code inside #ifdef WORDS_BIGENDIAN paths will compile.
-      - func: "compile wiredtiger"
+      - func: "configure wiredtiger"
         vars:
           WORDS_BIGENDIAN: -DWORDS_BIGENDIAN=1
           # The catch2 unit tests make use of WORDS_BIGENDIAN. Make sure they're compiled
           HAVE_UNITTEST: -DHAVE_UNITTEST=1
+      - func: "make wiredtiger"
 
   - name: make-check-test
     depends_on: *s-all-dep
@@ -4281,6 +4304,8 @@ tasks:
             set -o verbose
             ${PREPARE_TEST_ENV}
             export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
+            # Reuse the same vcpkg checkout when building each release branch.
+            export VCPKG_ROOT="$PWD/.vcpkg"
             ${python_binary|python3} test/compatibility/suite/compatibility_test.py ${compat_suite_args|-v 2} 2>&1
 
   - name: compatibility-test-against-develop
@@ -4330,15 +4355,9 @@ tasks:
   - name: import-compatibility-test
     commands:
       - func: "get project"
-      - command: shell.exec
-        params:
-          working_dir: "wiredtiger"
-          shell: bash
-          script: |
-            set -o errexit
-            set -o verbose
-            export COMPAT_TESTED_BRANCH="${branch_name}" COMPAT_TESTED_COMMIT="${revision}"
-            test/compatibility/compatibility_test_for_releases.sh -i
+      - func: "compatibility test"
+        vars:
+          compat_test_args: -i
 
   - name: generate-datafile-little-endian
     depends_on: *s-all-dep
@@ -4451,6 +4470,7 @@ tasks:
     depends_on: *s-all-dep
     commands:
       - func: "get project"
+      - func: "restore vcpkg checkout"
       - command: shell.exec
         params:
           working_dir: "wiredtiger/dist"
@@ -4464,6 +4484,7 @@ tasks:
   - name: configure-combinations
     commands:
       - func: "get project"
+      - func: "restore vcpkg checkout"
       - func: "generate github token"
       - func: "get automation-scripts"
       - command: shell.exec
@@ -4647,6 +4668,7 @@ tasks:
     # the Catch2-based unit tests. Code coverage results are captured on a per-test basis so we can determine which tests hit which code paths.
     commands:
       - func: "get project"
+      - func: "restore vcpkg checkout"
       - command: shell.exec
         params:
           working_dir: "wiredtiger"
@@ -4856,10 +4878,7 @@ tasks:
   - name: long-test
     commands:
       - func: "get project"
-      - func: "generate github token"
-      - func: "get automation-scripts"
-      - func: "configure wiredtiger"
-      - func: "make wiredtiger"
+      - func: "compile wiredtiger"
 
       # Run the long version of make check, that includes the full csuite tests
       - func: "make check all"
