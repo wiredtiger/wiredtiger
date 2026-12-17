@@ -87,6 +87,25 @@ check_next_raw_key_value_batch(WT_SESSION *session, const char *uri)
     REQUIRE(cursor->next_raw_key_value_batch(cursor, nullptr, &value, 1, &n) == 0);
     REQUIRE(strcmp(static_cast<const char *>(value.data), "v2") == 0);
 
+    /* Invalid arguments. Should be rejected without moving the cursor. */
+    REQUIRE(cursor->reset(cursor) == 0);
+    REQUIRE(cursor->next_raw_key_value_batch(cursor, &key, &value, 1, &n) == 0);
+    REQUIRE(require_get_key_value(cursor, "k1", "v1"));
+
+    n = 1;
+    REQUIRE(cursor->next_raw_key_value_batch(cursor, &key, &value, 0, &n) == EINVAL);
+    REQUIRE(n == 0);
+    n = 1;
+    REQUIRE(cursor->next_raw_key_value_batch(cursor, nullptr, nullptr, 1, &n) == EINVAL);
+    REQUIRE(n == 0);
+
+    /* The old key/value should still be valid. */
+    REQUIRE(require_get_key_value(cursor, "k1", "v1"));
+    REQUIRE(cursor->next_raw_key_value_batch(cursor, &key, &value, 1, &n) == 0);
+    REQUIRE(n == 1);
+    REQUIRE(strcmp(static_cast<const char *>(key.data), "k2") == 0);
+    REQUIRE(strcmp(static_cast<const char *>(value.data), "v2") == 0);
+
     REQUIRE(cursor->close(cursor) == 0);
 }
 

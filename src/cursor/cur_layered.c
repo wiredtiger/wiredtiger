@@ -2483,16 +2483,18 @@ __clayered_next_raw_kv_batch(
     WT_SESSION_IMPL *session;
     bool has_truncates;
     bool has_blocked_key;
+    bool started = false;
 
     CURSOR_API_CALL(cursor, session, ret, next_raw_kv_batch, clayered->dhandle);
     CURSOR_API_CHECK_SYSTEM_OVERLOAD(session, ret);
-    __cursor_novalue(cursor);
-    WT_ERR(__cursor_copy_release(cursor));
 
     *returned_countp = 0;
-
     if (count == 0 || (keys == NULL && values == NULL))
         WT_ERR(EINVAL);
+    started = true;
+
+    __cursor_novalue(cursor);
+    WT_ERR(__cursor_copy_release(cursor));
 
     WTI_CLAYERED_OP op;
     WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_ITERATE, false, &op));
@@ -2544,7 +2546,7 @@ __clayered_next_raw_kv_batch(
 
 err:
     __clayered_leave(clayered);
-    if (ret != 0)
+    if (started && ret != 0)
         F_CLR(iface, WT_CURSTD_KEY_SET | WT_CURSTD_VALUE_SET);
     API_END_RET(session, ret);
 }
