@@ -394,7 +394,7 @@ __wt_session_close_internal(WT_SESSION_IMPL *session)
     __wt_session_close_cache(session);
 
     /* A grown hash array is not kept for the next session in this slot. */
-    if (session->dhhash_size != conn->dh_hash_size)
+    if (session->dhhash_size != conn->dh_hash_size_initial)
         __wt_free(session, session->dhhash);
 
     /* Confirm we're not holding any hazard pointers. */
@@ -2865,7 +2865,7 @@ __open_session(WT_CONNECTION_IMPL *conn, WT_EVENT_HANDLER *event_handler, const 
     if (session_ret->cursor_cache == NULL)
         WT_ERR(__wt_calloc_def(session, conn->hash_size, &session_ret->cursor_cache));
     if (session_ret->dhhash == NULL) {
-        session_ret->dhhash_size = conn->dh_hash_size;
+        session_ret->dhhash_size = conn->dh_hash_size_initial;
         WT_ERR(__wt_calloc_def(session, session_ret->dhhash_size, &session_ret->dhhash));
     }
 

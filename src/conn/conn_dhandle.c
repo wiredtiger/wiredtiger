@@ -179,6 +179,53 @@ __conn_dhandle_destroy(WT_SESSION_IMPL *session, WT_DATA_HANDLE *dhandle)
 }
 
 /*
+ * __conn_dhandle_hash_grow --
+ *     Double the number of buckets in the connection's data handle hash array.
+ */
+static int
+__conn_dhandle_hash_grow(WT_SESSION_IMPL *session)
+{
+    struct __wt_dhhash *dhhash;
+    WT_CONNECTION_IMPL *conn;
+    WT_DATA_HANDLE *dhandle;
+    WT_DECL_RET;
+    uint64_t bucket, *bucket_count, i, size;
+
+    conn = S2C(session);
+    WT_ASSERT(session, FLD_ISSET(session->lock_flags, WT_SESSION_LOCKED_HANDLE_LIST_WRITE));
+
+    size = conn->dh_hash_size * 2;
+    WT_RET(__wt_calloc_def(session, size, &bucket_count));
+    WT_ERR(__wt_calloc_def(session, size, &dhhash));
+    for (i = 0; i < size; i++)
+        TAILQ_INIT(&dhhash[i]);
+
+    /*
+     * Keep the order of each chain, so that a walk of one name's handles that holds a handle across
+     * a release of the handle list lock still finds that name's later handles after it.
+     */
+    for (i = 0; i < conn->dh_hash_size; i++)
+        while ((dhandle = TAILQ_FIRST(&conn->dhhash[i])) != NULL) {
+            TAILQ_REMOVE(&conn->dhhash[i], dhandle, hashq);
+            bucket = dhandle->name_hash & (size - 1);
+            TAILQ_INSERT_TAIL(&dhhash[bucket], dhandle, hashq);
+            ++bucket_count[bucket];
+        }
+
+    __wt_free(session, conn->dhhash);
+    __wt_free(session, conn->dh_bucket_count);
+    conn->dhhash = dhhash;
+    conn->dh_bucket_count = bucket_count;
+    conn->dh_hash_size = size;
+    WT_STAT_CONN_SET(session, buckets_dh, size);
+    return (0);
+
+err:
+    __wt_free(session, bucket_count);
+    return (ret);
+}
+
+/*
  * __wt_conn_dhandle_alloc --
  *     Allocate a new data handle and return it linked into the connection's list.
  */
@@ -243,6 +290,10 @@ __wt_conn_dhandle_alloc(WT_SESSION_IMPL *session, const char *uri, const char *c
      * release barrier here to ensure the sweep server doesn't see a partially filled in structure.
      */
     WT_RELEASE_BARRIER();
+
+    /* Keep the chains short: a lookup that misses walks a whole chain. */
+    if (S2C(session)->dh_hash_count >= S2C(session)->dh_hash_size)
+        WT_ERR(__conn_dhandle_hash_grow(session));
 
     /*
      * Prepend the handle to the connection list, assuming we're likely to need new files again
@@ -799,7 +850,7 @@ __wt_conn_btree_apply(WT_SESSION_IMPL *session, const char *uri,
     WT_CONNECTION_IMPL *conn;
     WT_DATA_HANDLE *dhandle;
     WT_DECL_RET;
-    uint64_t bucket, time_diff, time_start, time_stop;
+    uint64_t bucket, hash, time_diff, time_start, time_stop;
 
     conn = S2C(session);
     /*
@@ -807,11 +858,12 @@ __wt_conn_btree_apply(WT_SESSION_IMPL *session, const char *uri,
      * we walk the entire dhandle list.
      */
     if (uri != NULL) {
-        bucket = __wt_hash_city64(uri, strlen(uri)) & (conn->dh_hash_size - 1);
+        hash = __wt_hash_city64(uri, strlen(uri));
 
         for (dhandle = NULL;;) {
-            WT_WITH_HANDLE_LIST_READ_LOCK(
-              session, WT_DHANDLE_NEXT(session, dhandle, &conn->dhhash[bucket], hashq));
+            /* The hash array can grow while the lock is released: find the bucket under it. */
+            WT_WITH_HANDLE_LIST_READ_LOCK(session, bucket = hash & (conn->dh_hash_size - 1);
+              WT_DHANDLE_NEXT(session, dhandle, &conn->dhhash[bucket], hashq));
             if (dhandle == NULL)
                 return (0);
 
