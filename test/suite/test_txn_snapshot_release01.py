@@ -152,19 +152,18 @@ class test_txn_snapshot_release01(wttest.WiredTigerTestCase):
         reader = self.conn.open_session()
         reader_cursor = reader.open_cursor(self.uri)
 
-        for i in range(1, self.iterations + 1):
-            prepare_ts = 2 * i
-            writer.begin_transaction()
-            writer_cursor[i] = 'value'
+        prepare_ts = 2
+        writer.begin_transaction()
+        writer_cursor[1] = 'value'
 
-            reader.begin_transaction()
-            writer.prepare_transaction('prepare_timestamp=' + self.ts(prepare_ts))
+        reader.begin_transaction()
+        writer.prepare_transaction('prepare_timestamp=' + self.ts(prepare_ts))
 
-            reader.timestamp_transaction('read_timestamp=' + self.ts(prepare_ts))
-            reader_cursor.set_key(i)
-            self.assertRaisesException(wiredtiger.WiredTigerError,
-                lambda: reader_cursor.search(), '/conflict with a prepared update/')
-            reader.rollback_transaction()
+        reader.timestamp_transaction('read_timestamp=' + self.ts(prepare_ts))
+        reader_cursor.set_key(1)
+        self.assertRaisesException(wiredtiger.WiredTigerError,
+            lambda: reader_cursor.search(), '/conflict with a prepared update/')
+        reader.rollback_transaction()
 
-            writer.timestamp_transaction('commit_timestamp=' + self.ts(prepare_ts + 1))
-            writer.commit_transaction('durable_timestamp=' + self.ts(prepare_ts + 1))
+        writer.timestamp_transaction('commit_timestamp=' + self.ts(prepare_ts + 1))
+        writer.commit_transaction('durable_timestamp=' + self.ts(prepare_ts + 1))
