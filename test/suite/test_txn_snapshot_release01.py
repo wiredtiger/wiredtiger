@@ -79,9 +79,11 @@ class test_txn_snapshot_release01(wttest.WiredTigerTestCase):
             self.session.checkpoint()
             thread.join()
             if 'error' in result:
-                # The stable timestamp moved before the commit checked it.
+                # The stable timestamp moved before the commit checked it, or between its two checks.
                 self.assertIn('Invalid argument', str(result['error']))
-                self.ignoreStderrPatternIfExists('must be after the stable timestamp')
+                self.ignoreStderrPatternIfExists(
+                    '(must be after the stable timestamp|' +
+                    'stable timestamp has moved ahead of the commit timestamp)')
                 continue
             if running:
                 in_flight += 1

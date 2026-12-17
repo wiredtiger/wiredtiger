@@ -590,6 +590,7 @@ void wts_create_database(void);
 void wts_create_home(void);
 void wts_dump(const char *, bool);
 void wts_load(void);
+void wts_load_done_stress(void);
 void wts_open(const char *, WT_CONNECTION **, bool);
 void wts_read_scan(TABLE *, void *);
 void wts_reopen(void);

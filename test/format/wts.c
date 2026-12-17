@@ -170,6 +170,12 @@ static WT_EVENT_HANDLER event_handler = {NULL, handle_message, handle_progress, 
     } while (0)
 
 /*
+ * The transaction ID release delay slows every commit, and the initial load of a mirrored table
+ * commits after each operation, so it is not enabled until the load is done.
+ */
+static bool load_done_stress;
+
+/*
  * configure_timing_stress --
  *     Configure stressing settings.
  */
@@ -225,7 +231,7 @@ configure_timing_stress(char **p, size_t max)
         CONFIG_APPEND(*p, ",split_7");
     if (GV(STRESS_SPLIT_8))
         CONFIG_APPEND(*p, ",split_8");
-    if (GV(STRESS_TRANSACTION_ID_RELEASE_DELAY))
+    if (GV(STRESS_TRANSACTION_ID_RELEASE_DELAY) && load_done_stress)
         CONFIG_APPEND(*p, ",transaction_id_release_delay");
     CONFIG_APPEND(*p, "]");
 }
@@ -845,6 +851,27 @@ wts_close(WT_CONNECTION **connp)
         testutil_check(conn->reconfigure(conn, "compatibility=(release=3.3)"));
 
     testutil_check(conn->close(conn, GV(WIREDTIGER_LEAK_MEMORY) ? "leak_memory" : NULL));
+}
+
+/*
+ * wts_load_done_stress --
+ *     Enable the timing stress that is held back during the initial load.
+ */
+void
+wts_load_done_stress(void)
+{
+    size_t max;
+    char config[256], *p;
+
+    load_done_stress = true;
+    if (!GV(STRESS_TRANSACTION_ID_RELEASE_DELAY))
+        return;
+
+    p = config;
+    max = sizeof(config);
+    config[0] = '\0';
+    configure_timing_stress(&p, max);
+    testutil_check(g.wts_conn->reconfigure(g.wts_conn, config + 1));
 }
 
 /*
