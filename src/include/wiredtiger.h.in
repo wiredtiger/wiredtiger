@@ -9600,36 +9600,36 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
  * transaction: write transactions rolled back for straddling the step-
  * down timestamp setting boundary
  */
-#define	WT_STAT_CONN_TXN_ROLLBACK_STEPDOWN		2137
+#define	WT_STAT_CONN_TXN_ROLLBACK_STEPDOWN		2138
 /*! verify: block addresses verified, OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_BLOCK_ADDRESSES		2138
+#define	WT_STAT_CONN_VERIFY_BLOCK_ADDRESSES		2139
 /*! verify: btrees checked, OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_BTREES			2139
+#define	WT_STAT_CONN_VERIFY_BTREES			2140
 /*! verify: bytes validated, OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_BYTES			2140
+#define	WT_STAT_CONN_VERIFY_BYTES			2141
 /*!
  * verify: disaggregated storage block manager time (usecs), OTel type:
  * otel_counter
  */
-#define	WT_STAT_CONN_VERIFY_DISAGG_BM_TIME		2141
+#define	WT_STAT_CONN_VERIFY_DISAGG_BM_TIME		2142
 /*! verify: disk image time (usecs), OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME		2142
+#define	WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME		2143
 /*! verify: disk images validated, OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_DSK_IMAGES			2143
+#define	WT_STAT_CONN_VERIFY_DSK_IMAGES			2144
 /*! verify: history store keys checked, OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_HS_KEYS			2144
+#define	WT_STAT_CONN_VERIFY_HS_KEYS			2145
 /*! verify: history store time (usecs), OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_HS_TIME			2145
+#define	WT_STAT_CONN_VERIFY_HS_TIME			2146
 /*! verify: keys verified, OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_KEYS			2146
+#define	WT_STAT_CONN_VERIFY_KEYS			2147
 /*! verify: overflow items verified, OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_OVERFLOW			2147
+#define	WT_STAT_CONN_VERIFY_OVERFLOW			2148
 /*! verify: pages verified, OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_PAGES			2148
+#define	WT_STAT_CONN_VERIFY_PAGES			2149
 /*! verify: progress state, OTel type: otel_gauge */
-#define	WT_STAT_CONN_VERIFY_STATE			2149
+#define	WT_STAT_CONN_VERIFY_STATE			2150
 /*! verify: row key order time (usecs), OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME		2150
+#define	WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME		2151
 
 /*!
  * @}
