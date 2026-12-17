@@ -2551,6 +2551,7 @@ err:
 int
 __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
 {
+    WT_DECL_RET;
     WT_TXN *txn;
     WT_TXN_OP *op;
     WT_UPDATE *tmp, *upd;
@@ -2570,21 +2571,28 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
       !FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_TABLE_LOGGING))
         WT_RET_MSG(session, EINVAL, "a prepared transaction cannot include a logged table");
 
+    /*
+     * Enter the commit generation before the prepare timestamp is checked against the stable
+     * timestamp, so a checkpoint that starts after stable passes it waits for this prepare to make
+     * its updates visible.
+     */
+    __wt_session_gen_enter(session, WT_GEN_TXN_COMMIT);
+
     /* Set the prepare timestamp. */
-    WT_RET(__wt_txn_set_timestamp(session, cfg, false));
+    WT_ERR(__wt_txn_set_timestamp(session, cfg, false));
     /* Set the prepared id. */
-    WT_RET(__wt_txn_set_prepared_id(session, cfg));
+    WT_ERR(__wt_txn_set_prepared_id(session, cfg));
 
     if (F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&
       !F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_PREPARED_ID))
-        WT_RET_MSG(session, EINVAL,
+        WT_ERR_MSG(session, EINVAL,
           "prepared_id need to be set if the preserve_prepared config is enabled.");
 
     if (!F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_PREPARE))
-        WT_RET_MSG(session, EINVAL, "prepare timestamp is not set");
+        WT_ERR_MSG(session, EINVAL, "prepare timestamp is not set");
 
     if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_COMMIT))
-        WT_RET_MSG(
+        WT_ERR_MSG(
           session, EINVAL, "commit timestamp must not be set before transaction is prepared");
 
     /*
@@ -2593,7 +2601,7 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
      */
     if (session->ncursors > 0) {
         WT_DIAGNOSTIC_YIELD;
-        WT_RET(__wt_session_copy_values(session));
+        WT_ERR(__wt_session_copy_values(session));
     }
     /*
      * Release our snapshot in case it is keeping data pinned. This will not make the updates
@@ -2616,7 +2624,7 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
          * it is not possible to roll them back if the prepared transaction is rolled back.
          */
         if (F_ISSET(op->btree, WT_BTREE_LOGGED))
-            WT_RET_MSG(session, ENOTSUP,
+            WT_ERR_MSG(session, ENOTSUP,
               "%s: transaction prepare is not supported on logged tables or tables without "
               "timestamps",
               op->btree->dhandle->name);
@@ -2709,12 +2717,16 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
      * Clear the transaction's ID from the global table, to facilitate prepared data visibility, but
      * not from local transaction structure.
      */
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
     if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID))
         __txn_remove_from_global_table(session);
     __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
 
     /* New snapshots now see the prepared updates, so cached snapshots have to be refreshed. */
     __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
+
+    /* The prepared updates are visible to new snapshots: stop holding back a waiting checkpoint. */
+    __wt_session_gen_leave(session, WT_GEN_TXN_COMMIT);
 
     /*
      * Resolving prepared updates is expensive. Sort prepared modifications so all updates for each
@@ -2723,6 +2735,10 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
     __wt_qsort(txn->mod, txn->mod_count, sizeof(WT_TXN_OP), __txn_mod_compare);
 
     return (0);
+
+err:
+    __wt_session_gen_leave(session, WT_GEN_TXN_COMMIT);
+    return (ret);
 }
 
 /*
