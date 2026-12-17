@@ -28,17 +28,24 @@
 
 import threading, time
 import wiredtiger, wttest
+from wiredtiger import stat
 
 # Test that a checkpoint and a reader at all_durable do not miss a commit that finishes while they
 # start.
 class test_txn_snapshot_release01(wttest.WiredTigerTestCase):
     uri = 'table:txn_snapshot_release01'
-    conn_config = 'timing_stress_for_test=[transaction_id_release_delay]'
+    conn_config = 'statistics=(fast),timing_stress_for_test=[transaction_id_release_delay]'
     iterations = 20
     max_attempts = 400
 
     def ts(self, t):
         return self.timestamp_str(t)
+
+    def commits_started(self):
+        stat_cursor = self.session.open_cursor('statistics:', None, None)
+        value = stat_cursor[stat.conn.txn_commit][2]
+        stat_cursor.close()
+        return value
 
     def start_commit(self, session, commit_ts=None):
         config = None if commit_ts is None else 'commit_timestamp=' + self.ts(commit_ts)
@@ -70,10 +77,14 @@ class test_txn_snapshot_release01(wttest.WiredTigerTestCase):
             commit_ts = attempt + 1
             writer.begin_transaction()
             cursor[attempt] = 'value'
+            commits_before = self.commits_started()
             thread, result = self.start_commit(writer, commit_ts)
-            # Let the commit start before the stable timestamp moves to it. There is no state to
-            # wait for: a commit that has not got far enough fails and the attempt is skipped.
-            time.sleep(0.005)
+            # Wait for the commit to start before the stable timestamp moves to it. The commit can
+            # still be before its timestamp check: it then fails and the attempt is skipped.
+            deadline = time.time() + 120
+            while self.commits_started() == commits_before:
+                self.assertLess(time.time(), deadline, 'the commit did not start')
+                time.sleep(0.001)
             self.conn.set_timestamp('stable_timestamp=' + self.ts(commit_ts))
             running = thread.is_alive()
             self.session.checkpoint()
