@@ -218,6 +218,7 @@ ar
 archiver
 arg
 args
+async
 atomicity
 atomics
 autoconf
@@ -270,6 +271,7 @@ ckp
 ckpt
 clickable
 cmake
+cmp
 colgroup
 colgroups
 colspan
@@ -725,12 +727,14 @@ statlog
 stderr
 stdin
 stdout
+stepdown
 str
 strerror
 strftime
 strget
 struct
 structs
+subcommands
 subdatabases
 subdirectory
 suboptimal
@@ -746,6 +750,7 @@ sys
 syscalls
 sz
 tRuE
+tabindex
 table's
 tablename
 tagrex

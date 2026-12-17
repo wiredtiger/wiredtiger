@@ -76,23 +76,29 @@ class test_verify_disagg02(wttest.WiredTigerTestCase):
         self.assertRegex(victim_config, r',id=\d+')
 
         # Inject a fake entry with the same btree ID into the follower's local metadata.
-        raw_cursor = session_follow.open_cursor('file:WiredTiger.wt', None, None)
+        debug_session = conn_follow.open_session('debug=(allow_internal_access=true)')
+        raw_cursor = debug_session.open_cursor('file:WiredTiger.wt', None, None)
         raw_cursor.set_key('file:fake_duplicate.wt_stable')
         raw_cursor.set_value(victim_config)
         raw_cursor.insert()
         raw_cursor.close()
 
-        # Verify the layered table. Our check detects the duplicate btree ID.
+        # Per-object verifies never scan the metadata; a plain verify sails through despite the
+        # duplicate.
+        session_follow.verify(self.uri)
+
+        # A NULL URI with verify_internals skips the per-table verification and only runs the check
+        # for duplicate IDs.
         self.assertRaisesException(wiredtiger.WiredTigerError,
-            lambda: session_follow.verify(self.uri), '/WT_ERROR/')
+            lambda: session_follow.verify(None, 'verify_internals=true'), '/WT_ERROR/')
         self.ignoreStderrPatternIfExists('metadata corruption')
-        self.ignoreStderrPatternIfExists('stable table verification failed')
 
         # Remove the fake entry so teardown verification passes.
-        raw_cursor = session_follow.open_cursor('file:WiredTiger.wt', None, None)
+        raw_cursor = debug_session.open_cursor('file:WiredTiger.wt', None, None)
         raw_cursor.set_key('file:fake_duplicate.wt_stable')
         raw_cursor.remove()
         raw_cursor.close()
+        debug_session.close()
 
         session_follow.close()
         conn_follow.close()
@@ -109,16 +115,27 @@ class test_verify_disagg02(wttest.WiredTigerTestCase):
         self.session.commit_transaction("commit_timestamp=" + self.timestamp_str(10))
         self.session.checkpoint()
 
-        sh_cursor = self.session.open_cursor('file:WiredTigerShared.wt_stable', None, None)
+        debug_session = self.conn.open_session('debug=(allow_internal_access=true)')
+        sh_cursor = debug_session.open_cursor('file:WiredTigerShared.wt_stable', None, None)
         sh_cursor.set_key(f'file:{self.test_name}.wt_stable')
         self.assertEqual(sh_cursor.search(), 0)
         victim_config = sh_cursor.get_value()
         sh_cursor.close()
 
-        sh_cursor = self.session.open_cursor('file:WiredTigerShared.wt_stable', None, 'overwrite')
+        sh_cursor = debug_session.open_cursor('file:WiredTigerShared.wt_stable', None, 'overwrite')
         sh_cursor['file:dup_entry.wt_stable'] = victim_config
         sh_cursor.close()
+        debug_session.close()
 
+        # A plain verify no longer scans the metadata; the duplicate is only detected through the
+        # database-wide checks.
+        self.session.verify(self.uri)
+
+        # A NULL URI with verify_internals verifies nothing but the database-wide checks.
         with self.expectedStderrPattern('metadata corruption.*dup_entry'):
-            self.assertRaisesException(wiredtiger.WiredTigerError, lambda: self.session.verify(self.uri), '/WT_ERROR/')
-        self.ignoreStderrPatternIfExists('stable table verification failed')
+            self.assertRaisesException(wiredtiger.WiredTigerError,
+                lambda: self.session.verify(None, 'verify_internals=true'), '/WT_ERROR/')
+
+        # A plain NULL URI verifies all tables without running the check, so the duplicate is
+        # not detected.
+        self.session.verify(None)

@@ -244,17 +244,15 @@ rollback_to_stable(WT_SESSION *session)
 {
     u_int num_threads;
     char cfg[32];
+    bool rolled_back;
 
     /* Rollback-to-stable only makes sense for timestamps. */
     if (!g.transaction_timestamps_config)
         return;
 
-    /* Rollback-to-stable is not supported for disaggregated storage. */
-    if (g.disagg_storage_config)
-        goto done;
-
-    /* Rollback-to-stable is not supported for precise checkpoint. */
-    if (GV(PRECISE_CHECKPOINT))
+    rolled_back = false;
+    /* Rollback-to-stable is not supported for disaggregated storage or precise checkpoint. */
+    if (g.disagg_storage_config || GV(PRECISE_CHECKPOINT))
         goto done;
 
     /* Rollback the system using the RTS threads config. */
@@ -262,6 +260,7 @@ rollback_to_stable(WT_SESSION *session)
     testutil_snprintf(cfg, sizeof(cfg), "threads=%" PRIu32, num_threads);
     testutil_check(
       g.wts_conn->rollback_to_stable(g.wts_conn, num_threads == RTS_THREADS_MAX ? NULL : cfg));
+    rolled_back = true;
 
     /*
      * Get the stable timestamp, and update ours. They should be the same, but there's no point in
@@ -280,7 +279,34 @@ rollback_to_stable(WT_SESSION *session)
 
 done:
     /* Check the saved snap operations for consistency. */
-    snap_repeat_stable(session, tinfo_list, GV(RUNS_THREADS));
+    snap_repeat_stable(session, tinfo_list, GV(RUNS_THREADS), rolled_back);
+}
+
+/*
+ * timestamp_should_sync_on_shutdown --
+ *     Return whether shutdown will reset the workers' commit timestamps.
+ */
+static bool
+timestamp_should_sync_on_shutdown(void)
+{
+    return (g.transaction_timestamps_config && !GV(RUNS_PREDICTABLE_REPLAY) &&
+      F_ISSET((WT_CONNECTION_IMPL *)g.wts_conn, WT_CONN_PRECISE_CHECKPOINT));
+}
+
+/*
+ * timestamp_advance_stable_for_shutdown --
+ *     Advance stable for eviction after the workers and timestamp thread stop.
+ */
+static void
+timestamp_advance_stable_for_shutdown(WT_SESSION *session)
+{
+    if (!timestamp_should_sync_on_shutdown())
+        return;
+
+    timestamp_sync_threads_commit_ts();
+
+    /* Preserve history for the saved snapshot checks. */
+    timestamp_once_internal(session, false, false, TIMESTAMP_STABLE);
 }
 
 /*
@@ -525,6 +551,14 @@ operations(u_int ops_seconds, u_int run_current, u_int run_total)
 
     /* Wait for the special-purpose threads. */
     g.workers_finished = true;
+    if (GV(DISAGG_STEPDOWN_ASYNC) && stepdown_triggered)
+        testutil_check(__wt_thread_join(NULL, &stepdown_tid));
+    if (g.transaction_timestamps_config && !stepdown_triggered)
+        testutil_check(__wt_thread_join(NULL, &timestamp_tid));
+
+    /* Advance stable as needed for eviction while background threads finish. */
+    timestamp_advance_stable_for_shutdown(session);
+
     if (GV(OPS_ALTER))
         testutil_check(__wt_thread_join(NULL, &alter_tid));
     if (GV(BACKGROUND_COMPACT))
@@ -539,8 +573,6 @@ operations(u_int ops_seconds, u_int run_current, u_int run_total)
         testutil_check(__wt_thread_join(NULL, &checkpoint_tid));
     if (GV(OPS_COMPACTION))
         testutil_check(__wt_thread_join(NULL, &compact_tid));
-    if (GV(DISAGG_STEPDOWN_ASYNC) && stepdown_triggered)
-        testutil_check(__wt_thread_join(NULL, &stepdown_tid));
     if (disagg_is_multi_node() && !g.disagg_leader) {
         testutil_check(__wt_thread_join(NULL, &follower_tid));
         if (GV(DISAGG_SNAPSHOT_READ))
@@ -555,8 +587,6 @@ operations(u_int ops_seconds, u_int run_current, u_int run_total)
         testutil_check(__wt_thread_join(NULL, &key_rotation_tid));
     if (GV(OPS_RANDOM_CURSOR))
         testutil_check(__wt_thread_join(NULL, &random_tid));
-    if (g.transaction_timestamps_config && !stepdown_triggered)
-        testutil_check(__wt_thread_join(NULL, &timestamp_tid));
     g.workers_finished = false;
 
     trace_msg(session, "%s", "=============== thread ops stop");
@@ -600,8 +630,8 @@ begin_transaction_ts(TINFO *tinfo)
 {
     WT_DECL_RET;
     WT_SESSION *session;
-    uint64_t ts;
-    const char *config;
+    uint64_t new_ts, ts;
+    char config[64], ts_buf[WT_TS_HEX_STRING_SIZE];
 
     session = tinfo->session;
 
@@ -619,15 +649,36 @@ begin_transaction_ts(TINFO *tinfo)
         ts = mmrand(&tinfo->data_rnd, 1, 4) == 1 ? 0 : timestamp_minimum_committed();
     if (ts != 0) {
         /* 10% of times configure ignore_prepare */
-        if (GV(OPS_PREPARE) && (mmrand(&tinfo->data_rnd, 1, 10) == 1)) {
-            config = "ignore_prepare=true";
-            tinfo->ignore_prepare = true;
-        } else {
-            config = NULL;
-            tinfo->ignore_prepare = false;
-        }
+        tinfo->ignore_prepare = GV(OPS_PREPARE) && mmrand(&tinfo->data_rnd, 1, 10) == 1;
+
+        /*
+         * Predictable replay needs every run to choose the same operation. The fallback below would
+         * change that choice, so round an aged out read timestamp up to the oldest timestamp.
+         */
+        testutil_snprintf(config, sizeof(config), "ignore_prepare=%s,roundup_timestamps=(read=%s)",
+          tinfo->ignore_prepare ? "true" : "false", GV(RUNS_PREDICTABLE_REPLAY) ? "true" : "false");
 
         wt_wrap_begin_transaction(session, config);
+
+        /*
+         * Half the time, pick the read timestamp after the transaction has its snapshot, either a
+         * newer minimum in-use commit timestamp or all_durable. The all_durable timestamp is capped
+         * by the minimum in-use commit timestamp because a commit timestamp this test has allocated
+         * but not yet set is invisible to it, and reads at a timestamp above that commit would not
+         * be repeatable.
+         */
+        if (!GV(RUNS_PREDICTABLE_REPLAY) && mmrand(&tinfo->data_rnd, 1, 2) == 1) {
+            new_ts = timestamp_minimum_committed();
+            if (new_ts != WT_TS_NONE && mmrand(&tinfo->data_rnd, 1, 2) == 1) {
+                ret = g.wts_conn->query_timestamp(g.wts_conn, ts_buf, "get=all_durable");
+                if (ret == 0)
+                    new_ts = WT_MIN(new_ts, testutil_timestamp_parse(ts_buf));
+                else
+                    testutil_assert(ret == WT_NOTFOUND);
+            }
+            if (new_ts != WT_TS_NONE)
+                ts = new_ts;
+        }
 
         /*
          * If the timestamp has aged out of the system, we'll get EINVAL when we try and set it.
@@ -635,11 +686,18 @@ begin_transaction_ts(TINFO *tinfo)
          */
         ret = session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_READ, ts);
         if (ret == 0) {
+            /* Record the read timestamp in use as it may have been rounded up. */
+            if (GV(RUNS_PREDICTABLE_REPLAY)) {
+                testutil_check(session->query_timestamp(session, ts_buf, "get=read"));
+                ts = testutil_timestamp_parse(ts_buf);
+            }
             snap_op_init(tinfo, ts, true);
             trace_uri_op(tinfo, NULL, "begin snapshot read-ts=%" PRIu64 " (repeatable)", ts);
             return;
         }
-        testutil_assert(ret == EINVAL);
+
+        /* Predictable replay should never reach the fallback state. */
+        testutil_assert(ret == EINVAL && !GV(RUNS_PREDICTABLE_REPLAY));
         testutil_check(session->rollback_transaction(session, NULL));
     }
 
@@ -693,31 +751,31 @@ commit_transaction(TINFO *tinfo, bool prepared)
 {
     WT_DECL_RET;
     WT_SESSION *session;
-    uint64_t ts;
+    wt_timestamp_t durable_ts, ts;
 
     session = tinfo->session;
 
     tinfo->ignore_prepare = false;
 
-    ts = 0; /* -Wconditional-uninitialized */
+    durable_ts = ts = WT_TS_NONE;
     if (g.transaction_timestamps_config) {
-        if (prepared)
-            lock_readlock(session, &g.prepare_commit_lock);
-
         if (GV(RUNS_PREDICTABLE_REPLAY))
-            ts = replay_commit_ts(tinfo);
-        else {
-            ts = next_timestamp(session);
-        }
+            durable_ts = ts = replay_commit_ts(tinfo);
+        else if (prepared && rng(&tinfo->data_rnd) % 10 == 0)
+            /* Stable stays below the worker's previous commit while this transaction is active. */
+            durable_ts = ts = tinfo->prepare_ts;
+        else if (prepared) {
+            durable_ts = next_timestamp(session);
+            ts = tinfo->prepare_ts + rng(&tinfo->data_rnd) % (durable_ts - tinfo->prepare_ts + 1);
+        } else
+            durable_ts = ts = next_timestamp(session);
         testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_COMMIT, ts));
 
         if (prepared)
             testutil_check(
-              session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_DURABLE, ts));
+              session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_DURABLE, durable_ts));
 
         ret = session->commit_transaction(session, NULL);
-        if (prepared)
-            lock_readunlock(session, &g.prepare_commit_lock);
     } else
         ret = session->commit_transaction(session, NULL);
 
@@ -730,14 +788,16 @@ commit_transaction(TINFO *tinfo, bool prepared)
     testutil_check(ret);
     replay_committed(tinfo);
     ++tinfo->commit;
+    tinfo->durable_ts = durable_ts;
     /*
      * Remember our oldest commit timestamp. Updating the thread's commit timestamp allows read,
      * oldest and stable timestamps to advance, ensure we don't race.
      */
     __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
 
-    trace_uri_op(tinfo, NULL, "commit read-ts=%" PRIu64 ", commit-ts=%" PRIu64, tinfo->read_ts,
-      tinfo->commit_ts);
+    trace_uri_op(tinfo, NULL,
+      "commit read-ts=%" PRIu64 ", commit-ts=%" PRIu64 ", durable-ts=%" PRIu64, tinfo->read_ts, ts,
+      durable_ts);
 
     return (true);
 }
@@ -761,6 +821,8 @@ rollback_transaction(TINFO *tinfo, bool prepared)
     if (prepared) {
         if (GV(RUNS_PREDICTABLE_REPLAY))
             ts = replay_rollback_ts(tinfo);
+        else if (rng(&tinfo->data_rnd) % 10 == 0)
+            ts = tinfo->prepare_ts;
         else
             ts = next_timestamp(session);
 
@@ -792,8 +854,8 @@ prepare_transaction(TINFO *tinfo)
     if (GV(RUNS_PREDICTABLE_REPLAY)) {
         ts = replay_prepare_ts(tinfo);
         /*
-         * WT_TS_NONE signals that there is no valid prepare timestamp for this transaction (e.g.,
-         * the lane's last commit is too close to the current replay_ts). Skip prepare.
+         * WT_TS_NONE signals that there is no valid prepare timestamp for this transaction (the
+         * lane's last commit is not below the current replay_ts). Skip prepare.
          */
         if (ts == WT_TS_NONE)
             return (ENOTSUP);
@@ -801,10 +863,10 @@ prepare_transaction(TINFO *tinfo)
         /*
          * Prepare timestamps must be less than or equal to the eventual commit timestamp but larger
          * than the current stable timestamp. Increase the global value to ensure it is larger than
-         * the stable timestamp. The subsequent commit will increment it again, ensuring
-         * correctness.
+         * the stable timestamp.
          */
         ts = next_timestamp(session);
+    tinfo->prepare_ts = ts;
     testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_PREPARE, ts));
     testutil_check(session->prepared_id_transaction_uint(session, prepared_id));
     ret = session->prepare_transaction(session, NULL);
@@ -868,6 +930,10 @@ mirror_check(TINFO *tinfo, iso_level_t iso_level, thread_op op, int *expect_retp
       !(op == READ && iso_level == ISOLATION_SNAPSHOT && !tinfo->op_bound_read))
         return;
 
+    /* A successful blind remove doesn't show whether the key existed. */
+    if (op == REMOVE && tinfo->op_ret == 0 && TV(DISAGG_BLIND_REMOVE))
+        return;
+
     if (*expect_setp && tinfo->op_ret != *expect_retp)
         testutil_die(0, "mirror mismatch: op %d on table %s returned %d, expected %d (%s)", (int)op,
           table->uri, tinfo->op_ret, *expect_retp, reference);
@@ -894,7 +960,9 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
   table_lock_state_t *lock_state)
 {
     WT_DECL_RET;
+    WT_TXN *txn;
     TABLE *table;
+    uint32_t mod_count;
     u_int i, j;
     bool bound_set, evict_page, next, positioned;
 
@@ -1047,6 +1115,11 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
         break;
     case REMOVE:
         ++tinfo->remove;
+        txn = NULL;
+        if (intxn && iso_level == ISOLATION_SNAPSHOT &&
+          F_ISSET(tinfo->cursor, WT_CURSTD_BLIND_REMOVE))
+            txn = CUR2S(tinfo->cursor)->txn;
+        mod_count = txn == NULL ? 0 : txn->mod_count;
         switch (table->type) {
         case ROW:
             ret = row_remove(tinfo, positioned);
@@ -1056,11 +1129,9 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
             break;
         }
         if (ret == 0) {
-            /*
-             * Don't set positioned: it's unchanged from the previous state, but not necessarily
-             * set.
-             */
-            SNAP_TRACK(tinfo, REMOVE);
+            /* A no-op blind remove has no delete to verify at commit time. */
+            if (txn == NULL || txn->mod_count != mod_count)
+                SNAP_TRACK(tinfo, REMOVE);
         } else
             OP_FAILED(true);
         break;
@@ -1837,6 +1908,13 @@ loop_exit:
     tinfo->session = NULL;
     memset(tinfo->cursors, 0, WT_MAX(ntables, 1) * sizeof(tinfo->cursors[0]));
 
+    /*
+     * This worker can no longer commit. Use the maximum timestamp so its last commit cannot pin
+     * stable while other workers finish. Shutdown resets all slots before the next run.
+     */
+    if (timestamp_should_sync_on_shutdown())
+        __wt_atomic_store_uint64_release(&tinfo->commit_ts, WT_TS_MAX);
+
     tinfo->state = TINFO_COMPLETE;
     return (WT_THREAD_RET_VALUE);
 }
@@ -2527,22 +2605,8 @@ row_remove(TINFO *tinfo, bool positioned)
 {
     WT_CURSOR *cursor;
     WT_DECL_RET;
-    bool blind_remove;
 
     cursor = tinfo->cursor;
-
-    /*
-     * FIXME-WT-18043: Restore overwrite=true here once format can replay only leader-confirmed
-     * deletes on the follower.
-     *
-     * An unpositioned overwrite=true remove on a disagg follower asserts the caller already knows
-     * the key exists, so it never fails with WT_NOTFOUND -- correct only when the leader already
-     * confirmed the key before replicating the delete. This thread issues fresh, random removes of
-     * its own instead of replaying leader-confirmed ones, so drop overwrite for the call.
-     */
-    blind_remove = !positioned && g.disagg_storage_config && !g.disagg_leader;
-    if (blind_remove)
-        testutil_check(cursor->reconfigure(cursor, "overwrite=false"));
 
     if (!positioned) {
         key_gen(tinfo->table, tinfo->key, tinfo->keyno);
@@ -2562,9 +2626,6 @@ row_remove(TINFO *tinfo, bool positioned)
      */
     ret = cursor->remove(cursor);
 
-    if (blind_remove)
-        testutil_check(cursor->reconfigure(cursor, "overwrite=true"));
-
     if (ret != 0 && ret != WT_NOTFOUND)
         return (ret);
 
@@ -2583,27 +2644,14 @@ col_remove(TINFO *tinfo, bool positioned)
 {
     WT_CURSOR *cursor;
     WT_DECL_RET;
-    bool blind_remove;
 
     cursor = tinfo->cursor;
-
-    /*
-     * FIXME-WT-18043: Restore overwrite=true here once format can replay only leader-confirmed
-     * deletes on the follower. See row_remove for the rationale behind temporarily dropping
-     * overwrite here.
-     */
-    blind_remove = !positioned && g.disagg_storage_config && !g.disagg_leader;
-    if (blind_remove)
-        testutil_check(cursor->reconfigure(cursor, "overwrite=false"));
 
     if (!positioned)
         cursor->set_key(cursor, tinfo->keyno);
 
     /* See row_remove for the rationale behind calling cursor->remove() directly. */
     ret = cursor->remove(cursor);
-
-    if (blind_remove)
-        testutil_check(cursor->reconfigure(cursor, "overwrite=true"));
 
     if (ret != 0 && ret != WT_NOTFOUND)
         return (ret);

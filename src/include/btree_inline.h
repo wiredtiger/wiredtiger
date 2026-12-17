@@ -31,6 +31,9 @@ __wt_btree_disable_bulk(WT_SESSION_IMPL *session)
      * is disabled when an empty tree is opened, and it must only be enabled once.
      */
     if (__wt_atomic_cas_uint8_relaxed(&btree->original, 1, 0)) {
+        /* A cache-resident tree keeps the eviction-disable reference taken at open. */
+        if (F_ISSET(btree, WT_BTREE_NO_EVICT))
+            return;
         btree->evict_disabled_open = false;
         __wt_evict_file_exclusive_off(session);
     }
@@ -44,8 +47,8 @@ __wt_btree_disable_bulk(WT_SESSION_IMPL *session)
 static WT_INLINE bool
 __wt_btree_dhandle_is_outdated_disagg(WT_DATA_HANDLE *dhandle, WT_BTREE *btree)
 {
-    return (F_ISSET(btree, WT_BTREE_DISAGGREGATED) && F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) &&
-      __wt_atomic_load_bool_relaxed(&dhandle->outdated));
+    return (
+      F_ISSET(btree, WT_BTREE_DISAGGREGATED) && __wt_atomic_load_bool_relaxed(&dhandle->outdated));
 }
 
 /*
@@ -665,6 +668,88 @@ __wt_cache_decr_check_uint64(WT_SESSION_IMPL *session, uint64_t *vp, uint64_t v,
 #endif
 }
 
+/* !!!
+ * __wt_cache_page_bytes_decr --
+ *     Decrement the in-memory byte count for the cache, B-tree, and page to reflect the eviction
+ *     of a page.
+ *
+ *     It is called once each time a page is evicted from memory.
+ *
+ *     Input parameter:
+ *       `page`: The page being evicted, for which byte counts are decremented.
+ */
+static WT_INLINE void
+__wt_cache_page_bytes_decr(WT_SESSION_IMPL *session, WT_PAGE *page)
+{
+    WT_BTREE *btree;
+    WT_CACHE *cache;
+    WT_PAGE_MODIFY *modify;
+    uint64_t btree_footprint, memory_footprint;
+    bool is_disagg;
+
+    btree = S2BT(session);
+    cache = S2C(session)->cache;
+    modify = page->modify;
+    btree_footprint = memory_footprint = __wt_atomic_load_size_relaxed(&page->memory_footprint);
+    is_disagg = __wt_conn_is_disagg(session);
+
+    /*
+     * For shared disk pages, page memory footprint includes disk size that is tracked by the shared
+     * disk cache layer. Subtract the disk size from the drain amount, let the shared disk cache
+     * layer drain the disk size on the matching last release.
+     */
+    if (WT_PAGE_HAS_SHARED_DSK_REF(page)) {
+        WT_ASSERT(session, page->dsk != NULL);
+        WT_ASSERT(session, memory_footprint >= page->dsk->mem_size);
+        memory_footprint -= page->dsk->mem_size;
+    }
+
+    /* Update the bytes in-memory to reflect the eviction. */
+    __wt_cache_decr_check_uint64(
+      session, &btree->bytes_inmem, btree_footprint, "WT_BTREE.bytes_inmem");
+    WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_inmem, memory_footprint);
+
+    /* Update the bytes_internal value to reflect the eviction */
+    if (WT_PAGE_IS_INTERNAL(page)) {
+        __wt_cache_decr_check_uint64(
+          session, &btree->bytes_internal, btree_footprint, "WT_BTREE.bytes_internal");
+        WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_internal, memory_footprint);
+    }
+
+    /* Update the cache's dirty-byte count. */
+    if (modify != NULL && modify->bytes_dirty != 0) {
+        if (WT_PAGE_IS_INTERNAL(page)) {
+            __wt_cache_decr_check_uint64(
+              session, &btree->bytes_dirty_intl, modify->bytes_dirty, "WT_BTREE.bytes_dirty_intl");
+            WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_dirty_intl, modify->bytes_dirty);
+        } else {
+            __wt_cache_decr_check_uint64(
+              session, &btree->bytes_dirty_leaf, modify->bytes_dirty, "WT_BTREE.bytes_dirty_leaf");
+            WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_dirty_leaf, modify->bytes_dirty);
+        }
+    }
+
+    /* Update the cache's updates-byte count. */
+    if (modify != NULL) {
+        __wt_cache_decr_check_uint64(
+          session, &btree->bytes_updates, modify->bytes_updates, "WT_BTREE.bytes_updates");
+        WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_updates, modify->bytes_updates);
+    }
+
+    /* Update bytes and pages evicted. */
+    (void)__wt_atomic_add_uint64_relaxed(&cache->bytes_evict, memory_footprint);
+    __wt_cache_top_flow_incr(session, btree, WT_CACHE_TOP_EVICT, memory_footprint);
+    (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted, 1);
+    if (!WT_PAGE_IS_INTERNAL(page))
+        (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted_leaf, 1);
+    if (is_disagg) {
+        if (F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT))
+            (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted_ingest, 1);
+        else if (F_ISSET(btree, WT_BTREE_DISAGGREGATED))
+            (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted_stable, 1);
+    }
+}
+
 /*
  * __wt_cache_scrub_image_incr --
  *     Account for a clean re-instantiation image retained in cache by checkpoint scrub.
@@ -1143,6 +1228,30 @@ __wt_page_modify_init(WT_SESSION_IMPL *session, WT_PAGE *page)
 }
 
 /*
+ * __wt_btree_uses_hs_pass_gen --
+ *     Only fuzzy checkpoints use the pass generation, and only for the local history store.
+ */
+static WT_INLINE bool
+__wt_btree_uses_hs_pass_gen(WT_SESSION_IMPL *session)
+{
+    return (WT_IS_HS(session->dhandle) && !WT_IS_SHARED_HS(S2BT(session)) &&
+      !F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT));
+}
+
+/*
+ * __wt_page_modify_mark_first_dirty --
+ *     Mark the page's first dirty information with a value that checkpoint never skips.
+ */
+static WT_INLINE void
+__wt_page_modify_mark_first_dirty(WT_SESSION_IMPL *session, WT_PAGE_MODIFY *mod)
+{
+    if (WT_IS_HS(session->dhandle))
+        mod->first_dirty.hs_pass_gen = WT_HS_GEN_NONE;
+    else
+        mod->first_dirty.txn = WT_TXN_FIRST;
+}
+
+/*
  * __wt_page_only_modify_set --
  *     Mark the page (but only the page) dirty.
  */
@@ -1165,9 +1274,7 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
     if (F_ISSET(page->modify, WT_PAGE_MODIFY_INSTANTIATING))
         return;
 
-    WT_ASSERT(session,
-      !F_ISSET(btree, WT_BTREE_DISAGGREGATED) ||
-        __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+    WT_ASSERT(session, WT_BTREE_DISAGG_DIRTY_ALLOWED(session));
 
     /*
      * This is a relatively complex dance of operations so pay attention prior to modifying the code
@@ -1200,8 +1307,26 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
      */
     uint32_t page_state = __wt_atomic_load_uint32_acquire(&page->modify->page_state);
     uint64_t last_running = WT_TXN_NONE;
-    if (page_state == WT_PAGE_CLEAN)
-        last_running = __wt_atomic_load_uint64_v_relaxed(&S2C(session)->txn_global.last_running);
+    uint64_t hs_pass_gen = WT_HS_GEN_NONE;
+    if (page_state == WT_PAGE_CLEAN) {
+        /*
+         * Read the value recorded as the time the page became dirty before the atomic increment of
+         * the page state below, which is what marks the page dirty. Only the thread that wins that
+         * increment records the value; threads that add content later see the page already dirty
+         * and record nothing. So the value must not be newer than the moment the page became dirty.
+         * Read after the increment, the oldest running ID could have moved past a transaction that
+         * modified the page in between, and a checkpoint whose snapshot includes that transaction
+         * would skip the page. Likewise the history store pass generation could belong to a pass
+         * started in between, and that pass would skip the page, dropping content other threads
+         * added before it started. A relaxed read is enough, the sequentially consistent increment
+         * keeps it before the page becomes dirty. Only fuzzy checkpoints use the generation.
+         */
+        if (__wt_btree_uses_hs_pass_gen(session))
+            hs_pass_gen = __wt_atomic_load_uint64_relaxed(&S2C(session)->hs_pass_gen);
+        else
+            last_running =
+              __wt_atomic_load_uint64_v_relaxed(&S2C(session)->txn_global.last_running);
+    }
 
     bool increase_dirty_size_first = false;
     size_t page_memory_footprint = __wt_atomic_load_size_relaxed(&page->memory_footprint);
@@ -1244,11 +1369,13 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
          *
          * If the page was dirty on entry, then last_running == WT_TXN_NONE. The page could have
          * become clean since then, if reconciliation completed. In that case, we leave the previous
-         * value for first_dirty_txn rather than potentially racing to update it, at worst, we'll
+         * value for first_dirty.txn rather than potentially racing to update it, at worst, we'll
          * unnecessarily write a page in a checkpoint.
          */
-        if (last_running != WT_TXN_NONE)
-            __wt_tsan_suppress_store_uint64(&page->modify->first_dirty_txn, last_running);
+        if (hs_pass_gen != WT_HS_GEN_NONE)
+            __wt_atomic_store_uint64_relaxed(&page->modify->first_dirty.hs_pass_gen, hs_pass_gen);
+        else if (last_running != WT_TXN_NONE)
+            __wt_tsan_suppress_store_uint64(&page->modify->first_dirty.txn, last_running);
     } else if (increase_dirty_size_first)
         __wt_cache_dirty_decr_size(session, page_memory_footprint, false);
 
@@ -1277,9 +1404,7 @@ __wt_tree_modify_set(WT_SESSION_IMPL *session)
     if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY))
         return;
 
-    WT_ASSERT(session,
-      !F_ISSET(btree, WT_BTREE_DISAGGREGATED) ||
-        __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader));
+    WT_ASSERT(session, WT_BTREE_DISAGG_DIRTY_ALLOWED(session));
 
     /*
      * Test before setting the dirty flag, it's a hot cache line.
@@ -1403,9 +1528,7 @@ __wt_page_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
     if (F_ISSET(page->modify, WT_PAGE_MODIFY_INSTANTIATING))
         return;
 
-    WT_ASSERT(session,
-      !F_ISSET(btree, WT_BTREE_DISAGGREGATED) ||
-        __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+    WT_ASSERT(session, WT_BTREE_DISAGG_DIRTY_ALLOWED(session));
 
     /*
      * Mark the tree dirty (even if the page is already marked dirty), newly created pages to
@@ -1444,9 +1567,7 @@ __wt_page_parent_modify_set(WT_SESSION_IMPL *session, WT_REF *ref, bool page_onl
     if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY))
         return (0);
 
-    WT_ASSERT(session,
-      !F_ISSET(btree, WT_BTREE_DISAGGREGATED) ||
-        __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+    WT_ASSERT(session, WT_BTREE_DISAGG_DIRTY_ALLOWED(session));
 
     /*
      * This function exists as a place to stash this comment. There are a few places where we need
@@ -2149,13 +2270,14 @@ __wt_ref_addr_copy(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY *copy)
      * dangerous. The problem is if the parent page splits, deepening the tree. As part of that
      * process, the WT_REF WT_ADDRs pointing into the parent's disk image are copied into off-page
      * WT_ADDRs and swapped into place before ref->home is updated to the new child page. Read
-     * ref->home before ref->addr with an acquire barrier in between, pairing with the sequentially
-     * consistent CAS on ref->addr during split. This ensures that if we observe a new child page as
-     * home, we also observe the corresponding off-page addr. The dangerous combination is reading a
-     * new home with an old addr, as the on-page cell would be misinterpreted as an off-page
-     * address.
+     * ref->home first, with an acquire read, pairing with the release store of the new home after
+     * the address has been swapped. This ensures that if we observe a new child page as home, the
+     * read of ref->addr that follows also observes the corresponding off-page addr. The acquire on
+     * the address read alone would not order it after the home read. The dangerous combination is
+     * reading a new home with an old addr, as the on-page cell would be misinterpreted as an
+     * off-page address.
      */
-    page = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    page = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
 
     addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
     /* If NULL, there is no information. */
@@ -2325,7 +2447,7 @@ __wt_page_del_visible_all(WT_SESSION_IMPL *session, WT_PAGE_DELETED *page_del, b
 
     if (hide_prepared) {
         WT_ACQUIRE_READ_WITH_BARRIER(prepare_state, page_del->prepare_state);
-        if (prepare_state == WT_PREPARE_INPROGRESS || prepare_state == WT_PREPARE_LOCKED)
+        if (__wt_prepare_state_unresolved(prepare_state))
             return (false);
     }
 
@@ -2351,7 +2473,7 @@ __wt_page_del_visible(WT_SESSION_IMPL *session, WT_PAGE_DELETED *page_del, bool 
 
     if (hide_prepared) {
         WT_ACQUIRE_READ_WITH_BARRIER(prepare_state, page_del->prepare_state);
-        if (prepare_state == WT_PREPARE_INPROGRESS || prepare_state == WT_PREPARE_LOCKED)
+        if (__wt_prepare_state_unresolved(prepare_state))
             return (false);
     }
 
@@ -2737,7 +2859,8 @@ __wt_page_can_evict(WT_SESSION_IMPL *session, WT_REF *ref, bool *inmem_splitp)
         return (false);
     }
 
-    if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY))
+    /* An outdated btree's pages are discarded rather than written, so they are always evictable. */
+    if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) || __wt_btree_is_outdated_disagg(session))
         return (true);
 
     /*
@@ -3482,6 +3605,17 @@ __wt_cache_shared_dsk_inmem_decr(WT_SESSION_IMPL *session, uint8_t image_type, s
     WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_inmem, size);
     if (WT_PAGE_TYPE_IS_INTERNAL(image_type))
         WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_internal, size);
+}
+
+/*
+ * __wt_cache_shared_dsk_bytes_decr --
+ *     Account for a shared disk image leaving the cache on its last release.
+ */
+static WT_INLINE void
+__wt_cache_shared_dsk_bytes_decr(WT_SESSION_IMPL *session, uint8_t dsk_type, uint32_t dsk_size)
+{
+    (void)__wt_atomic_add_uint64_relaxed(&S2C(session)->cache->bytes_evict, dsk_size);
+    __wt_cache_shared_dsk_inmem_decr(session, dsk_type, dsk_size);
 }
 
 /*

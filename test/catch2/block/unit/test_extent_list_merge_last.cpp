@@ -20,9 +20,9 @@
 
 #include "test_util.h"
 #include "wt_internal.h"
-#include "../utils_extlist.h"
-#include "../../utils.h"
-#include "../../wrappers/mock_session.h"
+#include "block/utils_extlist.h"
+#include "utils.h"
+#include "wrappers/mock_session.h"
 
 using namespace utils;
 
@@ -51,7 +51,7 @@ TEST_CASE("Extent Lists: merge swap must not leave a stale last pointer", "[exte
     WT_SESSION_IMPL *session = mock_session->get_wt_session_impl();
 
     WT_BLOCK block = {};
-    block.verify = true;
+    FLD_SET(block.verify_flags, WT_BLOCK_VERIFY);
 
     WT_EXTLIST src = {}, dst = {};
 
