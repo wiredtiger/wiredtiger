@@ -283,8 +283,9 @@ __time_aggregate_validate_parent(WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta
 
 /*
  * __wt_time_aggregate_validate --
- *     Aggregated time window validation. Whether the page was built from a delta only affects the
- *     error message, and is reported only if known.
+ *     Aggregated time window validation. A page built from a delta is compared against the
+ *     checkpoint's timestamp instead of the stable point under an empty parent; whether it was is
+ *     reported in the error message only if known.
  */
 int
 __wt_time_aggregate_validate(WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta,
