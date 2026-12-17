@@ -102,7 +102,7 @@ __compact_page_inmem(WT_SESSION_IMPL *session, WT_REF *ref, bool *skipp)
 static int
 __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY *copy)
 {
-    WT_ADDR *addr;
+    WT_ADDR *addr, *new_addr;
     WT_CELL_UNPACK_ADDR unpack;
     WT_DECL_RET;
     WT_PAGE *home;
@@ -121,33 +121,37 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
     addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
     WT_ASSERT(session, addr != NULL);
 
+    new_addr = NULL;
     new_cookie = NULL;
     WT_ERR(__wt_strndup(session, copy->addr, copy->size, &new_cookie));
 
-    if (__wt_off_page(home, addr))
+    if (__wt_off_page(home, addr)) {
         __wti_ref_addr_safe_free(session, addr->block_cookie, addr->block_cookie_size);
-    else {
+        addr->block_cookie = new_cookie;
+        addr->block_cookie_size = copy->size;
+        new_cookie = NULL;
+    } else {
         __wt_cell_unpack_addr(session, home->dsk, (WT_CELL *)addr, &unpack);
 
-        WT_ERR(__wt_calloc_one(session, &addr));
-        addr->ta.newest_start_durable_ts = unpack.ta.newest_start_durable_ts;
-        addr->ta.newest_stop_durable_ts = unpack.ta.newest_stop_durable_ts;
-        addr->ta.oldest_start_ts = unpack.ta.oldest_start_ts;
-        addr->ta.newest_txn = unpack.ta.newest_txn;
-        addr->ta.newest_stop_ts = unpack.ta.newest_stop_ts;
-        addr->ta.newest_stop_txn = unpack.ta.newest_stop_txn;
+        WT_ERR(__wt_calloc_one(session, &new_addr));
+        new_addr->ta.newest_start_durable_ts = unpack.ta.newest_start_durable_ts;
+        new_addr->ta.newest_stop_durable_ts = unpack.ta.newest_stop_durable_ts;
+        new_addr->ta.oldest_start_ts = unpack.ta.oldest_start_ts;
+        new_addr->ta.newest_txn = unpack.ta.newest_txn;
+        new_addr->ta.newest_stop_ts = unpack.ta.newest_stop_ts;
+        new_addr->ta.newest_stop_txn = unpack.ta.newest_stop_txn;
         switch (unpack.raw) {
         case WT_CELL_ADDR_DEL:
-            addr->type = WT_ADDR_LEAF_NO;
+            new_addr->type = WT_ADDR_LEAF_NO;
             break;
         case WT_CELL_ADDR_INT:
-            addr->type = WT_ADDR_INT;
+            new_addr->type = WT_ADDR_INT;
             break;
         case WT_CELL_ADDR_LEAF:
-            addr->type = WT_ADDR_LEAF;
+            new_addr->type = WT_ADDR_LEAF;
             break;
         case WT_CELL_ADDR_LEAF_NO:
-            addr->type = WT_ADDR_LEAF_NO;
+            new_addr->type = WT_ADDR_LEAF_NO;
             break;
         }
 
@@ -156,18 +160,34 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
          * new one, to expose the race with a concurrent parent split instantiating the address.
          */
         __wt_timing_stress(session, WT_TIMING_STRESS_FAILPOINT_COMPACT_REPLACE_ADDR, NULL);
+
+        /*
+         * Install the new address only while the on-page cell that was read is still in place: a
+         * concurrent parent split instantiates the address without holding this reference lock, and
+         * storing over the copy the split made would leak it. The reference lock we hold keeps the
+         * address stable once the split has swapped the cell out, so on failure adopt the
+         * instantiated address and replace its cookie, as the off-page case above does.
+         */
+        if (__wt_atomic_cas_ptr(&ref->addr, addr, new_addr)) {
+            addr = new_addr;
+            new_addr = NULL;
+        } else {
+            addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
+            __wti_ref_addr_safe_free(session, addr->block_cookie, addr->block_cookie_size);
+            __wt_free(session, new_addr);
+        }
+
+        addr->block_cookie = new_cookie;
+        addr->block_cookie_size = copy->size;
+        new_cookie = NULL;
     }
 
-    addr->block_cookie = new_cookie;
-    addr->block_cookie_size = copy->size;
-
-    ref->addr = addr;
     return (0);
 
 err:
     __wt_free(session, new_cookie);
-    if (addr != ref->addr)
-        __wt_free(session, addr);
+    if (new_addr != NULL)
+        __wt_free(session, new_addr);
     return (ret);
 }
 
