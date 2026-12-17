@@ -558,10 +558,6 @@ __wt_btcur_prev(WT_CURSOR_BTREE *cbt, bool truncating)
     uint64_t time_start;
     uint32_t flags;
     bool key_out_of_bounds, need_walk, newpage, repositioned, restart;
-#ifdef HAVE_DIAGNOSTIC
-    bool inclusive_set;
-    WT_NOT_READ(inclusive_set, false);
-#endif
 
     cursor = &cbt->iface;
     key_out_of_bounds = need_walk = newpage = repositioned = false;
@@ -693,6 +689,11 @@ __wt_btcur_prev(WT_CURSOR_BTREE *cbt, bool truncating)
         if (F_ISSET(cbt, WT_CBT_READ_ONCE))
             LF_SET(WT_READ_WONT_NEED);
 
+        if (F_ISSET(cbt, WT_CBT_PREFETCH_ENABLED))
+            LF_SET(WT_READ_PREFETCH_ENABLED);
+        else if (F_ISSET(cbt, WT_CBT_PREFETCH_DISABLED))
+            LF_SET(WT_READ_PREFETCH_DISABLED);
+
         if (!F_ISSET(session->txn, WT_TXN_HAS_SNAPSHOT))
             LF_SET(WT_READ_VISIBLE_ALL);
 
@@ -709,10 +710,10 @@ __wt_btcur_prev(WT_CURSOR_BTREE *cbt, bool truncating)
         if (!F_ISSET(&cbt->iface, WT_CURSTD_KEY_ONLY) &&
           session->txn->isolation == WT_ISO_SNAPSHOT &&
           !F_ISSET(&cbt->iface, WT_CURSTD_IGNORE_TOMBSTONE))
-            WT_ERR(__wt_tree_walk_custom_skip(
-              session, &cbt->ref, __wt_btcur_skip_page, &walk_skip_stats, flags));
+            WT_ERR(__wti_tree_walk_prefetch(
+              session, &cbt->ref, __wt_btcur_skip_page, &walk_skip_stats, flags, &cbt->pf));
         else
-            WT_ERR(__wt_tree_walk(session, &cbt->ref, flags));
+            WT_ERR(__wti_tree_walk_prefetch(session, &cbt->ref, NULL, NULL, flags, &cbt->pf));
         WT_ERR_TEST(cbt->ref == NULL, WT_NOTFOUND, false);
     }
 
@@ -723,6 +724,9 @@ err:
             WT_STAT_CONN_DSRC_INCR(session, cursor_prev_skip_lt_100);
         else
             WT_STAT_CONN_DSRC_INCR(session, cursor_prev_skip_ge_100);
+        /* Charge the session only for its own tables, not internal history store or metadata. */
+        if (!WT_IS_HS(cbt->dhandle) && !WT_IS_ANY_METADATA(cbt->dhandle))
+            WT_STAT_SESSION_INCRV(session, cursor_prev_entries_skipped, total_skipped);
     }
 
     WT_STAT_CONN_DSRC_INCRV(session, cursor_prev_skip_total, total_skipped);
@@ -758,40 +762,7 @@ err:
         else
             F_SET(cursor, WT_CURSTD_KEY_INT | WT_CURSTD_VALUE_INT);
 #ifdef HAVE_DIAGNOSTIC
-        /*
-         * Skip key order check, if next is called after a prev returned a prepare conflict error,
-         * i.e cursor has changed direction at a prepared update, hence current key returned could
-         * be same as earlier returned key.
-         *
-         * eg: Initial data set : (2,3,...10) insert key 1 in a prepare transaction. loop on prev
-         * will return 10,...3,2 and subsequent call to prev will return a prepare conflict. Now if
-         * we call next key 2 will be returned which will be same as earlier returned key.
-         *
-         * Additionally, reset the cursor check when we are using read uncommitted isolation mode
-         * and cross a page boundary. It's possible to see out-of-order keys when the earlier
-         * returned key is removed and new keys are inserted at the end of the page.
-         */
-        if (!F_ISSET(cbt, WT_CBT_ITERATE_RETRY_NEXT)) {
-            if (session->txn->isolation == WT_ISO_READ_UNCOMMITTED && newpage)
-                __wt_cursor_key_order_reset(cbt);
-            ret = __wti_cursor_key_order_check(session, cbt, false);
-        }
-
-        if (need_walk) {
-            /*
-             * The bounds positioning code relies on the assumption that if we had to walk then we
-             * can't possibly have walked to the upper bound. We check that assumption here by
-             * comparing the upper bound with our current key or recno. Force inclusive to be false
-             * so we don't consider the bound itself.
-             */
-            inclusive_set = F_ISSET(cursor, WT_CURSTD_BOUND_UPPER_INCLUSIVE);
-            F_CLR(cursor, WT_CURSTD_BOUND_UPPER_INCLUSIVE);
-            ret = __wt_compare_bounds(
-              session, cursor, &cbt->iface.key, cbt->recno, true, &key_out_of_bounds);
-            WT_ASSERT(session, ret == 0 && !key_out_of_bounds);
-            if (inclusive_set)
-                F_SET(cursor, WT_CURSTD_BOUND_UPPER_INCLUSIVE);
-        }
+        ret = __wti_cursor_return_check(session, cbt, false, newpage, need_walk);
 #endif
         break;
     case WT_PREPARE_CONFLICT:
@@ -807,8 +778,18 @@ err:
          */
         if (repositioned)
             WT_TRET(__cursor_reset(cbt));
-        else
+        else {
             F_SET(cbt, WT_CBT_ITERATE_RETRY_PREV);
+#ifdef HAVE_DIAGNOSTIC
+            /*
+             * A prepare conflict while the cursor is changing direction consumes the flag below
+             * that restarts the key order check, so restart it now: the next key returned can be
+             * the key returned before the first prepare conflict.
+             */
+            if (F_ISSET(cbt, WT_CBT_ITERATE_RETRY_NEXT))
+                __wt_cursor_key_order_reset(cbt);
+#endif
+        }
         break;
     default:
         WT_TRET(__cursor_reset(cbt));

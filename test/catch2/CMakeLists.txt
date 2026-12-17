@@ -1,11 +1,15 @@
 # Assertion unit tests require overriding wt_abort such that WiredTiger no longer crashes.
 # This change will break assertions for all other testing so these tests must be run on their own.
 if(HAVE_UNITTEST_ASSERTS)
-    set(unittests
-        misc_tests/test_assertions.cpp
-        misc_tests/test_single_thread_check.cpp
-    )
+    if(HAVE_DIAGNOSTIC AND WT_POSIX)
+        set(unittests misc_tests/test_single_thread_check.cpp)
+    elseif(NOT HAVE_DIAGNOSTIC)
+        # This test enables and disables asserts at runtime.
+        # This cannot be done if HAVE_DIAGNOSTIC forces them on at compile time.
+        set(unittests misc_tests/test_assertions.cpp)
+    endif()
 else()
+    # Generic tests: no platform or feature requirements.
     set(unittests
         misc_tests/test_acquire_release_macros.cpp
         misc_tests/test_cell_fast_truncate_unpack.cpp
@@ -15,23 +19,32 @@ else()
         misc_tests/test_checkpoint_skip.cpp
         misc_tests/test_checkpoint_time.cpp
         misc_tests/test_ckpt_eviction_snapshot.cpp
+        misc_tests/test_ckpt_snapshot_size.cpp
+        misc_tests/test_cond_signal_n.cpp
         misc_tests/test_config.cpp
         misc_tests/test_conn_api_name.cpp
+        misc_tests/test_conn_stat_open_cursor_count.cpp
         misc_tests/test_crc32.cpp
         misc_tests/test_dhandle_close_action.cpp
         misc_tests/test_dhandle_ebusy.cpp
+        misc_tests/test_dhandle_hs_lookup.cpp
         misc_tests/test_disagg_block_header_size.cpp
         misc_tests/test_disagg_block_header_version.cpp
         misc_tests/test_disagg_block_read_checksum.cpp
         misc_tests/test_disagg_meta_config.cpp
         misc_tests/test_disagg_replace_checkpoint.cpp
         misc_tests/test_error.cpp
+        misc_tests/test_evict_bool_options_reconfigure.cpp
         misc_tests/test_evict_bounded_wait.cpp
+        misc_tests/test_evict_clear_walks.cpp
         misc_tests/test_evict_disagg_cache_eligible.cpp
         misc_tests/test_evict_disagg_cache_source.cpp
         misc_tests/test_evict_needed_pct_full.cpp
+        misc_tests/test_evict_walk_budget.cpp
         misc_tests/test_evict_updates_trigger_reconfigure.cpp
+        misc_tests/test_file_id.cpp
         misc_tests/test_futex.cpp
+        misc_tests/test_internal_access.cpp
         misc_tests/test_intpack.cpp
         misc_tests/test_mock_session.cpp
         misc_tests/test_modify_tombstone_namespace.cpp
@@ -44,15 +57,14 @@ else()
         misc_tests/test_ref_addr_discard.cpp
         misc_tests/test_reconciliation_tracking.cpp
         misc_tests/test_ref_page_type.cpp
-        misc_tests/test_layered_incomplete_table.cpp
+        misc_tests/test_rwlock_api.cpp
+        misc_tests/test_rwlock_writer_waiting.cpp
         misc_tests/test_layered_ingest_uri.cpp
-        misc_tests/test_layered_snapshot_pickup.cpp
-        misc_tests/test_layered_snapshot_stress.cpp
-        misc_tests/test_palite_victim_cache.cpp
         misc_tests/test_semaphore.cpp
         misc_tests/test_session_config.cpp
         misc_tests/test_string_match.cpp
         misc_tests/test_tailq.cpp
+        misc_tests/test_timestamp_validation.cpp
         misc_tests/test_txn_config.cpp
         misc_tests/test_txn_pinned_timestamp_stat.cpp
         misc_tests/test_verify_compare_page_id_lists.cpp
@@ -69,22 +81,32 @@ else()
         block/unit/test_block_session_ext.cpp
         block/unit/test_block_session_size.cpp
         block/unit/test_extent_list.cpp
+        block/unit/test_extent_list_front_extent.cpp
         block/unit/test_extent_list_insert_wo_block.cpp
         block/unit/test_extent_list_search.cpp
         block/unit/test_extent_list_insert_block.cpp
+        block/unit/test_extent_list_merge_last.cpp
+        btree/unit/test_btcur_seek.cpp
+        btree/unit/test_btree_cache_resident.cpp
         btree/unit/test_btree_eviction_enabled.cpp
+        btree/unit/test_btree_read_trim_image.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_get.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_put.cpp
         cross_checkpoint_caching/unit/test_cross_checkpoint_caching_release.cpp
         cursors/api/test_bulk_cursor.cpp
         cursors/unit/test_bounds_restore.cpp
         cursors/unit/test_cursor_get_raw_key_value.cpp
+        cursors/unit/test_cursor_next_raw_key_value_batch.cpp
+        cursors/unit/test_cursor_next_raw_key_value_batch_errors.cpp
+        cursors/unit/test_cursor_next_raw_key_value_batch_modify.cpp
         cursors/unit/test_curstat_size.cpp
         cursors/unit/test_layered_op.cpp
+        cursors/unit/test_session_prefetch_check.cpp
         ext/test_key_provider.cpp
         ext/test_key_provider_header.cpp
         ext/test_checkpoint_meta_version.cpp
         ext/test_compressor_stored_length.cpp
+        ext/test_load_extension.cpp
         sub_level_error/api/test_sub_level_error_session_get_last_error.cpp
         sub_level_error/api/test_sub_level_error_strerror.cpp
         sub_level_error/unit/test_sub_level_error_api_end.cpp
@@ -105,8 +127,7 @@ else()
 endif()
 
 # FIXME-WT-14051: Live restore is not supported on Windows
-# Palite extension tests require shared library loading not supported on Windows
-if(NOT WT_WIN)
+if(WT_POSIX)
     set(live_restore_sources
         live_restore/live_restore_test_env.cpp
         live_restore/utils_live_restore.cpp
@@ -123,11 +144,27 @@ if(NOT WT_WIN)
         live_restore/unit/test_live_restore_bitmap_filling_bit_range.cpp
         live_restore/unit/test_live_restore_compute_read_end_bit.cpp
         live_restore/unit/test_live_restore_fill_hole.cpp
-        misc_tests/test_layered_table_manager.cpp
         sub_level_error/unit/test_sub_level_error_live_restore_conflict.cpp
+    )
+endif()
+
+if(TARGET wiredtiger_palite)
+    set(palite_test_sources
+        misc_tests/layered_disagg_utils.cpp
+        misc_tests/test_layered_ingest_prune_walk.cpp
+        misc_tests/test_layered_prepare_stepdown.cpp
+        misc_tests/test_layered_snapshot_pickup.cpp
+        misc_tests/test_layered_snapshot_stress.cpp
+        misc_tests/test_palite_victim_cache.cpp
+        misc_tests/test_sweep_outdated_in_use.cpp
         truncate/test_insert_truncate_entry.cpp
         truncate/test_truncate_write_conflict.cpp
     )
+endif()
+
+# These tests require WiredTiger to abort - HAVE_UNITTEST_ASSERTS prevents this.
+if(TARGET wiredtiger_palite AND NOT HAVE_UNITTEST_ASSERTS)
+    list(APPEND palite_test_sources misc_tests/test_layered_missing_stable.cpp)
 endif()
 
 set(unittest_sources
@@ -147,6 +184,7 @@ set(unittest_sources
     truncate/truncate_list_helpers.cpp
     ${unittests}
     ${live_restore_sources}
+    ${palite_test_sources}
 )
 
 create_test_executable(catch2-unittests
@@ -162,14 +200,34 @@ create_test_executable(catch2-unittests
     CXX
 )
 
+# FIXME-WT-18597: Catch2 v2 uses std::nothrow without including <new>.
+target_compile_options(catch2-unittests
+    PRIVATE $<IF:$<BOOL:${MSVC_CXX_COMPILER}>,/FInew,-include new>
+)
+
 if(NOT HAVE_BUILTIN_EXTENSION_KEY_PROVIDER)
     target_compile_definitions(catch2-unittests
         PRIVATE
             KEY_PROVIDER_EXTENSION="$<TARGET_FILE:wiredtiger_key_provider>"
     )
+    if(NOT HAVE_UNITTEST_ASSERTS)
+        add_dependencies(catch2-unittests wiredtiger_key_provider)
+    endif()
+endif()
+
+if(palite_test_sources)
+    target_compile_definitions(catch2-unittests
+        PRIVATE PALITE_EXTENSION="$<TARGET_FILE:wiredtiger_palite>"
+    )
+    add_dependencies(catch2-unittests wiredtiger_palite)
 endif()
 
 # The compressor tests load whichever compressors this build has, and skip the rest.
+target_compile_definitions(catch2-unittests
+    PRIVATE NOP_COMPRESSOR_EXTENSION="$<TARGET_FILE:wiredtiger_nop_compress>"
+)
+add_dependencies(catch2-unittests wiredtiger_nop_compress)
+
 if(ENABLE_SNAPPY)
     target_compile_definitions(catch2-unittests
         PRIVATE

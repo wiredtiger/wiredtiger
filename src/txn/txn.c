@@ -77,6 +77,7 @@ __txn_sort_snapshot(WT_SESSION_IMPL *session, uint32_t n, uint64_t snap_max)
 
     txn->snapshot_data.snapshot_count = n;
     txn->snapshot_data.snap_max = snap_max;
+    ++txn->snapshot_builds;
     txn->snapshot_data.snap_min = (n > 0 && txn->snapshot_data.snapshot[0] <= snap_max) ?
       txn->snapshot_data.snapshot[0] :
       snap_max;
@@ -239,8 +240,10 @@ __txn_snapshot_record_disagg(WT_SESSION_IMPL *session)
      * is bumped, so a snapshot that records the new role also observes the new generation and
      * cannot validate against the era it just left.
      */
-    session->txn->disagg_role_leader =
-      __wt_atomic_load_bool_acquire(&conn->layered_table_manager.leader);
+    if (__wt_atomic_load_bool_acquire(&conn->layered_table_manager.leader))
+        F_SET(session->txn, WT_TXN_DISAGG_ROLE_LEADER);
+    else
+        F_CLR(session->txn, WT_TXN_DISAGG_ROLE_LEADER);
 
     /*
      * Only an untimestamped follower snapshot pins a checkpoint: its stable binds compare against
@@ -259,7 +262,8 @@ __txn_snapshot_record_disagg(WT_SESSION_IMPL *session)
      * with a delivery's generation advance: a delivery either observes the pin published here, or
      * the validation after the build observes the delivery and retries.
      */
-    if (!F_ISSET(session->txn, WT_TXN_SHARED_TS_READ) && !session->txn->disagg_role_leader)
+    if (!F_ISSET(session->txn, WT_TXN_SHARED_TS_READ) &&
+      !F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER))
         __wt_session_gen_enter(session, WT_GEN_DISAGG_CKPT);
 }
 
@@ -277,9 +281,9 @@ __txn_snapshot_validate_disagg(WT_SESSION_IMPL *session)
 {
     if (__wt_gen(session, WT_GEN_DISAGG_ROLE) != __wt_session_gen(session, WT_GEN_DISAGG_ROLE) ||
       __wt_atomic_load_bool_acquire(&S2C(session)->layered_table_manager.leader) !=
-        session->txn->disagg_role_leader)
+        F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER))
         return (false);
-    if (session->txn->disagg_role_leader)
+    if (F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER))
         return (true);
     /* A timestamped reader pins no checkpoint, leaving nothing further to validate. */
     if (__wt_session_gen(session, WT_GEN_DISAGG_CKPT) == 0)
@@ -482,14 +486,14 @@ __wt_txn_snapshot_save(WT_SESSION_IMPL *session)
 
     txn = session->txn;
 
-    WT_RET(__wt_calloc_def(session, sizeof(WT_TXN_SNAPSHOT), &txn->backup_snapshot_data));
+    WT_RET(__wt_calloc_one(session, &txn->backup_snapshot_data));
 
     txn->backup_snapshot_data->snap_max = txn->snapshot_data.snap_max;
     txn->backup_snapshot_data->snap_min = txn->snapshot_data.snap_min;
     txn->backup_snapshot_data->snapshot_count = txn->snapshot_data.snapshot_count;
 
-    WT_ERR(__wt_calloc_def(session, sizeof(uint64_t) * S2C(session)->session_array.size,
-      &txn->backup_snapshot_data->snapshot));
+    WT_ERR(__wt_calloc_def(
+      session, S2C(session)->session_array.size, &txn->backup_snapshot_data->snapshot));
 
     /* Swap the snapshot pointers. */
     __txn_swap_snapshot(&txn->snapshot_data.snapshot, &txn->backup_snapshot_data->snapshot);
@@ -947,11 +951,11 @@ __wt_txn_reconfigure(WT_SESSION_IMPL *session, WT_CONF *conf)
 }
 
 /*
- * __txn_release --
- *     Release the resources associated with the current transaction.
+ * __txn_release_id --
+ *     Clear the current transaction's ID from the global table.
  */
 static void
-__txn_release(WT_SESSION_IMPL *session)
+__txn_release_id(WT_SESSION_IMPL *session)
 {
     WT_TXN *txn;
     WT_TXN_GLOBAL *txn_global;
@@ -961,7 +965,6 @@ __txn_release(WT_SESSION_IMPL *session)
 
     WT_ASSERT(session, txn->mod_count == 0);
 
-    /* Clear the transaction's ID from the global table. */
     if (WT_SESSION_IS_CHECKPOINT(session) && !F_ISSET(session, WT_SESSION_CHECKPOINT_WORKER)) {
         WT_ASSERT(session,
           __wt_atomic_load_uint64_v_relaxed(&WT_SESSION_TXN_SHARED(session)->id) == WT_TXN_NONE);
@@ -985,6 +988,18 @@ __txn_release(WT_SESSION_IMPL *session)
                 WT_TXN_NONE);
         txn->time_point.id = WT_TXN_NONE;
     }
+}
+
+/*
+ * __txn_release --
+ *     Release the resources associated with the current transaction, after its ID is released.
+ */
+static void
+__txn_release(WT_SESSION_IMPL *session)
+{
+    WT_TXN *txn;
+
+    txn = session->txn;
 
     __wti_txn_clear_durable_timestamp(session);
 
@@ -1131,7 +1146,7 @@ done:
 
 /*
  * __txn_search_prepared_op --
- *     Search for an operation's prepared update.
+ *     Find the first non-aborted update for a prepared operation.
  */
 static int
 __txn_search_prepared_op(WT_SESSION_IMPL *session, WT_BTREE *btree, WT_ITEM *key, uint64_t recno,
@@ -1148,11 +1163,14 @@ __txn_search_prepared_op(WT_SESSION_IMPL *session, WT_BTREE *btree, WT_ITEM *key
     txn = session->txn;
 
     cursor = *cursorp;
-    if (cursor == NULL || CUR2BT(cursor)->id != btree->id) {
+    /* An outdated handle and its live replacement share a btree id, so compare the handles. */
+    if (cursor == NULL || CUR2BT(cursor) != btree) {
         *cursorp = NULL;
         if (cursor != NULL)
             WT_RET(cursor->close(cursor));
-        WT_RET(__wt_open_cursor(session, btree->dhandle->name, NULL, open_cursor_cfg, &cursor));
+        /* Resolve against the tree held by the transaction, even if its handle is outdated. */
+        session->dhandle = btree->dhandle;
+        WT_RET(__wt_curfile_open_from_handle(session, open_cursor_cfg, &cursor));
         *cursorp = cursor;
     }
 
@@ -1185,6 +1203,10 @@ __txn_search_prepared_op(WT_SESSION_IMPL *session, WT_BTREE *btree, WT_ITEM *key
     /* We resolve each prepared key exactly once. We should always find an update. */
     WT_RET_ASSERT(session, WT_DIAGNOSTIC_PREPARED, *updp != NULL, WT_NOTFOUND,
       "unable to locate update associated with a prepared operation");
+
+    /* Prepare may leave an aborted reservation at the head of the chain. */
+    while (*updp != NULL && (*updp)->txnid == WT_TXN_ABORTED)
+        *updp = (*updp)->next;
 
     return (0);
 }
@@ -1228,77 +1250,92 @@ __txn_prepare_rollback_delete_key(WT_SESSION_IMPL *session, WT_PAGE *page, WT_UP
 
 /*
  * __txn_resolve_prepared_update_chain --
- *     Helper for resolving updates. Recursively visit the update chain and resolve the updates on
- *     the way back out, so older updates are resolved first. This ensures that a reconciliation
- *     racing with us will always see the newest update from the prepared transaction if any updates
- *     are still unresolved.
+ *     Helper for resolving updates. Resolve the transaction's updates on a single key oldest-first,
+ *     so a reconciliation racing with us will always see the newest update from the prepared
+ *     transaction if any updates are still unresolved. The chain is collected into a vector rather
+ *     than walked recursively because a single key's chain can be arbitrarily long, and it is never
+ *     reversed in place because concurrent readers may be traversing it.
  */
-static void
+static int
 __txn_resolve_prepared_update_chain(
   WT_SESSION_IMPL *session, WT_TXN_TIME_POINT *txn_time_point, WT_UPDATE *upd, bool commit)
 {
-    /*
-     * Aborted updates can exist in the update chain of our transaction. Generally this will occur
-     * due to a reserved update. As such we should skip over these updates entirely.
-     */
-    while (upd != NULL && upd->txnid == WT_TXN_ABORTED)
-        upd = upd->next;
+    WT_DECL_RET;
+    WT_UPDATE *curr;
+    WT_UPDATE_VECTOR updates;
 
-    /*
-     * The previous loop exits on null, check that here. Additionally if the transaction id is then
-     * different or update's state is not in progress, we know we've reached the end of our update
-     * chain and don't need to look deeper.
-     */
-    if (upd == NULL || (upd->txnid != WT_TXN_NONE && upd->txnid != txn_time_point->id))
-        return;
+    __wt_update_vector_init(session, &updates);
 
-    if (upd->prepare_state != WT_PREPARE_INPROGRESS)
-        return;
-
-    WT_ASSERT(session,
-      !F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) ||
-        upd->prepared_id == txn_time_point->prepared_id);
-
-    /* Go down the chain. Do the resolves on the way back up. */
-    __txn_resolve_prepared_update_chain(session, txn_time_point, upd->next, commit);
-
-    if (!commit) {
-        /* As updating timestamp might not be an atomic operation, we will manage using state. */
-        __wt_atomic_store_uint8_v_relaxed(&upd->prepare_state, WT_PREPARE_LOCKED);
+    for (; upd != NULL; upd = upd->next) {
         /*
-         * A release store would only prevent prior writes from being reordered after it; it would
-         * not prevent the subsequent timestamp writes from being reordered before it on
-         * weakly-ordered architectures. The explicit release barrier ensures this prepare state
-         * write is ordered before any timestamp field is modified, so a concurrent reader can never
-         * observe updated timestamps while the prepare state appears unchanged.
+         * Aborted updates can exist in the update chain of our transaction. Generally this will
+         * occur due to a reserved update. As such we should skip over these updates entirely.
          */
-        WT_RELEASE_BARRIER();
-        if (F_ISSET(txn_time_point, WT_TXN_TIME_POINT_HAS_TS_ROLLBACK))
-            __wt_atomic_store_uint64_relaxed(
-              &upd->upd_rollback_ts, txn_time_point->rollback_timestamp);
-        __wt_atomic_store_uint64_relaxed(&upd->upd_saved_txnid, upd->txnid);
-        __wt_atomic_store_uint64_v_release(&upd->txnid, WT_TXN_ABORTED);
-        __wt_atomic_store_uint8_v_release(&upd->prepare_state, WT_PREPARE_INPROGRESS);
-        WT_STAT_CONN_INCR(session, txn_prepared_updates_rolledback);
-        return;
+        if (upd->txnid == WT_TXN_ABORTED)
+            continue;
+
+        /*
+         * If the transaction id is different or update's state is not in progress, we know we've
+         * reached the end of our update chain and don't need to look deeper.
+         */
+        if ((upd->txnid != WT_TXN_NONE && upd->txnid != txn_time_point->id) ||
+          upd->prepare_state != WT_PREPARE_INPROGRESS)
+            break;
+
+        WT_ASSERT(session,
+          !F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) ||
+            upd->prepared_id == txn_time_point->prepared_id);
+
+        WT_ERR(__wt_update_vector_push(&updates, upd));
     }
 
-    /*
-     * Performing an update on the same key where the truncate operation is performed can lead to
-     * updates that are already resolved in the updated list. Ignore the already resolved updates.
-     */
-    if (upd->prepare_state == WT_PREPARE_RESOLVED) {
-        WT_ASSERT(session, upd->type == WT_UPDATE_TOMBSTONE);
-        return;
+    while (updates.size > 0) {
+        __wt_update_vector_pop(&updates, &curr);
+
+        if (!commit) {
+            /* Updating the timestamp might not be atomic, so manage it using the prepare state. */
+            __wt_atomic_store_uint8_v_relaxed(&curr->prepare_state, WT_PREPARE_LOCKED);
+            /*
+             * A release store would only prevent prior writes from being reordered after it; it
+             * would not prevent the subsequent timestamp writes from being reordered before it on
+             * weakly-ordered architectures. The explicit release barrier ensures this prepare state
+             * write is ordered before any timestamp field is modified, so a concurrent reader can
+             * never observe updated timestamps while the prepare state appears unchanged.
+             */
+            WT_RELEASE_BARRIER();
+
+            if (F_ISSET(txn_time_point, WT_TXN_TIME_POINT_HAS_TS_ROLLBACK))
+                __wt_atomic_store_uint64_relaxed(
+                  &curr->upd_rollback_ts, txn_time_point->rollback_timestamp);
+            __wt_atomic_store_uint64_relaxed(&curr->upd_saved_txnid, curr->txnid);
+            __wt_atomic_store_uint64_v_release(&curr->txnid, WT_TXN_ABORTED);
+            __wt_atomic_store_uint8_v_release(&curr->prepare_state, WT_PREPARE_INPROGRESS);
+            WT_STAT_CONN_INCR(session, txn_prepared_updates_rolledback);
+            continue;
+        }
+
+        /*
+         * Performing an update on the same key where the truncate operation is performed can lead
+         * to updates that are already resolved in the updated list. Ignore the already resolved
+         * updates.
+         */
+        if (curr->prepare_state == WT_PREPARE_RESOLVED) {
+            WT_ASSERT(session, curr->type == WT_UPDATE_TOMBSTONE);
+            continue;
+        }
+
+        /* Resolve the prepared update to be a committed update. */
+        __txn_apply_prepare_state_update(session, curr, txn_time_point, true);
+
+        /* Sleep for 1 second in the prepared resolution path if configured. */
+        if (FLD_ISSET(S2C(session)->timing_stress_flags, WT_TIMING_STRESS_PREPARE_RESOLUTION_2))
+            __wt_sleep(0, 1000 * WT_THOUSAND);
+        WT_STAT_CONN_INCR(session, txn_prepared_updates_committed);
     }
 
-    /* Resolve the prepared update to be a committed update. */
-    __txn_apply_prepare_state_update(session, upd, txn_time_point, true);
-
-    /* Sleep for 1 second in the prepared resolution path if configured. */
-    if (FLD_ISSET(S2C(session)->timing_stress_flags, WT_TIMING_STRESS_PREPARE_RESOLUTION_2))
-        __wt_sleep(0, 1000 * WT_THOUSAND);
-    WT_STAT_CONN_INCR(session, txn_prepared_updates_committed);
+err:
+    __wt_update_vector_free(&updates);
+    return (ret);
 }
 
 /*
@@ -1345,12 +1382,6 @@ __wt_txn_resolve_prepared_op(WT_SESSION_IMPL *session, WT_BTREE *btree,
           __wt_timestamp_to_string(txn_time_point->prepare_timestamp, ts_string[0]),
           __wt_timestamp_to_string(txn_time_point->rollback_timestamp, ts_string[1]));
 
-    /*
-     * Aborted updates can exist in the update chain of our transaction due to reserved update. Skip
-     * aborted update until we see the first valid update.
-     */
-    for (; upd != NULL && upd->txnid == WT_TXN_ABORTED; upd = upd->next)
-        ;
     head_upd = upd;
 
     /*
@@ -1463,7 +1494,6 @@ __wt_txn_resolve_prepared_op(WT_SESSION_IMPL *session, WT_BTREE *btree,
             /* Restore the history store update to the update chain. */
             WT_ERR(__txn_prepare_rollback_restore_hs_update(session, hs_cursor, page, upd, commit));
         else {
-            ret = 0;
             /*
              * Append a globally visible tombstone to the end of the chain. When reconciliation
              * later drops the rolled-back prepared cell, the tombstone remains as the correct
@@ -1502,7 +1532,7 @@ __wt_txn_resolve_prepared_op(WT_SESSION_IMPL *session, WT_BTREE *btree,
      * In the above example, we will resolve "u2" and "u1" as part of resolving "txn_op1" and will
      * not do any significant thing as part of "txn_op2".
      */
-    __txn_resolve_prepared_update_chain(session, txn_time_point, upd, commit);
+    WT_ERR(__txn_resolve_prepared_update_chain(session, txn_time_point, upd, commit));
 
     /* Mark the page dirty once the prepared updates are resolved. */
     __wt_page_modify_set(session, page);
@@ -1660,17 +1690,379 @@ __txn_check_if_stable_has_moved_ahead_commit_ts(WT_SESSION_IMPL *session)
 }
 
 /*
- * __wt_txn_commit --
- *     Commit the current transaction.
+ * __txn_check_if_stable_has_moved_ahead_prepare_ts --
+ *     Check if the stable timestamp has moved ahead of the prepare timestamp. This is an
+ *     application error that can't be rolled back from once the transaction is marked prepared, so
+ *     panic.
+ */
+static int
+__txn_check_if_stable_has_moved_ahead_prepare_ts(WT_SESSION_IMPL *session)
+{
+    WT_TXN *txn;
+
+    txn = session->txn;
+
+    /* Rounding to the prepared timestamp permits preparing at or before stable. */
+    if (!F_ISSET(txn, WT_TXN_TS_ROUND_PREPARED) &&
+      __wt_get_stable_timestamp(session) >= txn->time_point.prepare_timestamp)
+        WT_RET_PANIC(session, WT_PANIC,
+          "the stable timestamp has moved ahead of the prepare timestamp while the transaction was "
+          "preparing");
+
+    return (0);
+}
+
+/*
+ * __txn_stepdown_op_on_current_stable --
+ *     Return whether an operation is on the current stable constituent of a layered table.
+ */
+static WT_INLINE bool
+__txn_stepdown_op_on_current_stable(WT_TXN_OP *op)
+{
+    return (F_ISSET(op->btree, WT_BTREE_DISAGGREGATED) &&
+      !__wt_btree_dhandle_is_outdated_disagg(op->btree->dhandle, op->btree));
+}
+
+/*
+ * __txn_stepdown_has_ingest_op --
+ *     Return whether a transaction has an operation on an ingest constituent.
+ */
+static bool
+__txn_stepdown_has_ingest_op(WT_TXN *txn)
+{
+    WT_TXN_OP *op;
+    u_int i;
+
+    for (i = 0, op = txn->mod; i < txn->mod_count; i++, op++)
+        if (op->type != WT_TXN_OP_NONE && op->btree != NULL &&
+          F_ISSET(op->btree, WT_BTREE_GARBAGE_COLLECT))
+            return (true);
+    return (false);
+}
+
+/*
+ * __txn_stepdown_clone_update --
+ *     Insert a copy of a prepared update into ingest with the original prepare identity, unless
+ *     ingest already holds the transaction's prepared update for the key.
+ */
+static int
+__txn_stepdown_clone_update(WT_SESSION_IMPL *session, WT_TXN *txn, WT_CURSOR_BTREE *stable_cbt,
+  WT_CURSOR_BTREE *ingest_cbt, WT_ITEM *key, WT_UPDATE *orig, WT_UPDATE **clonep)
+{
+    WT_DECL_ITEM(tmp);
+    WT_DECL_RET;
+    WT_ITEM ingest_value, value;
+    WT_UPDATE *clone, *existing;
+    uint64_t sleep_usecs, yield_count;
+
+    clone = NULL;
+    sleep_usecs = yield_count = 0;
+    if (clonep != NULL)
+        *clonep = NULL;
+
+    /* Ingest records a delete as a standard update holding the tombstone marker value. */
+    if (orig->type == WT_UPDATE_TOMBSTONE)
+        ingest_value = __wt_tombstone;
+    else {
+        if (orig->type == WT_UPDATE_MODIFY) {
+            /* Ingest has no base value to apply a modify to, so copy the full value. */
+            WT_RET(__wt_modify_reconstruct_from_upd_list(
+              session, stable_cbt, orig, stable_cbt->upd_value, WT_OPCTX_TRANSACTION));
+            __wt_value_return(stable_cbt, stable_cbt->upd_value);
+            value.data = stable_cbt->upd_value->buf.data;
+            value.size = stable_cbt->upd_value->buf.size;
+        } else {
+            value.data = orig->data;
+            value.size = orig->size;
+        }
+        WT_ERR(__wt_clayered_stable_to_ingest_value(session, &value, &ingest_value, &tmp));
+    }
+
+retry:
+    WT_ERR(__wt_btcur_reset(ingest_cbt));
+    WT_WITH_PAGE_INDEX(session, ret = __wt_row_search(ingest_cbt, key, true, NULL, false, NULL));
+    WT_ERR(ret);
+
+    existing = NULL;
+    if (ingest_cbt->compare == 0) {
+        if (ingest_cbt->ins != NULL)
+            existing = ingest_cbt->ins->upd;
+        else if (ingest_cbt->ref->page->modify != NULL &&
+          ingest_cbt->ref->page->modify->mod_row_update != NULL)
+            existing = ingest_cbt->ref->page->modify->mod_row_update[ingest_cbt->slot];
+
+        /* Earlier rolled back writes can remain on the update chain. */
+        while (existing != NULL && existing->txnid == WT_TXN_ABORTED)
+            existing = existing->next;
+    }
+
+    /*
+     * Only a transaction that began with the step-down timestamp set and write mirroring enabled
+     * wrote the key to both tables. It already has its prepared update in ingest and resolves it
+     * itself.
+     */
+    if (existing != NULL && existing->prepare_state == WT_PREPARE_INPROGRESS) {
+        WT_ASSERT(session, existing->prepared_id == orig->prepared_id);
+        goto err;
+    }
+
+#ifdef HAVE_DIAGNOSTIC
+    /*
+     * Otherwise only stable holds the write, so ingest should have no value for the key: at most a
+     * visible tombstone, in memory or on disk.
+     */
+    if (ingest_cbt->compare == 0) {
+        if (existing != NULL)
+            WT_ASSERT(session,
+              existing->type == WT_UPDATE_TOMBSTONE && __wt_txn_upd_visible(session, existing));
+        else {
+            WT_TIME_WINDOW tw;
+
+            WT_ASSERT(session,
+              !__wt_read_cell_time_window(ingest_cbt, &tw) || WT_TIME_WINDOW_HAS_STOP(&tw));
+        }
+    }
+#endif
+
+    WT_ERR(__wt_upd_alloc(session, &ingest_value, WT_UPDATE_STANDARD, &clone, NULL));
+    /* An update read back from disk no longer carries its transaction's id. */
+    clone->txnid =
+      F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID) ? txn->time_point.id : orig->txnid;
+    clone->prepared_id = orig->prepared_id;
+    clone->prepare_ts = orig->prepare_ts;
+    clone->upd_durable_ts = orig->upd_durable_ts;
+    clone->upd_start_ts = orig->upd_start_ts;
+    clone->prepare_state = orig->prepare_state;
+
+    /* A restore would reject an ingest tombstone created in memory. */
+    ret = __wt_row_modify(ingest_cbt, key, NULL, &clone, WT_UPDATE_INVALID, false, false);
+    if (ret == WT_RESTART) {
+        /* Retry from a fresh position, as a cursor insert does. */
+        __wt_free(session, clone);
+        __wt_spin_backoff(&yield_count, &sleep_usecs);
+        WT_STAT_CONN_DSRC_INCR(session, cursor_restart);
+        goto retry;
+    }
+    WT_ERR(ret);
+    if (clonep != NULL)
+        *clonep = clone;
+    clone = NULL;
+
+err:
+    __wt_free(session, clone);
+    __wt_scr_free(session, &tmp);
+    return (ret);
+}
+
+/*
+ * __txn_stepdown_copy_op --
+ *     Copy the prepared update of a transaction's stable operation to ingest, reusing the ingest
+ *     cursor while it serves the same stable tree.
+ */
+static int
+__txn_stepdown_copy_op(WT_SESSION_IMPL *session, WT_TXN *txn, WT_BTREE *stable_btree, WT_ITEM *key,
+  WT_CURSOR **stable_cursorp, WT_CURSOR **ingest_cursorp, uint32_t *ingest_cursor_stable_idp,
+  WT_UPDATE **clonep)
+{
+    WT_CURSOR *ingest_cursor;
+    WT_DECL_ITEM(ingest_uri);
+    WT_DECL_RET;
+    WT_UPDATE *orig;
+
+    /*
+     * Look up the update rather than use the saved pointer: eviction may have replaced it. The
+     * search adjusts flags on the calling session's transaction, which has no effect at step-down:
+     * that session is internal and runs no transaction.
+     */
+    WT_RET(
+      __txn_search_prepared_op(session, stable_btree, key, WT_RECNO_OOB, stable_cursorp, &orig));
+    WT_ASSERT_ALWAYS(session, orig != NULL && orig->prepare_state == WT_PREPARE_INPROGRESS,
+      "no prepared update found for a prepared operation being copied to ingest");
+
+    if (*ingest_cursorp == NULL || *ingest_cursor_stable_idp != stable_btree->id) {
+        if (*ingest_cursorp != NULL) {
+            WT_RET((*ingest_cursorp)->close(*ingest_cursorp));
+            *ingest_cursorp = NULL;
+        }
+        WT_RET(__wt_scr_alloc(session, 0, &ingest_uri));
+        WT_ERR(__wt_layered_derive_ingest_uri(session, stable_btree->dhandle->name, ingest_uri));
+        WT_ERR(__wt_open_cursor(session, ingest_uri->data, NULL, NULL, ingest_cursorp));
+        *ingest_cursor_stable_idp = stable_btree->id;
+    }
+    ingest_cursor = *ingest_cursorp;
+
+    /* Make ingest the active tree so the insert is charged to it. */
+    WT_WITH_BTREE(session, CUR2BT(ingest_cursor),
+      ret = __txn_stepdown_clone_update(session, txn, (WT_CURSOR_BTREE *)*stable_cursorp,
+        (WT_CURSOR_BTREE *)ingest_cursor, key, orig, clonep));
+
+err:
+    __wt_scr_free(session, &ingest_uri);
+    return (ret);
+}
+
+/*
+ * __txn_stepdown_add_ingest_op --
+ *     Append an operation for an ingest copy of a prepared update to its transaction, taking the
+ *     key from the stable operation it copies.
+ */
+static int
+__txn_stepdown_add_ingest_op(WT_SESSION_IMPL *session, WT_TXN *txn, u_int stable_slot,
+  WT_BTREE *ingest_btree, WT_UPDATE *clone)
+{
+    WT_ITEM *stable_key;
+    WT_TXN_OP *op;
+
+    /* Growing the array can move it, so look up the stable operation afterwards. */
+    WT_RET(__wt_realloc_def(session, &txn->mod_alloc, txn->mod_count + 1, &txn->mod));
+    stable_key = &txn->mod[stable_slot].u.op_row.key;
+
+    op = &txn->mod[txn->mod_count];
+    WT_CLEAR(*op);
+    WT_RET(__wt_buf_set(session, &op->u.op_row.key, stable_key->data, stable_key->size));
+    op->btree = ingest_btree;
+    op->type = WT_TXN_OP_BASIC_ROW;
+    op->u.op_upd = clone;
+
+    /* Freeing the operation releases this reference, as for any transaction operation. */
+    (void)__wt_atomic_add_int32(&ingest_btree->dhandle->session_inuse, 1);
+
+    ++txn->mod_count;
+#ifdef HAVE_DIAGNOSTIC
+    ++txn->prepare_count;
+#endif
+    return (0);
+}
+
+/*
+ * __wt_txn_stepdown_copy_prepared --
+ *     Copy a prepared transaction's stable updates to ingest ahead of a step-down, adding an
+ *     operation for each copy so the transaction resolves both. Follower readers and writers then
+ *     conflict with the prepare until it is resolved. The transaction belongs to another session,
+ *     which must not use it concurrently.
  */
 int
-__wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[])
+__wt_txn_stepdown_copy_prepared(WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_session)
+{
+    WT_BTREE *stable_btree;
+    WT_CURSOR *ingest_cursor, *stable_cursor;
+    WT_DATA_HANDLE *saved_dhandle;
+    WT_DECL_RET;
+    WT_ITEM *key;
+    WT_TXN *txn;
+    WT_TXN_OP *op;
+    WT_UPDATE *clone;
+    uint32_t ingest_cursor_stable_id;
+    u_int i, mod_count;
+
+    txn = txn_session->txn;
+    saved_dhandle = session->dhandle;
+    ingest_cursor = stable_cursor = NULL;
+    ingest_cursor_stable_id = 0;
+
+    /* The copies are appended to the array being walked, stop at the original operations. */
+    mod_count = txn->mod_count;
+    for (i = 0; i < mod_count; i++) {
+        op = &txn->mod[i];
+        if (op->type == WT_TXN_OP_NONE)
+            continue;
+
+        /* An earlier step-down already copied the operations on a tree it made outdated. */
+        if (!__txn_stepdown_op_on_current_stable(op))
+            continue;
+        stable_btree = op->btree;
+
+        if (op->type != WT_TXN_OP_BASIC_ROW)
+            WT_ERR_MSG(session, ENOTSUP,
+              "a prepared transaction open at step-down modified \"%s\" with an operation that "
+              "cannot be copied to ingest",
+              stable_btree->dhandle->name);
+
+        /* The first operation on a key copies the newest update, which stands for all of them. */
+        if (F_ISSET(op, WT_TXN_OP_KEY_REPEATED))
+            continue;
+        key = &op->u.op_row.key;
+
+        WT_ERR(__txn_stepdown_copy_op(session, txn, stable_btree, key, &stable_cursor,
+          &ingest_cursor, &ingest_cursor_stable_id, &clone));
+
+        /* Drop the cursors' references to the key before the operation array can move. */
+        WT_ERR(ingest_cursor->reset(ingest_cursor));
+        WT_ERR(stable_cursor->reset(stable_cursor));
+        __wt_buf_free(session, &stable_cursor->key);
+
+        /* Nothing was copied if the transaction already has the key in ingest. */
+        if (clone != NULL)
+            WT_ERR(__txn_stepdown_add_ingest_op(session, txn, i, CUR2BT(ingest_cursor), clone));
+    }
+
+err:
+    if (ingest_cursor != NULL)
+        WT_TRET(ingest_cursor->close(ingest_cursor));
+    if (stable_cursor != NULL)
+        WT_TRET(stable_cursor->close(stable_cursor));
+    /* Searching for a prepared update leaves its tree as the session's handle. */
+    session->dhandle = saved_dhandle;
+    return (ret);
+}
+
+/*
+ * __txn_stepdown_resolve_straddler --
+ *     Copy the prepared update from stable to ingest, then resolve both copies.
+ *
+ * This is an interim solution until dedicated support for prepared straddlers is available.
+ */
+static int
+__txn_stepdown_resolve_straddler(WT_SESSION_IMPL *session, WT_TXN_OP *op, WT_ITEM *key,
+  uint64_t recno, bool commit, WT_CURSOR **stable_cursorp, WT_CURSOR **ingest_cursorp,
+  uint32_t *ingest_cursor_stable_idp)
+{
+    WT_BTREE *ingest_btree;
+    WT_DECL_RET;
+
+    /* Prepared straddler relocation supports only row-store tables. */
+    WT_ASSERT(session, op->type == WT_TXN_OP_BASIC_ROW);
+
+    WT_RET(__txn_stepdown_copy_op(session, session->txn, op->btree, key, stable_cursorp,
+      ingest_cursorp, ingest_cursor_stable_idp, NULL));
+    ingest_btree = CUR2BT(*ingest_cursorp);
+
+    /* Release the page pinned by the insert: resolution searches again and needs none pinned. */
+    WT_RET((*ingest_cursorp)->reset(*ingest_cursorp));
+
+    WT_WITH_BTREE(session, op->btree,
+      ret = __wt_txn_resolve_prepared_op(
+        session, op->btree, &session->txn->time_point, key, recno, commit, stable_cursorp));
+    WT_RET(ret);
+    WT_WITH_BTREE(session, ingest_btree,
+      ret = __wt_txn_resolve_prepared_op(
+        session, ingest_btree, &session->txn->time_point, key, recno, commit, ingest_cursorp));
+    WT_RET(ret);
+
+    /*
+     * Sweep discards an ingest table once a checkpoint covers its newest write. The copy is not a
+     * transaction operation, so record its resolution timestamp here.
+     */
+    __wt_btree_advance_ingest_max(ingest_btree,
+      commit ? session->txn->time_point.durable_timestamp :
+               session->txn->time_point.rollback_timestamp);
+
+    return (0);
+}
+
+/*
+ * __wt_txn_commit --
+ *     Commit the current transaction. The caller passes the step-down timestamp, read under the
+ *     step-down lock, or none if step-down does not apply.
+ */
+int
+__wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step_down_ts)
 {
     struct timespec tsp;
     WT_CACHE *cache;
     WT_CONFIG_ITEM cval;
     WT_CONNECTION_IMPL *conn;
-    WT_CURSOR *cursor;
+    WT_CURSOR *cursor, *ingest_cursor;
     WT_DECL_RET;
     WT_ITEM *key;
     WT_REF_STATE previous_state;
@@ -1680,24 +2072,25 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[])
     WT_UPDATE *upd;
     wt_timestamp_t candidate_durable_timestamp, prev_durable_timestamp, stable_timestamp;
     uint64_t recno;
+    uint32_t ingest_cursor_stable_id;
 #ifdef HAVE_DIAGNOSTIC
-    wt_timestamp_t step_down_ts;
     uint32_t prepare_count;
     bool wrote_ingest, wrote_stable;
     bool mirroring;
 #endif
     u_int i;
-    bool cannot_fail, locked, prepare, readonly, update_durable_ts;
+    bool cannot_fail, is_straddling_commit, locked, prepare, readonly, update_durable_ts;
 
     conn = S2C(session);
     cache = conn->cache;
     cursor = NULL;
+    ingest_cursor = NULL;
+    ingest_cursor_stable_id = 0;
     key = NULL;
     txn = session->txn;
     txn_global = &conn->txn_global;
 #ifdef HAVE_DIAGNOSTIC
     prepare_count = 0;
-    step_down_ts = __wt_atomic_load_uint64_relaxed(&txn_global->step_down_timestamp);
     wrote_ingest = wrote_stable = false;
     mirroring = F_ISSET(&conn->disaggregated_storage, WT_DISAGG_STEPDOWN_WRITE_MIRRORING);
 #endif
@@ -1754,6 +2147,15 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[])
     }
     __wt_txn_release_snapshot(session);
 
+    /*
+     * A transaction with nothing in ingest wrote only to stable, or had its ingest writes moved to
+     * stable by a step-up. If it becomes durable after the step-down timestamp, the step-down
+     * checkpoint excludes its writes, so copy them to ingest.
+     */
+    is_straddling_commit = step_down_ts != WT_TS_NONE &&
+      F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_DURABLE) &&
+      txn->time_point.durable_timestamp > step_down_ts && !__txn_stepdown_has_ingest_op(txn);
+
     /* Process updates. */
     for (i = 0, op = txn->mod; i < txn->mod_count; i++, op++) {
         switch (op->type) {
@@ -1793,8 +2195,13 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[])
                         key = &op->u.op_row.key;
                     else
                         recno = op->u.op_col.recno;
-                    WT_ERR(__wt_txn_resolve_prepared_op(
-                      session, op->btree, &txn->time_point, key, recno, true, &cursor));
+
+                    if (is_straddling_commit && __txn_stepdown_op_on_current_stable(op)) {
+                        WT_ERR(__txn_stepdown_resolve_straddler(session, op, key, recno, true,
+                          &cursor, &ingest_cursor, &ingest_cursor_stable_id));
+                    } else
+                        WT_ERR(__wt_txn_resolve_prepared_op(
+                          session, op->btree, &txn->time_point, key, recno, true, &cursor));
                 }
 
                 /*
@@ -1860,11 +2267,17 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[])
          * it, and never both constituents from one transaction.
          *
          * Otherwise, after the loop we verify that stable writes were mirrored to ingest.
+         *
+         * A stable write copied to ingest during commit is exempt from both rules: it is durable
+         * after the step-down timestamp, and its ingest copy is not a transaction operation.
          */
-        if (step_down_ts != WT_TS_NONE && op->type != WT_TXN_OP_NONE && op->btree != NULL) {
+        if (step_down_ts != WT_TS_NONE && op->type != WT_TXN_OP_NONE && op->btree != NULL &&
+          !(prepare && is_straddling_commit && WT_URI_IS_STABLE(op->btree->dhandle->name))) {
             if (WT_URI_IS_INGEST(op->btree->dhandle->name)) {
                 wrote_ingest = true;
-                WT_ASSERT(session, txn->first_commit_timestamp > step_down_ts);
+                WT_ASSERT(session,
+                  (prepare ? txn->time_point.durable_timestamp : txn->first_commit_timestamp) >
+                    step_down_ts);
             } else if (__wt_dhandle_shared_btree_kind(op->btree->dhandle) == WT_SHARED_BTREE_LIVE) {
                 if (!mirroring) {
                     wrote_stable = true;
@@ -1885,6 +2298,10 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[])
     if (cursor != NULL) {
         WT_ERR(cursor->close(cursor));
         cursor = NULL;
+    }
+    if (ingest_cursor != NULL) {
+        WT_ERR(ingest_cursor->close(ingest_cursor));
+        ingest_cursor = NULL;
     }
 
 #ifdef HAVE_DIAGNOSTIC
@@ -1911,12 +2328,12 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[])
      * commit transaction.
      *
      * Rollback the updates of the transactions whose commit timestamp have moved ahead of the
-     * stable timestamp. Enter the commit generation for transactions whose commit timestamps are
-     * behind stable timestamp and let the checkpoint drain for the transactions that are currently
-     * committing to include in the checkpoint.
+     * stable timestamp. Enter the transaction ID release generation for transactions whose commit
+     * timestamps are behind stable timestamp and let the checkpoint drain for the transactions that
+     * are currently committing to include in the checkpoint.
      */
     if (!prepare) {
-        __wt_session_gen_enter(session, WT_GEN_TXN_COMMIT);
+        __wt_session_gen_enter(session, WT_GEN_RELEASING_TXN_ID);
         WT_ERR(__txn_check_if_stable_has_moved_ahead_commit_ts(session));
     }
 
@@ -2028,21 +2445,41 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[])
     else if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_COMMIT))
         candidate_durable_timestamp = txn->time_point.commit_timestamp;
 
-    __txn_release(session);
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
 
-    /* Leave the commit generation after snapshot is released. */
-    if (!prepare)
-        __wt_session_gen_leave(session, WT_GEN_TXN_COMMIT);
+    __txn_release_id(session);
 
-    if (locked)
-        __wt_readunlock(session, &txn_global->visibility_rwlock);
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
 
     /*
      * If we have made some updates visible, start a new snapshot generation: any cached snapshots
-     * have to be refreshed.
+     * have to be refreshed. A snapshot records the generation before it scans the table, so the
+     * advance comes after the ID removal.
+     *
+     * The advance also comes before the two steps that let other threads rely on this commit. A
+     * checkpoint waiting for in-flight commits continues once we leave the generation below, and
+     * refreshes its snapshot. A reader can pick a read timestamp that covers this commit once the
+     * durable timestamp is cleared and all_durable moves past it, and refreshes its snapshot. A
+     * refresh keeps the old snapshot when the generation is unchanged. Advancing after either step
+     * would be a bug: the checkpoint or reader would keep a snapshot that excludes this commit, and
+     * both are required to include it.
+     *
+     * A new snapshot sees this commit from the ID removal, which is before all_durable covers it.
      */
     if (!readonly)
         __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
+
+    /*
+     * The commit is complete at this point: its updates are visible to new snapshots and cached
+     * snapshots get refreshed. Stop holding back a checkpoint that waits for in-flight commits.
+     */
+    if (!prepare)
+        __wt_session_gen_leave(session, WT_GEN_RELEASING_TXN_ID);
+
+    __txn_release(session);
+
+    if (locked)
+        __wt_readunlock(session, &txn_global->visibility_rwlock);
 
     /* First check if we've made something durable in the future. */
     update_durable_ts = false;
@@ -2100,13 +2537,15 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[])
 
 err:
     /*
-     * Leave the commit generation in the error case.
+     * Leave the transaction ID release generation in the error case.
      */
     if (!prepare)
-        __wt_session_gen_leave(session, WT_GEN_TXN_COMMIT);
+        __wt_session_gen_leave(session, WT_GEN_RELEASING_TXN_ID);
 
     if (cursor != NULL)
         WT_TRET(cursor->close(cursor));
+    if (ingest_cursor != NULL)
+        WT_TRET(ingest_cursor->close(ingest_cursor));
 
     if (locked)
         __wt_readunlock(session, &txn_global->visibility_rwlock);
@@ -2124,7 +2563,7 @@ err:
         WT_RET_PANIC(session, ret, "failed to commit prepared transaction, failing the system");
 
     WT_TRET(__wt_session_reset_cursors(session, false));
-    WT_TRET(__wt_txn_rollback(session, cfg, false));
+    WT_TRET(__wt_txn_rollback(session, cfg, false, step_down_ts));
     return (ret);
 }
 
@@ -2135,6 +2574,7 @@ err:
 int
 __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
 {
+    WT_DECL_RET;
     WT_TXN *txn;
     WT_TXN_OP *op;
     WT_UPDATE *tmp, *upd;
@@ -2145,16 +2585,6 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
 
     WT_ASSERT(session, F_ISSET(txn, WT_TXN_RUNNING));
     WT_ASSERT(session, !F_ISSET(txn, WT_TXN_ERROR));
-
-    /*
-     * FIXME-WT-18723: remove this bypass once prepared transactions are supported across a
-     * step-down.
-     */
-    if (!FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_DISAGG_STEPDOWN_PREPARE))
-        WT_ASSERT_ALWAYS(session,
-          __wt_atomic_load_uint64_relaxed(&S2C(session)->txn_global.step_down_timestamp) ==
-            WT_TS_NONE,
-          "prepared transactions are not supported while the step-down timestamp is set");
 
     /*
      * A transaction should not have updated any of the logged tables, if debug mode logging is not
@@ -2272,9 +2702,17 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
             }
             break;
         case WT_TXN_OP_REF_DELETE:
+            /* FIXME-WT-17277: allow once a prepared fast truncate can be written to disk. */
+            WT_ASSERT_ALWAYS(session, !F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED),
+              "a prepared transaction cannot include a fast truncate when preserve_prepared is "
+              "configured");
             __wt_txn_op_delete_apply_prepare_state(session, op, false);
             break;
         case WT_TXN_OP_FOLLOWER_TRUNCATE:
+            WT_ASSERT_ALWAYS(session, !F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED),
+              "a prepared transaction cannot include a truncate entry when preserve_prepared is "
+              "configured");
+            break;
         case WT_TXN_OP_TRUNCATE_COL:
         case WT_TXN_OP_TRUNCATE_ROW:
             /* Other operations don't need timestamps. */
@@ -2292,11 +2730,31 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
     F_SET(session->txn, WT_TXN_PREPARE);
 
     /*
+     * A checkpoint can miss the prepared updates if the stable timestamp moves ahead of the prepare
+     * timestamp after the timestamp validity check. Enter the transaction ID release generation so
+     * a checkpoint that starts from here on waits for the prepared updates to become visible. The
+     * application must not have moved the stable timestamp ahead before this point.
+     */
+    __wt_session_gen_enter(session, WT_GEN_RELEASING_TXN_ID);
+    if ((ret = __txn_check_if_stable_has_moved_ahead_prepare_ts(session)) != 0) {
+        __wt_session_gen_leave(session, WT_GEN_RELEASING_TXN_ID);
+        return (ret);
+    }
+
+    /*
      * Clear the transaction's ID from the global table, to facilitate prepared data visibility, but
      * not from local transaction structure.
      */
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
     if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID))
         __txn_remove_from_global_table(session);
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
+
+    /* New snapshots now see the prepared updates, so cached snapshots have to be refreshed. */
+    __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
+
+    /* The prepared updates are visible to new snapshots: stop holding back a waiting checkpoint. */
+    __wt_session_gen_leave(session, WT_GEN_RELEASING_TXN_ID);
 
     /*
      * Resolving prepared updates is expensive. Sort prepared modifications so all updates for each
@@ -2309,25 +2767,30 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
 
 /*
  * __wt_txn_rollback --
- *     Roll back the current transaction.
+ *     Roll back the current transaction. The caller passes the step-down timestamp, read under the
+ *     step-down lock, or none if step-down does not apply.
  */
 int
-__wt_txn_rollback(WT_SESSION_IMPL *session, const char *cfg[], bool api_call)
+__wt_txn_rollback(
+  WT_SESSION_IMPL *session, const char *cfg[], bool api_call, wt_timestamp_t step_down_ts)
 {
-    WT_CURSOR *cursor;
+    WT_CURSOR *cursor, *ingest_cursor;
     WT_DECL_RET;
     WT_ITEM *key;
     WT_TXN *txn;
     WT_TXN_OP *op;
     WT_UPDATE *upd;
     uint64_t recno;
+    uint32_t ingest_cursor_stable_id;
     u_int i;
 #ifdef HAVE_DIAGNOSTIC
     u_int prepare_count;
 #endif
-    bool prepare, readonly;
+    bool is_straddling_rollback, prepare, readonly;
 
     cursor = NULL;
+    ingest_cursor = NULL;
+    ingest_cursor_stable_id = 0;
     key = NULL;
     recno = WT_RECNO_OOB;
     txn = session->txn;
@@ -2352,6 +2815,15 @@ __wt_txn_rollback(WT_SESSION_IMPL *session, const char *cfg[], bool api_call)
      * transaction table at the end of the function.
      */
     __wt_txn_release_snapshot(session);
+
+    /*
+     * Record a rollback after the step-down timestamp so step-up does not rediscover a preserved
+     * prepare.
+     */
+    is_straddling_rollback = step_down_ts != WT_TS_NONE &&
+      F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&
+      F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_ROLLBACK) &&
+      txn->time_point.rollback_timestamp > step_down_ts && !__txn_stepdown_has_ingest_op(txn);
 
     /* Rollback and free updates. */
     for (i = 0, op = txn->mod; i < txn->mod_count; i++, op++) {
@@ -2394,8 +2866,13 @@ __wt_txn_rollback(WT_SESSION_IMPL *session, const char *cfg[], bool api_call)
                         key = &op->u.op_row.key;
                     else
                         recno = op->u.op_col.recno;
-                    WT_TRET(__wt_txn_resolve_prepared_op(
-                      session, op->btree, &txn->time_point, key, recno, false, &cursor));
+
+                    if (is_straddling_rollback && __txn_stepdown_op_on_current_stable(op)) {
+                        WT_TRET(__txn_stepdown_resolve_straddler(session, op, key, recno, false,
+                          &cursor, &ingest_cursor, &ingest_cursor_stable_id));
+                    } else
+                        WT_TRET(__wt_txn_resolve_prepared_op(
+                          session, op->btree, &txn->time_point, key, recno, false, &cursor));
                 }
 #ifdef HAVE_DIAGNOSTIC
                 ++prepare_count;
@@ -2440,15 +2917,26 @@ __wt_txn_rollback(WT_SESSION_IMPL *session, const char *cfg[], bool api_call)
          * assert the error is not generated in diagnostic mode.
          */
 #ifdef HAVE_DIAGNOSTIC
-        int ret2 = cursor->close(cursor);
-        WT_ASSERT(session, ret2 != WT_ROLLBACK);
-        WT_TRET(ret2);
+        int temp_ret = cursor->close(cursor);
+        WT_ASSERT(session, temp_ret != WT_ROLLBACK);
+        WT_TRET(temp_ret);
 #else
         WT_TRET_ERROR_OK(cursor->close(cursor), WT_ROLLBACK);
 #endif
         cursor = NULL;
     }
+    if (ingest_cursor != NULL) {
+#ifdef HAVE_DIAGNOSTIC
+        int temp_ret = ingest_cursor->close(ingest_cursor);
+        WT_ASSERT(session, temp_ret != WT_ROLLBACK);
+        WT_TRET(temp_ret);
+#else
+        WT_TRET_ERROR_OK(ingest_cursor->close(ingest_cursor), WT_ROLLBACK);
+#endif
+        ingest_cursor = NULL;
+    }
 
+    __txn_release_id(session);
     __txn_release(session);
 
     /*
@@ -2671,11 +3159,15 @@ __wt_txn_stats_update(WT_SESSION_IMPL *session)
     /* Fetch the global timestamp values for debugging purposes.*/
     WT_STAT_CONN_SET(session, txn_global_checkpoint_timestamp, checkpoint_timestamp);
     WT_STAT_CONN_SET(session, txn_global_durable_timestamp, durable_timestamp);
+    WT_STAT_CONN_SET(session, txn_global_last_checkpoint_schema_epoch,
+      __wt_atomic_load_uint64_relaxed(&txn_global->last_ckpt_disaggregated_schema_epoch));
     WT_STAT_CONN_SET(session, txn_global_last_running_timestamp, oldest_active_read_timestamp);
     WT_STAT_CONN_SET(session, txn_global_newest_timestamp,
       __wt_atomic_load_uint64_relaxed(&txn_global->newest_seen_timestamp));
     WT_STAT_CONN_SET(session, txn_global_oldest_timestamp, oldest_timestamp);
     WT_STAT_CONN_SET(session, txn_global_pinned_timestamp, pinned_timestamp);
+    WT_STAT_CONN_SET(
+      session, txn_global_stable_schema_epoch, __wt_get_stable_disaggregated_schema_epoch(session));
     WT_STAT_CONN_SET(session, txn_global_stable_timestamp,
       __wt_atomic_load_uint64_relaxed(&txn_global->stable_timestamp));
 
@@ -3137,7 +3629,8 @@ __wt_verbose_dump_txn_one(
         __wt_timestamp_to_string(txn->first_commit_timestamp, ts_string[2]),
         __wt_timestamp_to_string(txn->time_point.prepare_timestamp, ts_string[3]),
         txn->time_point.prepared_id,
-        __wt_timestamp_to_string(txn_shared->pinned_durable_timestamp, ts_string[4]),
+        __wt_timestamp_to_string(
+          __wt_atomic_load_uint64_relaxed(&txn_shared->pinned_durable_timestamp), ts_string[4]),
         __wt_timestamp_to_string(txn_shared->read_timestamp, ts_string[5]), ckpt_lsn_str,
         txn->full_ckpt ? "true" : "false", txn->flags, iso_tag, txn_err_info->err,
         txn_err_info->sub_level_err, txn_err_info->err_msg == NULL ? "" : txn_err_info->err_msg));

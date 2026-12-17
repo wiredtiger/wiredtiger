@@ -162,7 +162,8 @@ __metadata_entry_worker(WT_SESSION_IMPL *session, WT_ITEM *key, WT_ITEM *value, 
     metadata_key = (char *)key->data;
     if (F_ISSET(conn, WT_CONN_BACKUP_PARTIAL_RESTORE) && WT_PREFIX_MATCH(metadata_key, "table:")) {
         /* Assert that there should be no WiredTiger tables with a table format. */
-        WT_ASSERT(session, __wt_name_check(session, (const char *)key->data, key->size, true) == 0);
+        WT_ASSERT(
+          session, __wt_name_check(session, (const char *)key->data, key->size, true, false) == 0);
         /*
          * The target uri will be the deciding factor if a specific metadata table entry needs to be
          * dropped. If the metadata table entry does not exist in the target uri hash table, append
@@ -246,6 +247,7 @@ __metadata_load_hot_backup(WT_SESSION_IMPL *session, WT_BACKUPHASH *backuphash)
               WT_WITH_TABLE_WRITE_LOCK(session,
                 ret =
                   __wt_schema_drop(session, meta_state.partial_backup_names[i], drop_cfg, false)));
+            __wt_drop_pending_apply(session);
             WT_ERR(ret);
             __wt_free(session, metadata_conf);
         }

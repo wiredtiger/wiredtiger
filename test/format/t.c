@@ -153,8 +153,12 @@ locks_init(WT_CONNECTION *conn)
 
     testutil_check(conn->open_session(conn, NULL, NULL, &session));
     lock_init(session, &g.backup_lock);
-    lock_init(session, &g.prepare_commit_lock);
     lock_init(session, &g.timestamp_lock);
+
+    u_int first = ntables == 0 ? 0 : 1;
+    for (u_int i = first; i <= ntables; ++i)
+        lock_init(session, &tables[i]->rwlock);
+
     testutil_check(session->close(session, NULL));
 }
 
@@ -169,8 +173,12 @@ locks_destroy(WT_CONNECTION *conn)
 
     testutil_check(conn->open_session(conn, NULL, NULL, &session));
     lock_destroy(session, &g.backup_lock);
-    lock_destroy(session, &g.prepare_commit_lock);
     lock_destroy(session, &g.timestamp_lock);
+
+    u_int first = ntables == 0 ? 0 : 1;
+    for (u_int i = first; i <= ntables; ++i)
+        lock_destroy(session, &tables[i]->rwlock);
+
     testutil_check(session->close(session, NULL));
 }
 
@@ -399,6 +407,7 @@ main(int argc, char *argv[])
     tables_apply(val_init, NULL);
     if (!g.reopen)
         TIMED_MAJOR_OP(wts_load());
+    wts_load_done_stress();
     TIMED_MAJOR_OP(wts_verify(g.wts_conn, true));
     if (verify_only)
         goto skip_operations;
