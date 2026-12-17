@@ -2437,9 +2437,16 @@ __clayered_next_raw_kv_batch_stable(
     WT_CURSOR *stable = op->stable;
     WTI_CURSOR_LAYERED *clayered = op->clayered;
     WT_DECL_RET;
+
+    /*
+     * Delegate to the underlying cursor. Prepare conflicts are a little bit special since we keep
+     * the cursor positioned if we find one.
+     */
     ret = stable->next_raw_key_value_batch(stable, keys, values, count, returned_countp);
     if (ret != 0 && ret != WT_PREPARE_CONFLICT)
         WT_TRET(__clayered_reset_cursors(clayered, false));
+    else
+        clayered->current_cursor = stable;
     WT_RET(ret);
 
     WT_SESSION_IMPL *session = CUR2S(clayered);

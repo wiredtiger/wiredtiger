@@ -301,3 +301,61 @@ TEST_CASE("Layered op: stable-only batch decodes each value once", "[layered][la
 
     close_and_drop(session, stable, uri);
 }
+
+TEST_CASE("Layered op: stable-only batch conflict on the first row keeps stable current",
+  "[layered][layered_op]")
+{
+    connection_wrapper conn(DB_HOME);
+    WT_SESSION_IMPL *session_impl = conn.create_session();
+    WT_SESSION *session = &session_impl->iface;
+    WT_SESSION *prepare_session = &conn.create_session()->iface;
+
+    const char *uri = "file:layered_op_conflict.wt";
+    WT_CURSOR *stable = open_file_cursor(session, uri);
+    REQUIRE(session->begin_transaction(session, nullptr) == 0);
+    for (const char *key : {"k1", "k2"}) {
+        stable->set_key(stable, key);
+        stable->set_value(stable, "v");
+        REQUIRE(stable->insert(stable) == 0);
+    }
+    REQUIRE(session->commit_transaction(session, "commit_timestamp=10") == 0);
+    REQUIRE(stable->reset(stable) == 0);
+
+    /* Prepare an update on the first key, then read after the prepare timestamp. */
+    WT_CURSOR *prepare_cursor = nullptr;
+    REQUIRE(
+      prepare_session->open_cursor(prepare_session, uri, nullptr, nullptr, &prepare_cursor) == 0);
+    REQUIRE(prepare_session->begin_transaction(prepare_session, nullptr) == 0);
+    prepare_cursor->set_key(prepare_cursor, "k1");
+    prepare_cursor->set_value(prepare_cursor, "prepared");
+    REQUIRE(prepare_cursor->update(prepare_cursor) == 0);
+    REQUIRE(prepare_session->prepare_transaction(prepare_session, "prepare_timestamp=20") == 0);
+    REQUIRE(session->begin_transaction(session, "read_timestamp=25") == 0);
+
+    WTI_CLAYERED_OP op;
+    WTI_CURSOR_LAYERED clayered;
+    make_op(op, clayered, session_impl);
+    op.stable = stable;
+    clayered.stable_cursor = stable;
+
+    WT_ITEM keys[2] = {}, values[2] = {};
+    size_t n = 0;
+    REQUIRE(__clayered_next_raw_kv_batch_stable(&op, keys, values, 2, &n) == WT_PREPARE_CONFLICT);
+    REQUIRE(n == 0);
+
+    /* The stable cursor keeps its position, so it must still be the current constituent. */
+    REQUIRE(clayered.current_cursor == stable);
+    REQUIRE(__clayered_constituent_positioned(stable));
+
+    /* Once the prepared transaction is gone, the walk resumes on the same key. */
+    REQUIRE(prepare_session->rollback_transaction(prepare_session, nullptr) == 0);
+    REQUIRE(__clayered_next_raw_kv_batch_stable(&op, keys, values, 2, &n) == 0);
+    REQUIRE(n == 2);
+    REQUIRE(strcmp(static_cast<const char *>(keys[0].data), "k1") == 0);
+    REQUIRE(clayered.current_cursor == stable);
+
+    REQUIRE(session->rollback_transaction(session, nullptr) == 0);
+    REQUIRE(prepare_cursor->close(prepare_cursor) == 0);
+    close_and_drop(session, stable, uri);
+    REQUIRE(prepare_session->close(prepare_session, nullptr) == 0);
+}
