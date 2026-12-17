@@ -12,6 +12,8 @@
 #include "wt_internal.h"
 #include "../wrappers/mock_session.h"
 
+/* The pthread implementation has no tickets. */
+#if READ_WRITE_LOCK_TYPE != READ_WRITE_LOCK_PTHREAD
 TEST_CASE("Test rwlock: reader queues behind the writer holding ticket 255", "[rwlock]")
 {
     std::shared_ptr<mock_session> writer_mock = mock_session::build_test_mock_session();
@@ -51,3 +53,4 @@ TEST_CASE("Test rwlock: reader queues behind the writer holding ticket 255", "[r
 
     __wt_rwlock_destroy(writer_session, &lock);
 }
+#endif
