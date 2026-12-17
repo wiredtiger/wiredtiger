@@ -1690,6 +1690,29 @@ __txn_check_if_stable_has_moved_ahead_commit_ts(WT_SESSION_IMPL *session)
 }
 
 /*
+ * __txn_check_if_stable_has_moved_ahead_prepare_ts --
+ *     Check if the stable timestamp has moved ahead of the prepare timestamp. This is an
+ *     application error that can't be rolled back from once the transaction is marked prepared, so
+ *     panic.
+ */
+static int
+__txn_check_if_stable_has_moved_ahead_prepare_ts(WT_SESSION_IMPL *session)
+{
+    WT_TXN *txn;
+
+    txn = session->txn;
+
+    /* Rounding to the prepared timestamp permits preparing at or before stable. */
+    if (!F_ISSET(txn, WT_TXN_TS_ROUND_PREPARED) &&
+      __wt_get_stable_timestamp(session) >= txn->time_point.prepare_timestamp)
+        WT_RET_PANIC(session, WT_PANIC,
+          "the stable timestamp has moved ahead of the prepare timestamp while the transaction was "
+          "preparing");
+
+    return (0);
+}
+
+/*
  * __txn_stepdown_op_on_current_stable --
  *     Return whether an operation is on the current stable constituent of a layered table.
  */
@@ -2551,6 +2574,7 @@ err:
 int
 __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
 {
+    WT_DECL_RET;
     WT_TXN *txn;
     WT_TXN_OP *op;
     WT_UPDATE *tmp, *upd;
@@ -2696,19 +2720,6 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
         }
     }
 
-    /*
-     * A checkpoint can miss the prepared updates if the stable timestamp moves ahead of the prepare
-     * timestamp after the timestamp validity check. Enter the transaction ID release generation so
-     * a checkpoint that starts from here on waits for the prepared updates to become visible. The
-     * application must not have moved the stable timestamp ahead before this point.
-     */
-    __wt_session_gen_enter(session, WT_GEN_RELEASING_TXN_ID);
-    WT_ASSERT_ALWAYS(session,
-      F_ISSET(txn, WT_TXN_TS_ROUND_PREPARED) ||
-        __wt_get_stable_timestamp(session) < txn->time_point.prepare_timestamp,
-      "the stable timestamp moved ahead of the prepare timestamp while the transaction was "
-      "preparing");
-
     WT_STAT_CONN_INCRV(session, txn_prepared_updates, prepared_updates);
     WT_STAT_CONN_INCRV(session, txn_prepared_updates_key_repeated, prepared_updates_key_repeated);
 #ifdef HAVE_DIAGNOSTIC
@@ -2717,6 +2728,18 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
 
     /* Set transaction state to prepare. */
     F_SET(session->txn, WT_TXN_PREPARE);
+
+    /*
+     * A checkpoint can miss the prepared updates if the stable timestamp moves ahead of the prepare
+     * timestamp after the timestamp validity check. Enter the transaction ID release generation so
+     * a checkpoint that starts from here on waits for the prepared updates to become visible. The
+     * application must not have moved the stable timestamp ahead before this point.
+     */
+    __wt_session_gen_enter(session, WT_GEN_RELEASING_TXN_ID);
+    if ((ret = __txn_check_if_stable_has_moved_ahead_prepare_ts(session)) != 0) {
+        __wt_session_gen_leave(session, WT_GEN_RELEASING_TXN_ID);
+        return (ret);
+    }
 
     /*
      * Clear the transaction's ID from the global table, to facilitate prepared data visibility, but

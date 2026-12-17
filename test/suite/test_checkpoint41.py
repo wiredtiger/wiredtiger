@@ -32,8 +32,8 @@ from wiredtiger import stat
 
 # Test that a checkpoint contains a prepared transaction whose prepare timestamp is at or below the
 # checkpoint's stable timestamp, when the prepare finishes while the checkpoint starts.
-class test_prepare_checkpoint01(wttest.WiredTigerTestCase):
-    uri = 'table:prepare_checkpoint01'
+class test_checkpoint41(wttest.WiredTigerTestCase):
+    uri = 'table:checkpoint41'
     conn_config = 'precise_checkpoint=true,preserve_prepared=true,statistics=(fast),' + \
         'timing_stress_for_test=[transaction_id_release_delay]'
     iterations = 10
