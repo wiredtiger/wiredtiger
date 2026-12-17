@@ -78,15 +78,33 @@ __wti_execute_handle_operation(WT_SESSION_IMPL *session, const char *uri,
  *     Check that shared stable metadata retains the table's file configuration.
  */
 static int
-__verify_stable_config(WT_SESSION_IMPL *session, const char *uri)
+__verify_stable_config(WT_SESSION_IMPL *session, const char *uri, bool leader)
 {
     WT_DECL_RET;
+    WT_CURSOR *cursor = NULL;
+
+    /*
+     * The leader reads the live shared metadata tree; a follower reads shared metadata from its
+     * last adopted checkpoint.
+     */
+    const char *metadata_uri = WT_DISAGG_METADATA_URI;
+    const char *checkpoint_name = NULL;
+    WT_DECL_ITEM(ckpt_uri);
+
+    if (!leader) {
+        WT_ERR(__wt_meta_checkpoint_last_name(session, metadata_uri, &checkpoint_name, NULL, NULL));
+        WT_ERR(__wt_scr_alloc(session, 0, &ckpt_uri));
+        WT_ERR(__wt_buf_fmt(session, ckpt_uri, "%s/%s", metadata_uri, checkpoint_name));
+        metadata_uri = ckpt_uri->data;
+    }
 
     /* Open shared metadata. */
-    WT_CURSOR *cursor = NULL;
-    const char *open_cfg[] = {WT_CONFIG_BASE(session, WT_SESSION_open_cursor), NULL};
+    const char *open_cfg[2];
+    open_cfg[0] = WT_CONFIG_BASE(session, WT_SESSION_open_cursor);
+    open_cfg[1] = NULL;
+
     WT_WITHOUT_DHANDLE(
-      session, ret = __wt_open_cursor(session, WT_DISAGG_METADATA_URI, NULL, open_cfg, &cursor));
+      session, ret = __wt_open_cursor(session, metadata_uri, NULL, open_cfg, &cursor));
     WT_ERR(ret);
 
     /* Find the stable configuration. Note that this may not be published yet. */
@@ -100,6 +118,8 @@ __verify_stable_config(WT_SESSION_IMPL *session, const char *uri)
 err:
     if (cursor != NULL)
         WT_TRET(cursor->close(cursor));
+    __wt_scr_free(session, &ckpt_uri);
+    __wt_free(session, checkpoint_name);
 
     return (ret);
 }
@@ -121,10 +141,10 @@ __schema_layered_stable_worker_verify(WT_SESSION_IMPL *session, const char *stab
     bool leader;
 
     WT_ASSERT(session, stable_uri != NULL);
-    WT_RET_NOTFOUND_OK(__verify_stable_config(session, stable_uri));
 
     /* Sample the role once so the open and the error message below agree if it changes. */
     leader = __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader);
+    WT_RET_NOTFOUND_OK(__verify_stable_config(session, stable_uri, leader));
 
     if (leader) {
         /* Verify the stable table of the layered table. */
