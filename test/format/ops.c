@@ -175,6 +175,7 @@ tinfo_init(void)
         tinfo->truncate = 0;
         tinfo->update = 0;
         tinfo->stepdown_held = false;
+        tinfo->txn_wrote = false;
 
         tinfo->session = NULL;
         memset(tinfo->cursors, 0, WT_MAX(ntables, 1) * sizeof(tinfo->cursors[0]));
@@ -552,17 +553,8 @@ operations(u_int ops_seconds, u_int run_current, u_int run_total)
 
     /* Wait for the special-purpose threads. */
     g.workers_finished = true;
-    if (GV(DISAGG_STEPDOWN_ASYNC) && stepdown_triggered) {
+    if (GV(DISAGG_STEPDOWN_ASYNC) && stepdown_triggered)
         testutil_check(__wt_thread_join(NULL, &stepdown_tid));
-        /* Print under quiet so CI logs show how prepares overlapped the step-down. */
-        if (g.stepdown_prepare_enabled) {
-            printf(
-              "%s: [stepdown] prepares taken before the timestamp: %u resolved before the "
-              "role change, %u after; taken after the timestamp: %u resolved after\n",
-              progname, g.stepdown_straddlers, g.stepdown_held_before, g.stepdown_held_after);
-            fflush(stdout);
-        }
-    }
     if (g.transaction_timestamps_config && !stepdown_triggered)
         testutil_check(__wt_thread_join(NULL, &timestamp_tid));
 
@@ -733,6 +725,34 @@ next_timestamp(WT_SESSION *session)
 }
 
 /*
+ * txn_wrote_set --
+ *     Record that the current transaction wrote, including a reservation.
+ */
+static void
+txn_wrote_set(TINFO *tinfo)
+{
+    if (!g.stepdown_prepare_enabled || tinfo->txn_wrote)
+        return;
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    tinfo->txn_wrote = true;
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+}
+
+/*
+ * txn_wrote_clear --
+ *     Forget that the finished transaction wrote.
+ */
+static void
+txn_wrote_clear(TINFO *tinfo)
+{
+    if (!tinfo->txn_wrote)
+        return;
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    tinfo->txn_wrote = false;
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+}
+
+/*
  * commit_transaction --
  *     Commit a transaction.
  */
@@ -776,6 +796,7 @@ commit_transaction(TINFO *tinfo, bool prepared)
 
     if (ret == WT_ROLLBACK) {
         ++tinfo->rollback;
+        txn_wrote_clear(tinfo);
         trace_uri_op(tinfo, NULL, "commit rolled back read-ts=%" PRIu64 ", commit-ts=%" PRIu64,
           tinfo->read_ts, ts);
         return false;
@@ -789,6 +810,7 @@ commit_transaction(TINFO *tinfo, bool prepared)
      * oldest and stable timestamps to advance, ensure we don't race.
      */
     __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
+    txn_wrote_clear(tinfo);
 
     trace_uri_op(tinfo, NULL,
       "commit read-ts=%" PRIu64 ", commit-ts=%" PRIu64 ", durable-ts=%" PRIu64, tinfo->read_ts, ts,
@@ -826,6 +848,7 @@ rollback_transaction(TINFO *tinfo, bool prepared)
         testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_ROLLBACK, ts));
     }
     testutil_check(session->rollback_transaction(session, NULL));
+    txn_wrote_clear(tinfo);
     replay_rollback(tinfo);
 
     trace_uri_op(
@@ -1043,6 +1066,7 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
             }
             if (ret == 0) {
                 positioned = true;
+                txn_wrote_set(tinfo);
                 __wt_yield(); /* Encourage races */
             } else
                 OP_FAILED(true);
@@ -1168,6 +1192,10 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
 
     /* Track the return, our caller needs it for modify cleanup. */
     tinfo->op_ret = ret;
+
+    /* The step-down drain and write pause only wait for transactions that have written. */
+    if (intxn && ret == 0 && op != READ)
+        txn_wrote_set(tinfo);
 
     /*
      * If the cursor is positioned, do a small number of next/prev cursor operations in a random
@@ -1493,14 +1521,15 @@ rollback_retry:
         table = tinfo->table = table_select(tinfo, true);
 
         /*
-         * A step-down write pause is acknowledged only when no transaction is in flight: the
+         * A step-down write pause is acknowledged only when no write is in flight: the
          * acknowledgment guarantees this thread has no unresolved writes and, because the operation
-         * selection below sees the pause, that it will not write again until the pause is lifted.
+         * selection below sees the pause, that it will not write again until the pause is lifted. A
+         * read-only transaction may span the reconfiguration.
          */
         pause_writes = __wt_atomic_load_bool_v_acquire(&g.stepdown_pause_writes);
         if (!pause_writes)
             __wt_atomic_store_bool_v_release(&tinfo->pause_ack, false);
-        else if (!intxn)
+        else if (!intxn || !tinfo->txn_wrote)
             __wt_atomic_store_bool_v_release(&tinfo->pause_ack, true);
 
         /*
@@ -1948,11 +1977,11 @@ read_row_worker(TINFO *tinfo, TABLE *table, WT_CURSOR *cursor, uint64_t keyno, W
      * depending on the structure of the Btree.
      */
     if (sn && !GV(RUNS_PREDICTABLE_REPLAY)) {
-        ret = read_op_internal(cursor, SEARCH_NEAR, &exact, tinfo != NULL);
+        ret = read_op_internal(cursor, SEARCH_NEAR, &exact, tinfo);
         if (ret == 0 && exact != 0)
             ret = WT_NOTFOUND;
     } else
-        ret = read_op_internal(cursor, SEARCH, NULL, tinfo != NULL);
+        ret = read_op_internal(cursor, SEARCH, NULL, tinfo);
     switch (ret) {
     case 0:
         testutil_check(cursor->get_value(cursor, value));
@@ -2157,7 +2186,7 @@ nextprev(TINFO *tinfo, bool next)
     cursor = tinfo->cursor;
     keyno = 0;
 
-    if ((ret = read_op_internal(cursor, next ? NEXT : PREV, NULL, true)) != 0)
+    if ((ret = read_op_internal(cursor, next ? NEXT : PREV, NULL, tinfo)) != 0)
         return (ret);
 
     switch (table->type) {

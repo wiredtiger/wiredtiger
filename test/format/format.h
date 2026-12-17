@@ -325,9 +325,6 @@ typedef struct {
     bool stepdown_prepare_enabled; /* All workload tables support prepares spanning step-down */
     wt_timestamp_t stepdown_ts;    /* Step-down timestamp once set, else zero */
     u_int stepdown_held_count;     /* Prepares held so far during this step-down */
-    u_int stepdown_held_after;     /* Held prepares taken after the timestamp */
-    u_int stepdown_held_before;    /* Held prepares taken before the timestamp */
-    u_int stepdown_straddlers;     /* Prepares taken before the timestamp, resolved on the leader */
 
     /* Pause worker writes for the step-down checkpoint and role transition. */
     volatile bool stepdown_pause_writes;
@@ -468,6 +465,7 @@ typedef struct {
 
     bool ignore_prepare;       /* read with ignore_prepare */
     bool stepdown_held;        /* Prepare held across the step-down, protected by stepdown_mutex */
+    bool txn_wrote;            /* Current transaction has written, protected by stepdown_mutex */
     bool repeatable_reads;     /* if read ops repeatable */
     bool repeatable_wrap;      /* if circular buffer wrapped */
     uint64_t opid;             /* Operation ID */

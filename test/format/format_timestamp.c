@@ -45,9 +45,11 @@ __timestamp_minimum_committed(bool stepdown)
     ts = __wt_atomic_load_uint64_acquire(&g.timestamp);
     if (tinfo_list != NULL)
         for (tlp = tinfo_list; *tlp != NULL; ++tlp) {
-            /* A held prepare resolves above the step-down timestamp once the role change is done.
+            /*
+             * A held prepare resolves above the step-down timestamp once the role change is done,
+             * and a worker that has not written cannot commit a write at or below it.
              */
-            if (stepdown && (*tlp)->stepdown_held)
+            if (stepdown && ((*tlp)->stepdown_held || !(*tlp)->txn_wrote))
                 continue;
             /*
              * Mirror verification can publish a timestamp greater than the worker's last commit,

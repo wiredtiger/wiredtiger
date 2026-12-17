@@ -318,14 +318,11 @@ disagg_stepdown_hold_prepared(TINFO *tinfo)
     /*
      * Workers prepare often, so bound the holders per step-down to a quarter of the workers, half
      * of them before the timestamp, and let the rest keep up the write load.
-     *
-     * FIXME-WT-19442: a prepare resolved on the leader while mirrored writes continue can abort a
-     * mirrored modify, so do not lengthen that window while mirroring is on.
      */
     cap = WT_MAX(1, GV(RUNS_THREADS) / 4);
     testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
     straddler = g.stepdown_ts != 0 && tinfo->prepare_ts <= g.stepdown_ts;
-    hold = g.stepdown_in_progress && !GV(DISAGG_STEPDOWN_WRITE_MIRRORING) &&
+    hold = g.stepdown_in_progress &&
       g.stepdown_held_count < (g.stepdown_ts == 0 ? WT_MAX(1, cap / 2) : cap) &&
       mmrand(&tinfo->data_rnd, 1, 4) == 1;
     /*
@@ -336,8 +333,7 @@ disagg_stepdown_hold_prepared(TINFO *tinfo)
     if (hold) {
         ++g.stepdown_held_count;
         tinfo->stepdown_held = true;
-    } else if (straddler && g.stepdown_in_progress)
-        ++g.stepdown_straddlers;
+    }
     testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     if (!hold)
         return (straddler);
@@ -347,15 +343,8 @@ disagg_stepdown_hold_prepared(TINFO *tinfo)
         __wt_sleep(0, 10 * WT_THOUSAND);
         testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
         released = !g.stepdown_in_progress || (!until_role_change && g.stepdown_ts != 0);
-        if (released) {
+        if (released)
             tinfo->stepdown_held = false;
-            if (g.stepdown_in_progress)
-                ++g.stepdown_straddlers;
-            else if (tinfo->prepare_ts <= g.stepdown_ts)
-                ++g.stepdown_held_before;
-            else
-                ++g.stepdown_held_after;
-        }
         testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
         if (released)
             return (true);
@@ -459,8 +448,7 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
         testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
         g.stepdown_in_progress = true;
         g.stepdown_ts = 0;
-        g.stepdown_held_after = g.stepdown_held_before = g.stepdown_held_count =
-          g.stepdown_straddlers = 0;
+        g.stepdown_held_count = 0;
         testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
         __wt_sleep(2, 0);
     }
