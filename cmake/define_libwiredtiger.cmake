@@ -70,8 +70,8 @@ macro(define_wiredtiger_library target type)
         target_link_libraries(${target} PRIVATE wt::sodium)
     endif()
 
-    if(HAVE_BUILTIN_EXTENSION_ZLIB)
-        target_link_libraries(${target} PRIVATE wt::zlib)
+    if(ENABLE_ZLIB AND HAVE_BUILTIN_EXTENSION_ZLIB)
+        target_link_libraries(${target} PRIVATE ${zlib_target})
     endif()
 
     if(HAVE_BUILTIN_EXTENSION_ZSTD)
