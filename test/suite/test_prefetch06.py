@@ -26,8 +26,9 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-import threading, time
+import time
 import wiredtiger, wttest
+from wtthread import Thread
 
 # Pre-fetch must queue the leaf pages that follow the cursor, in the direction it is moving.
 #
@@ -125,7 +126,9 @@ class test_prefetch06(wttest.WiredTigerTestCase):
             c.close()
             session.close()
 
-        threads = [threading.Thread(target=worker, args=(k,)) for k in range(4)]
+        # wtthread.Thread sets the current test case in the worker's thread local storage, which
+        # the disagg test hooks need when they intercept the worker's calls.
+        threads = [Thread(target=worker, args=(k,)) for k in range(4)]
         for t in threads:
             t.start()
         for t in threads:
