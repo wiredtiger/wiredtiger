@@ -1093,8 +1093,8 @@ __checkpoint_prepare(WT_SESSION_IMPL *session, bool *trackingp)
         entry->deferred = false;
     __wt_spin_unlock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
-    /* Wait for the commit generation to drain before bumping the snapshot. */
-    __wt_gen_next_drain(session, WT_GEN_TXN_COMMIT);
+    /* Wait for the transaction ID release generation to drain before bumping the snapshot. */
+    __wt_gen_next_drain(session, WT_GEN_RELEASING_TXN_ID);
 
     /*
      * Refresh our snapshot here, doing so prevents us from racing with the stable timestamp moving
