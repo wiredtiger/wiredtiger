@@ -76,6 +76,7 @@ __wt_verify_dsk_image(WT_SESSION_IMPL *session, const char *tag, const WT_PAGE_H
     vi.cell_num = 0;
     vi.recno = 0;
     vi.flags = verify_flags;
+    uint64_t time_start = __wt_clock(session);
 
     /* Check the page type. */
     switch (dsk->type) {
@@ -175,22 +176,30 @@ __wt_verify_dsk_image(WT_SESSION_IMPL *session, const char *tag, const WT_PAGE_H
               session, "%s page at %s has no data", __wt_page_type_string(dsk->type), tag);
         break;
     }
+    WT_DECL_RET;
     switch (dsk->type) {
     case WT_PAGE_COL_INT:
-        return (__verify_dsk_col_int(&vi));
+        ret = __verify_dsk_col_int(&vi);
+        break;
     case WT_PAGE_COL_VAR:
-        return (__verify_dsk_col_var(&vi));
+        ret = __verify_dsk_col_var(&vi);
+        break;
     case WT_PAGE_ROW_INT:
-        return (__verify_dsk_row_int(&vi));
+        ret = __verify_dsk_row_int(&vi);
+        break;
     case WT_PAGE_ROW_LEAF:
-        return (__verify_dsk_row_leaf(&vi));
+        ret = __verify_dsk_row_leaf(&vi);
+        break;
     case WT_PAGE_BLOCK_MANAGER:
     case WT_PAGE_OVFL:
-        return (__verify_dsk_chunk(&vi));
+        ret = __verify_dsk_chunk(&vi);
+        break;
     default:
-        return (__wt_illegal_value(session, dsk->type));
+        ret = __wt_illegal_value(session, dsk->type);
     }
-    /* NOTREACHED */
+    uint64_t time_stop = __wt_clock(session);
+    WT_STAT_CONN_INCRV(session, verify_dsk_image_time, WT_CLOCKDIFF_US(time_stop, time_start));
+    return (ret);
 }
 
 /*
@@ -228,7 +237,8 @@ __verify_dsk_addr_validity(WT_CELL_UNPACK_ADDR *unpack, WT_VERIFY_INFO *vi)
         ta = &effective_ta;
     }
 
-    if ((ret = __wt_time_aggregate_validate(vi->session, ta, addr != NULL ? &addr->ta : NULL,
+    if ((ret = __wt_time_aggregate_validate(vi->session, ta, addr != NULL ? &addr->ta : NULL, true,
+           FLD_ISSET(vi->flags, WT_VRFY_DISK_FROM_DELTA),
            F_ISSET(vi->session, WT_SESSION_QUIET_CORRUPT_FILE))) == 0)
         return (0);
 
@@ -249,7 +259,7 @@ __verify_dsk_value_validity(WT_CELL_UNPACK_KV *unpack, WT_VERIFY_INFO *vi)
     addr = vi->page_addr;
 
     if ((ret = __wt_time_value_validate(vi->session, &unpack->tw, addr != NULL ? &addr->ta : NULL,
-           FLD_ISSET(vi->flags, WT_VRFY_DISK_FROM_DELTA),
+           true, FLD_ISSET(vi->flags, WT_VRFY_DISK_FROM_DELTA),
            F_ISSET(vi->session, WT_SESSION_QUIET_CORRUPT_FILE))) == 0)
         return (0);
 
@@ -377,6 +387,7 @@ __verify_dsk_row_int(WT_VERIFY_INFO *vi)
     enum { FIRST, WAS_KEY, WAS_VALUE } last_cell_type;
     uint32_t cell_num, cell_type, i, key_cnt;
     uint8_t *end;
+    uint64_t vrfy_key_order_time = 0;
 
     btree = S2BT(vi->session);
     bm = btree->bm;
@@ -509,14 +520,19 @@ __verify_dsk_row_int(WT_VERIFY_INFO *vi)
          * Be careful about the 0th key on internal pages: we only store the first byte and custom
          * collators may not be able to handle truncated keys.
          */
-        if (cell_num > 3)
+        if (cell_num > 3) {
+            uint64_t time_start = __wt_clock(vi->session);
             WT_ERR(__verify_row_key_order_check(last, cell_num - 2, current, cell_num, vi));
+            uint64_t time_stop = __wt_clock(vi->session);
+            vrfy_key_order_time += WT_CLOCKDIFF_US(time_stop, time_start);
+        }
 
         /* Swap the buffers. */
         tmp = last;
         last = current;
         current = tmp;
     }
+    WT_STAT_CONN_INCRV(vi->session, verify_row_key_order_time, vrfy_key_order_time);
     WT_ERR(__verify_dsk_memsize(cell, vi));
 
     /*
