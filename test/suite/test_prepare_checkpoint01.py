@@ -28,12 +28,13 @@
 
 import threading, time
 import wttest
+from wiredtiger import stat
 
 # Test that a checkpoint contains a prepared transaction whose prepare timestamp is at or below the
 # checkpoint's stable timestamp, when the prepare finishes while the checkpoint starts.
 class test_prepare_checkpoint01(wttest.WiredTigerTestCase):
     uri = 'table:prepare_checkpoint01'
-    conn_config = 'precise_checkpoint=true,preserve_prepared=true,' + \
+    conn_config = 'precise_checkpoint=true,preserve_prepared=true,statistics=(fast),' + \
         'timing_stress_for_test=[transaction_id_release_delay]'
     iterations = 10
     max_attempts = 200
@@ -52,6 +53,12 @@ class test_prepare_checkpoint01(wttest.WiredTigerTestCase):
         thread = threading.Thread(target=prepare)
         thread.start()
         return thread, result
+
+    def prepared_updates(self):
+        stat_cursor = self.session.open_cursor('statistics:', None, None)
+        value = stat_cursor[stat.conn.txn_prepared_updates][2]
+        stat_cursor.close()
+        return value
 
     # Return the prepared IDs found in a copy of the database taken from its last checkpoint,
     # rolling each of them back.
@@ -89,20 +96,20 @@ class test_prepare_checkpoint01(wttest.WiredTigerTestCase):
             resolve_ts = prepare_ts + 5
             writer.begin_transaction()
             cursor[attempt] = 'value'
+            prepared_before = self.prepared_updates()
             thread, result = self.start_prepare(writer, prepare_ts, attempt)
-            # Let the prepare start before the stable timestamp moves past it. There is no state to
-            # wait for: a prepare that has not got far enough fails and the attempt is skipped.
-            time.sleep(0.005)
+            # The stable timestamp must stay below the prepare timestamp until the prepare has
+            # processed its updates.
+            deadline = time.time() + 120
+            while self.prepared_updates() == prepared_before:
+                self.assertNotIn('error', result)
+                self.assertLess(time.time(), deadline, 'the prepare did not process its update')
+                time.sleep(0.001)
             self.conn.set_timestamp('stable_timestamp=' + self.ts(stable_ts))
             running = thread.is_alive()
             self.session.checkpoint()
             thread.join()
-            if 'error' in result:
-                # The stable timestamp moved before the prepare checked it.
-                self.assertIn('Invalid argument', str(result['error']))
-                self.ignoreStderrPatternIfExists('is not newer than the stable timestamp')
-                writer.rollback_transaction()
-                continue
+            self.assertNotIn('error', result)
             if running:
                 in_flight += 1
 
