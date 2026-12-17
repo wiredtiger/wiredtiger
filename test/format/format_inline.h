@@ -41,12 +41,14 @@ __read_op_retry(TINFO *tinfo, const char *name, uint64_t *startp)
 
     /*
      * A prepare held across the step-down resolves only after the reconfiguration. A read-only
-     * transaction may wait that long, since readers span the step-down, but it must acknowledge the
-     * write pause from here because it will not return to the operation loop until the holder
-     * resolves. A transaction that has written cannot wait: the step-down waits for it to drain.
+     * transaction doing a read operation may wait that long, since readers span the step-down, but
+     * it must acknowledge the write pause from here because it will not return to the operation
+     * loop until the holder resolves. A transaction that has written cannot wait: the step-down
+     * waits for it to drain. Nor can the read that precedes a write, because the write would follow
+     * without rechecking the pause.
      */
     if (tinfo != NULL && disagg_stepdown_resolution_paused()) {
-        if (tinfo->txn_wrote)
+        if (tinfo->txn_wrote || tinfo->op != READ)
             return (false);
         if (__wt_atomic_load_bool_v_acquire(&g.stepdown_pause_writes))
             __wt_atomic_store_bool_v_release(&tinfo->pause_ack, true);
