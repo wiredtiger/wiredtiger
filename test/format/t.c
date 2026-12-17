@@ -407,6 +407,7 @@ main(int argc, char *argv[])
     tables_apply(val_init, NULL);
     if (!g.reopen)
         TIMED_MAJOR_OP(wts_load());
+    wts_load_done_stress();
     TIMED_MAJOR_OP(wts_verify(g.wts_conn, true));
     if (verify_only)
         goto skip_operations;
