@@ -141,7 +141,16 @@ __wt_page_release_evict(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
             return (ret);
         }
     }
-    (void)__wt_atomic_add_uint32_v(&btree->evict_busy, 1);
+
+    /*
+     * Mark ourselves busy only after caching the history store cursor: opening it can wait for the
+     * handle list lock, which a thread turning off eviction for the tree may hold while it waits
+     * for busy evictions to finish.
+     */
+    if (!__wt_evict_busy_incr(session)) {
+        WT_REF_SET_STATE(ref, previous_state);
+        return (EBUSY);
+    }
     ret = __wt_evict(session, ref, previous_state, evict_flags);
     (void)__wt_atomic_sub_uint32_v(&btree->evict_busy, 1);
 
@@ -204,6 +213,35 @@ __page_read_build_full_disk_image(WT_SESSION_IMPL *session, WT_ITEM *deltas, siz
 err:
 
     return (ret);
+}
+
+/*
+ * __wti_page_read_trim_image --
+ *     Copy a page image into a right-sized buffer if the read buffer is mostly unused space.
+ */
+int
+__wti_page_read_trim_image(WT_SESSION_IMPL *session, WT_ITEM *image)
+{
+    WT_ITEM trimmed;
+    const WT_PAGE_HEADER *dsk;
+    size_t mem_size;
+
+    /* Mapped images have no allocated buffer, so the unused-space test below skips them. */
+    dsk = image->data;
+    mem_size = dsk->mem_size;
+
+    /* Skip the copy unless more than half of the buffer is unused. */
+    if (image->memsize <= 2 * mem_size)
+        return (0);
+
+    WT_CLEAR(trimmed);
+    WT_RET(__wt_buf_initsize(session, &trimmed, mem_size));
+    memcpy(trimmed.mem, image->data, mem_size);
+    WT_STAT_CONN_INCR(session, cache_read_trimmed);
+    WT_STAT_CONN_INCRV(session, cache_read_trimmed_bytes, image->memsize - trimmed.memsize);
+    __wt_buf_free(session, image);
+    WT_ITEM_MOVE(*image, trimmed);
+    return (0);
 }
 
 /*
@@ -342,7 +380,7 @@ __page_read(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
     }
 
     /* There's an address, read the backing disk page and build an in-memory version of the page. */
-    WT_ERR(__wt_blkcache_read_multi(session, &tmp, &count, &block_meta, addr.addr, addr.size));
+    WT_ERR(__wt_bm_read_multi(session, &tmp, &count, &block_meta, addr.addr, addr.size));
 
     WT_ASSERT(session, tmp != NULL && count > 0);
 
@@ -408,7 +446,8 @@ __page_read(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
         __wt_buf_free(session, &tmp[0]);
 
         WT_ERR(ret);
-    }
+    } else
+        WT_ERR(__wti_page_read_trim_image(session, &tmp[0]));
 
     disk_image_buf = build_full_disk_image_from_deltas ? &new_image_copy : &tmp[0];
 
@@ -624,10 +663,14 @@ read:
              * soon as possible. We don't do that set here because we don't want to evict the page
              * before we "acquire" it. Also avoid queuing a pre-fetch page for forced eviction
              * before it has a chance of being used. Otherwise the work we've just done is wasted.
+             *
+             * Don't apply the cache-wide no-keep mode to internal pages: their children are usually
+             * in memory, so the forced eviction fails and only wastes eviction work.
              */
             wont_need = LF_ISSET(WT_READ_WONT_NEED) ||
               F_ISSET(session, WT_SESSION_READ_WONT_NEED) ||
-              (!LF_ISSET(WT_READ_PREFETCH) && F_ISSET(S2C(session)->evict, WT_EVICT_CACHE_NOKEEP));
+              (!LF_ISSET(WT_READ_PREFETCH) && !F_ISSET(ref, WT_REF_FLAG_INTERNAL) &&
+                F_ISSET(S2C(session)->evict, WT_EVICT_CACHE_NOKEEP));
             continue;
         case WT_REF_LOCKED:
             if (LF_ISSET(WT_READ_NO_WAIT))
@@ -639,9 +682,21 @@ read:
 
                 /* Waiting on another thread's read, stall. */
                 WT_STAT_CONN_INCR(session, page_read_blocked);
-            } else
+            } else {
+
+                if (!F_ISSET(session, WT_SESSION_INTERNAL)) {
+                    WT_EVENT_HANDLER *event_handler = session->event_handler;
+                    if (event_handler->handle_general != NULL &&
+                      event_handler->handle_general(event_handler, &S2C(session)->iface,
+                        &session->iface, WT_EVENT_INTERRUPT_EVICTION, NULL) != 0) {
+                        WT_STAT_CONN_INCR(session, eviction_page_locked_interrupted);
+                        return (WT_ROLLBACK);
+                    }
+                }
+
                 /* Waiting on eviction, stall. */
                 WT_STAT_CONN_INCR(session, page_locked_blocked);
+            }
 
             stalled = true;
             break;
@@ -757,11 +812,8 @@ skip_evict:
             WT_ASSERT(session, page != NULL);
 
             /*
-             * Keep track of whether a session is reading leaf pages into the cache. This allows for
-             * the session to decide whether pre-fetch would be helpful. It might not work if a
-             * session has multiple cursors on different tables open, since the operations on
-             * different tables get in the way of the heuristic. That isn't super likely - this is
-             * to catch traversals through a btree, not complex multi-table user transactions.
+             * Only walks with no cursor, such as verify, use this count. Page-in cannot tell which
+             * cursor a read is for, so cursors keep their own count in the tree walk instead.
              */
             if (!LF_ISSET(WT_READ_PREFETCH) && F_ISSET(ref, WT_REF_FLAG_LEAF)) {
                 /*

@@ -117,6 +117,22 @@ __wti_cursor_equals_notsup(WT_CURSOR *cursor, WT_CURSOR *other, int *equalp)
 }
 
 /*
+ * __wt_cursor_next_raw_kv_batch_notsup --
+ *     Unsupported cursor batch retrieval.
+ */
+int
+__wt_cursor_next_raw_kv_batch_notsup(
+  WT_CURSOR *cursor, WT_ITEM *keys, WT_ITEM *values, size_t count, size_t *returned_countp)
+{
+    WT_UNUSED(keys);
+    WT_UNUSED(values);
+    WT_UNUSED(count);
+    WT_UNUSED(returned_countp);
+
+    return (__wt_cursor_notsup(cursor));
+}
+
+/*
  * Cursor modify operation is supported only in limited cursor types and also the modify
  * operation is supported only with 'S' and 'u' value formats of the cursors. Because of
  * the conditional support of cursor modify operation, To provide a better error description
@@ -1039,6 +1055,49 @@ __cursor_reuse_or_init(WT_SESSION_IMPL *session, WT_CURSOR *cursor, const char *
 }
 
 /*
+ * __wti_cursor_config_prefetch --
+ *     Parse a cursor's pre-fetch configuration, reporting whether the configuration specifies a
+ *     pre-fetch setting and what that setting is. A cursor that does not specify a setting inherits
+ *     the session's.
+ */
+int
+__wti_cursor_config_prefetch(
+  WT_SESSION_IMPL *session, const char *cfg[], bool *setp, bool *enabledp)
+{
+    WT_CONFIG_ITEM cval;
+
+    *setp = *enabledp = false;
+
+    WT_RET(__wt_config_gets_def(session, cfg, "prefetch.enabled", 0, &cval));
+    if (cval.len == 0)
+        return (0);
+
+    *setp = true;
+    *enabledp = cval.val != 0;
+    if (*enabledp && !S2C(session)->prefetch.available)
+        WT_RET_MSG(session, EINVAL,
+          "pre-fetching cannot be enabled for the cursor if pre-fetching is configured as "
+          "unavailable");
+    return (0);
+}
+
+/*
+ * __wti_btcur_config_prefetch --
+ *     Set a btree cursor's pre-fetch flags from its configuration.
+ */
+int
+__wti_btcur_config_prefetch(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *cbt, const char *cfg[])
+{
+    bool enabled, set;
+
+    F_CLR(cbt, WT_CBT_PREFETCH_DISABLED | WT_CBT_PREFETCH_ENABLED);
+    WT_RET(__wti_cursor_config_prefetch(session, cfg, &set, &enabled));
+    if (set)
+        F_SET(cbt, enabled ? WT_CBT_PREFETCH_ENABLED : WT_CBT_PREFETCH_DISABLED);
+    return (0);
+}
+
+/*
  * __wt_cursor_cache_get --
  *     Open a matching cursor from the cache.
  */
@@ -1110,13 +1169,19 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
               WT_CURSTD_APPEND | WT_CURSTD_BLIND_REMOVE | WT_CURSTD_OVERWRITE | WT_CURSTD_RAW);
             F_SET(cursor, overwrite_flag);
             /*
-             * If this is a btree cursor, clear its read_once flag.
+             * The cached cursor is being reused by a new open, so its read_once and pre-fetch
+             * settings must come from the new configuration, and the previous user's reads must not
+             * decide when the new user pre-fetches. A layered cursor clears and re-parses its
+             * pre-fetch setting here.
              */
             if (WT_BTREE_PREFIX(cursor->internal_uri)) {
                 cbt = (WT_CURSOR_BTREE *)cursor;
-                F_CLR(cbt, WT_CBT_READ_ONCE);
+                F_CLR(cbt, WT_CBT_CONFIG_FLAGS);
+                WT_CLEAR(cbt->pf);
             } else {
                 cbt = NULL;
+                if (WT_PREFIX_MATCH(cursor->internal_uri, "layered:"))
+                    WT_ERR(__wti_clayered_config_prefetch(session, cursor, cfg));
             }
 
             cdump = NULL;
@@ -1129,6 +1194,7 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
                     WT_ERR(__wt_config_gets_def(session, cfg, "read_once", 0, &cval));
                     if (cval.val != 0)
                         F_SET(cbt, WT_CBT_READ_ONCE);
+                    WT_ERR(__wti_btcur_config_prefetch(session, cbt, cfg));
                 }
 
                 /*
@@ -1519,26 +1585,6 @@ __wt_cursor_dup_position(WT_CURSOR *to_dup, WT_CURSOR *cursor)
     F_CLR(cursor, WT_CURSTD_RAW_SEARCH);
 
     return (ret);
-}
-
-/*
- * __wt_cursor_lookup_str --
- *     Search a cursor with string keys and values for a key, and return the value, or NULL if the
- *     cursor has no such key. The value is valid until the cursor moves.
- */
-int
-__wt_cursor_lookup_str(WT_CURSOR *cursor, const char *key, const char **valuep)
-{
-    WT_DECL_RET;
-
-    *valuep = NULL;
-
-    cursor->set_key(cursor, key);
-    WT_RET_NOTFOUND_OK(ret = cursor->search(cursor));
-    if (ret == WT_NOTFOUND)
-        return (0);
-
-    return (cursor->get_value(cursor, valuep));
 }
 
 /*

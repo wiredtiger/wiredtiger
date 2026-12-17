@@ -217,13 +217,6 @@ config_bool(
     DEFAULT OFF
 )
 
-config_bool(
-    DYNAMIC_CRT
-    "Link with the MSVCRT DLL version"
-    DEFAULT OFF
-    DEPENDS "WT_WIN"
-)
-
 config_choice(
     SPINLOCK_TYPE
     "Set a spinlock type"
@@ -234,6 +227,14 @@ config_choice(
         "pthread_adaptive;SPINLOCK_PTHREAD_MUTEX_ADAPTIVE;HAVE_LIBPTHREAD"
 )
 
+config_choice(
+    READ_WRITE_LOCK_TYPE
+    "Set a read/write lock type"
+    OPTIONS
+        "wiredtiger;READ_WRITE_LOCK_WIREDTIGER;"
+        "pthread;READ_WRITE_LOCK_PTHREAD;HAVE_LIBPTHREAD"
+)
+
 config_bool(
     ENABLE_LZ4
     "Build the lz4 compressor extension"
@@ -242,16 +243,6 @@ config_bool(
     # Specifically throw a fatal error if a user tries to enable the lz4 compressor without
     # actually having the library available (as opposed to silently defaulting to OFF).
     DEPENDS_ERROR ON "Failed to find lz4 library"
-)
-
-config_bool(
-    ENABLE_MEMKIND
-    "Enable the memkind library, needed for NVRAM or SSD block caches"
-    DEFAULT OFF
-    DEPENDS "HAVE_LIBMEMKIND"
-    # Specifically throw a fatal error if a user tries to enable the memkind allocator without
-    # actually having the library available (as opposed to silently defaulting to OFF).
-    DEPENDS_ERROR ON "Failed to find memkind library"
 )
 
 config_bool(
@@ -488,17 +479,6 @@ endif()
 
 if (HAVE_UNITTEST_ASSERTS AND NOT HAVE_UNITTEST)
     message(FATAL_ERROR "`HAVE_UNITTEST_ASSERTS` can only be enabled when `HAVE_UNITTEST` is enabled.")
-endif()
-
-if(WT_WIN)
-    # Check if we a using the dynamic or static run-time library.
-    if(DYNAMIC_CRT)
-        # Use the multithread-specific and DLL-specific version of the run-time library (MSVCRT.lib).
-        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
-    else()
-        # Use the multithread, static version of the run-time library.
-        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
-    endif()
 endif()
 
 if(ENABLE_ANTITHESIS)

@@ -225,6 +225,8 @@ configure_timing_stress(char **p, size_t max)
         CONFIG_APPEND(*p, ",split_7");
     if (GV(STRESS_SPLIT_8))
         CONFIG_APPEND(*p, ",split_8");
+    if (GV(STRESS_TRANSACTION_ID_RELEASE_DELAY) && g.load_done)
+        CONFIG_APPEND(*p, ",transaction_id_release_delay");
     CONFIG_APPEND(*p, "]");
 }
 
@@ -258,6 +260,8 @@ configure_debug_mode(char **p, size_t max)
         CONFIG_APPEND(*p, ",background_compact=true");
     if (GV(DEBUG_CHECKPOINT_RETENTION) != 0)
         CONFIG_APPEND(*p, ",checkpoint_retention=%" PRIu32, GV(DEBUG_CHECKPOINT_RETENTION));
+    if (GV(DEBUG_CURSOR_COPY))
+        CONFIG_APPEND(*p, ",cursor_copy=true");
     if (GV(DEBUG_CURSOR_REPOSITION))
         CONFIG_APPEND(*p, ",cursor_reposition=true");
     if (GV(DEBUG_DISAGG_SLOW_TRUNCATE_FOLLOWER))
@@ -487,16 +491,6 @@ create_database(const char *home, WT_CONNECTION **connp)
     /* In-memory configuration. */
     if (GV(RUNS_IN_MEMORY) != 0)
         CONFIG_APPEND(p, ",in_memory=1");
-
-    /* Block cache configuration. */
-    if (GV(BLOCK_CACHE) != 0)
-        CONFIG_APPEND(p,
-          ",block_cache=(enabled=true,type=\"dram\""
-          ",cache_on_checkpoint=%s"
-          ",cache_on_writes=%s"
-          ",size=%" PRIu32 "MB)",
-          GV(BLOCK_CACHE_CACHE_ON_CHECKPOINT) == 0 ? "false" : "true",
-          GV(BLOCK_CACHE_CACHE_ON_WRITES) == 0 ? "false" : "true", GV(BLOCK_CACHE_SIZE));
 
     /* Eviction configuration. */
     configure_eviction(&p, max);
@@ -851,6 +845,28 @@ wts_close(WT_CONNECTION **connp)
         testutil_check(conn->reconfigure(conn, "compatibility=(release=3.3)"));
 
     testutil_check(conn->close(conn, GV(WIREDTIGER_LEAK_MEMORY) ? "leak_memory" : NULL));
+}
+
+/*
+ * wts_load_done_stress --
+ *     Enable the transaction ID release delay, which is held back during the initial load because
+ *     every commit sleeps and a mirrored load commits after each operation.
+ */
+void
+wts_load_done_stress(void)
+{
+    size_t max;
+    char config[256], *p;
+
+    g.load_done = true;
+    if (!GV(STRESS_TRANSACTION_ID_RELEASE_DELAY))
+        return;
+
+    p = config;
+    max = sizeof(config);
+    config[0] = '\0';
+    configure_timing_stress(&p, max);
+    testutil_check(g.wts_conn->reconfigure(g.wts_conn, config + 1));
 }
 
 /*

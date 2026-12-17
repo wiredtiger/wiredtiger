@@ -1074,7 +1074,7 @@ err:
 static int
 __conn_is_new(WT_CONNECTION *wt_conn)
 {
-    return (((WT_CONNECTION_IMPL *)wt_conn)->is_new);
+    return (F_ISSET((WT_CONNECTION_IMPL *)wt_conn, WT_CONN_IS_NEW) ? 1 : 0);
 }
 
 /*
@@ -1244,14 +1244,6 @@ err:
     WT_TRET(__wt_checkpoint_cleanup_destroy(session));
     WT_TRET(__wt_checkpoint_server_destroy(session));
 
-    /*
-     * Shut down the layered table manager thread, ideally this would be taken care of in connection
-     * close below, but it needs to precede global transaction state shutdown, so do it here as
-     * well. It needs to happen after we destroy the sweep server. Otherwise, the sweep server may
-     * see a freed layered table manager.
-     */
-    WT_TRET(__wti_layered_table_manager_destroy(session));
-
     /* Perform a final checkpoint and shut down the global transaction state. */
     WT_TRET(__wt_txn_global_shutdown(session, cfg));
 
@@ -1302,48 +1294,57 @@ __conn_debug_info(WT_CONNECTION *wt_conn, const char *config)
     WT_CONFIG_ITEM cval;
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
-    WT_SESSION_IMPL *session;
+    WT_SESSION_IMPL *dump_session, *session;
 
     conn = (WT_CONNECTION_IMPL *)wt_conn;
+    dump_session = NULL;
 
     CONNECTION_API_CALL(conn, session, debug_info, config, cfg);
 
+    /*
+     * The default session is shared between threads and the dumps walk trees with a data handle set
+     * in the session, so run them on a dedicated session.
+     */
+    WT_ERR(__wt_open_internal_session(conn, "debug-info", false, 0, 0, &dump_session));
+
     WT_ERR(__wt_config_gets(session, cfg, "backup", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_backup(session));
+        WT_ERR(__wt_verbose_dump_backup(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "cache", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_cache(session));
+        WT_ERR(__wt_verbose_dump_cache(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "cache_top", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_cache_top_report(session));
+        WT_ERR(__wt_cache_top_report(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "cursors", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_sessions(session, true));
+        WT_ERR(__wt_verbose_dump_sessions(dump_session, true));
 
     WT_ERR(__wt_config_gets(session, cfg, "handles", &cval));
     if (cval.val != 0)
-        WT_ERR(__wti_verbose_dump_handles(session));
+        WT_ERR(__wti_verbose_dump_handles(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "log", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_log(session));
+        WT_ERR(__wt_verbose_dump_log(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "metadata", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_metadata(session));
+        WT_ERR(__wt_verbose_dump_metadata(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "sessions", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_sessions(session, false));
+        WT_ERR(__wt_verbose_dump_sessions(dump_session, false));
 
     WT_ERR(__wt_config_gets(session, cfg, "txn", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_txn(session));
+        WT_ERR(__wt_verbose_dump_txn(dump_session));
 err:
+    if (dump_session != NULL)
+        WT_TRET(__wt_session_close_internal(dump_session));
     CONNECTION_API_END_RET(session, ret);
 }
 
@@ -1581,7 +1582,10 @@ __conn_startup_cleanup_and_verify(WT_CONNECTION_IMPL *conn, bool verify_meta)
 
     if (verify_meta) {
         /* Database verification must happen as the first step before any potential changes. */
+        uint64_t time_start = __wt_clock(session);
         WT_ERR(__wt_verify_disagg_database_size(session));
+        uint64_t time_stop = __wt_clock(session);
+        WT_STAT_CONN_INCRV(session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
 
         if (__wt_conn_is_disagg(session)) {
             WT_SESSION *wt_session = &session->iface;
@@ -1641,6 +1645,86 @@ __conn_chunk_cache_check(WT_SESSION_IMPL *session, const char *config, const cha
           "configuration%s%s",
           source != NULL ? " in " : "", source != NULL ? source : "");
 
+    return (0);
+}
+
+/*
+ * __conn_rename_bad_base_config --
+ *     Move an invalid base configuration file aside so a later open can start from defaults.
+ */
+static int
+__conn_rename_bad_base_config(WT_SESSION_IMPL *session, bool *renamedp)
+{
+    *renamedp = false;
+
+    /* A readonly connection must not modify the database, so leave the file in place. */
+    if (F_ISSET(S2C(session), WT_CONN_READONLY))
+        return (0);
+
+    WT_RET(__wt_fs_rename(session, WT_BASECONFIG, WT_BASECONFIG_BAD, true));
+    *renamedp = true;
+    __wt_errx(session, "the bad base configuration file has been renamed from '%s' to '%s'",
+      WT_BASECONFIG, WT_BASECONFIG_BAD);
+    return (0);
+}
+
+/*
+ * __conn_block_cache_base_config_warn --
+ *     Warn about deprecated block cache configuration in the base configuration file and ignore it.
+ *     The file is machine-written and a persisted setting must not keep the home from opening, so
+ *     this never rejects.
+ */
+static int
+__conn_block_cache_base_config_warn(
+  WT_SESSION_IMPL *session, const char *config, const char *source)
+{
+    WT_CONFIG_ITEM cval;
+    WT_DECL_RET;
+
+    if (config == NULL)
+        return (0);
+
+    WT_RET_NOTFOUND_OK(ret = __wt_config_getones(session, config, "block_cache", &cval));
+    if (ret == WT_NOTFOUND)
+        return (0);
+
+    __wt_verbose_warning(session, WT_VERB_CONFIGURATION,
+      "block cache has been deprecated and is no longer supported, ignoring block_cache "
+      "configuration%s%s",
+      source != NULL ? " from " : "", source != NULL ? source : "");
+    return (0);
+}
+
+/*
+ * __wti_block_cache_user_config_check --
+ *     Check a user-supplied configuration source (the open or reconfigure configuration string,
+ *     WiredTiger.config or the environment) for deprecated block cache configuration: settings are
+ *     ignored with a warning and enablement is rejected.
+ */
+int
+__wti_block_cache_user_config_check(
+  WT_SESSION_IMPL *session, const char *config, const char *source)
+{
+    WT_CONFIG_ITEM cval;
+    WT_DECL_RET;
+
+    if (config == NULL)
+        return (0);
+
+    WT_RET_NOTFOUND_OK(ret = __wt_config_getones(session, config, "block_cache", &cval));
+    if (ret == WT_NOTFOUND)
+        return (0);
+
+    WT_RET_NOTFOUND_OK(ret = __wt_config_getones(session, config, "block_cache.enabled", &cval));
+    if (ret != WT_NOTFOUND && cval.val != 0)
+        WT_RET_MSG(session, ENOTSUP,
+          "block cache has been deprecated and is no longer supported, remove block_cache "
+          "configuration");
+
+    __wt_verbose_warning(session, WT_VERB_CONFIGURATION,
+      "block cache has been deprecated and is no longer supported, ignoring block_cache "
+      "configuration%s%s",
+      source != NULL ? " from " : "", source != NULL ? source : "");
     return (0);
 }
 
@@ -1765,6 +1849,12 @@ __conn_config_file(
      */
     WT_ERR(__conn_chunk_cache_check(session, cbuf->data, is_user ? WT_USERCONFIG : WT_BASECONFIG));
 
+    /* Check for deprecated block cache configuration before validating the config string. */
+    if (is_user)
+        WT_ERR(__wti_block_cache_user_config_check(session, cbuf->data, WT_USERCONFIG));
+    else
+        WT_ERR(__conn_block_cache_base_config_warn(session, cbuf->data, WT_BASECONFIG));
+
     /* Check the configuration information. */
     WT_ERR(__wt_config_check(session,
       is_user ? WT_CONFIG_REF(session, wiredtiger_open_usercfg) :
@@ -1777,13 +1867,18 @@ __conn_config_file(
 err:
     WT_TRET(__wt_close(session, &fh));
 
-    /**
-     * Encountering an invalid configuration string from the base configuration file suggests
-     * that there is corruption present in the file.
+    /*
+     * An EINVAL from the base configuration file means there is corruption and we could not process
+     * it. Rename it if possible and tell the user how to recover. An earlier error message should
+     * have provided specifics by this point.
      */
     if (!is_user && ret == EINVAL) {
-        F_SET_ATOMIC_32(S2C(session), WT_CONN_DATA_CORRUPTION);
-        return (WT_ERROR);
+        bool renamed = false;
+        WT_TRET(__conn_rename_bad_base_config(session, &renamed));
+        WT_RET_MSG(session, WT_ERROR,
+          "the base configuration file '%s' is invalid. Either correct the file, or reopen with "
+          "config_base=false",
+          renamed ? WT_BASECONFIG_BAD : WT_BASECONFIG);
     }
 
     return (ret);
@@ -2026,13 +2121,14 @@ __conn_single(WT_SESSION_IMPL *session, const char *cfg[])
 
     /*
      * If this is a read-only connection and we cannot grab the lock file, check if it is because
-     * there's no write permission or if the file does not exist. If so, then ignore the error. XXX
-     * Ignoring the error does allow multiple read-only connections to exist at the same time on a
-     * read-only directory.
+     * there's no write permission, the underlying file system is read-only or does not permit the
+     * write (EROFS, EPERM), or if the file does not exist. If so, skip the byte lock.
      *
-     * If we got an expected permission or non-existence error then skip the byte lock.
+     * Skipping the byte lock means multiple read-only connections can exist on a read-only
+     * directory, and a writer can run concurrently if another user can write the directory.
      */
-    if (F_ISSET(conn, WT_CONN_READONLY) && (ret == EACCES || ret == ENOENT)) {
+    if (F_ISSET(conn, WT_CONN_READONLY) &&
+      (ret == EACCES || ret == ENOENT || ret == EPERM || ret == EROFS)) {
         bytelock = false;
         ret = 0;
     }
@@ -2085,7 +2181,10 @@ __conn_single(WT_SESSION_IMPL *session, const char *cfg[])
      * doesn't exist, it's a create.
      */
     WT_ERR(__wt_turtle_exists(session, &exist));
-    conn->is_new = exist ? 0 : 1;
+    if (exist)
+        F_CLR(conn, WT_CONN_IS_NEW);
+    else
+        F_SET(conn, WT_CONN_IS_NEW);
 
     /*
      * Unless we are salvaging, if the turtle file exists then the WiredTiger file should exist as
@@ -2093,7 +2192,7 @@ __conn_single(WT_SESSION_IMPL *session, const char *cfg[])
      */
     WT_ERR(__wt_config_gets(session, cfg, "salvage", &cval));
     is_salvage = cval.val != 0;
-    if (!is_salvage && !conn->is_new) {
+    if (!is_salvage && !F_ISSET(conn, WT_CONN_IS_NEW)) {
         WT_ERR(__wt_fs_exist(session, WT_WIREDTIGER, &exist));
         if (!exist) {
             F_SET_ATOMIC_32(conn, WT_CONN_DATA_CORRUPTION);
@@ -2139,7 +2238,7 @@ __conn_single(WT_SESSION_IMPL *session, const char *cfg[])
     if (fh != NULL) {
         WT_ERR(__wt_filesize(session, fh, &size));
         empty = size == 0;
-        if (!is_salvage && !conn->is_new && empty)
+        if (!is_salvage && !F_ISSET(conn, WT_CONN_IS_NEW) && empty)
             WT_ERR(__wt_msg(session, "WiredTiger version file is empty"));
     }
 
@@ -2147,7 +2246,7 @@ __conn_single(WT_SESSION_IMPL *session, const char *cfg[])
      * Populate the WiredTiger file if this is a new connection or if the WiredTiger file is empty
      * and we are salvaging.
      */
-    if (conn->is_new || (is_salvage && empty)) {
+    if (F_ISSET(conn, WT_CONN_IS_NEW) || (is_salvage && empty)) {
         if (F_ISSET(conn, WT_CONN_READONLY))
             WT_ERR_MSG(session, EINVAL,
               "The database directory is empty or needs recovery, cannot continue with a read only "
@@ -2379,13 +2478,6 @@ __wti_debug_mode_config(WT_SESSION_IMPL *session, const char *cfg[])
     else
         FLD_CLR(conn->debug.flags, WT_CONN_DEBUG_DISAGG_SLOW_TRUNCATE_FOLLOWER);
 
-    /* Internal testing only: lets the test suite bypass the step-down/prepare bans. */
-    WT_RET(__wt_config_gets(session, cfg, "debug_mode.disagg_stepdown_prepare", &cval));
-    if (cval.val)
-        FLD_SET(conn->debug.flags, WT_CONN_DEBUG_DISAGG_STEPDOWN_PREPARE);
-    else
-        FLD_CLR(conn->debug.flags, WT_CONN_DEBUG_DISAGG_STEPDOWN_PREPARE);
-
     WT_RET(__wt_config_gets(session, cfg, "debug_mode.eviction", &cval));
     if (cval.val)
         FLD_SET(conn->debug.flags, WT_CONN_DEBUG_EVICT_AGGRESSIVE_MODE);
@@ -2524,9 +2616,8 @@ void
 __wt_get_verbose_categories(const WT_NAME_FLAG **catp, size_t *countp)
 {
     static const WT_NAME_FLAG verbtypes[] = {{"all", WT_VERB_ALL}, {"api", WT_VERB_API},
-      {"backup", WT_VERB_BACKUP}, {"block", WT_VERB_BLOCK}, {"block_cache", WT_VERB_BLKCACHE},
-      {"cache_top", WT_VERB_CACHE_TOP}, {"checkpoint", WT_VERB_CHECKPOINT},
-      {"checkpoint_cleanup", WT_VERB_CHECKPOINT_CLEANUP},
+      {"backup", WT_VERB_BACKUP}, {"block", WT_VERB_BLOCK}, {"cache_top", WT_VERB_CACHE_TOP},
+      {"checkpoint", WT_VERB_CHECKPOINT}, {"checkpoint_cleanup", WT_VERB_CHECKPOINT_CLEANUP},
       {"checkpoint_progress", WT_VERB_CHECKPOINT_PROGRESS}, {"compact", WT_VERB_COMPACT},
       {"compact_progress", WT_VERB_COMPACT_PROGRESS}, {"configuration", WT_VERB_CONFIGURATION},
       {"cross_checkpoint_cache", WT_VERB_CROSS_CHECKPOINT_CACHE},
@@ -2821,7 +2912,7 @@ __conn_write_base_config(WT_SESSION_IMPL *session, const char *cfg[])
      * The base configuration file is only written if creating the database, and even then, a base
      * configuration file is optional.
      */
-    if (!S2C(session)->is_new)
+    if (!F_ISSET(S2C(session), WT_CONN_IS_NEW))
         return (0);
     WT_RET(__wt_config_gets(session, cfg, "config_base", &cval));
     if (!cval.val)
@@ -2868,6 +2959,9 @@ __conn_write_base_config(WT_SESSION_IMPL *session, const char *cfg[])
      * now, and merge the rest to be written.
      */
     WT_ERR(__wt_config_merge(session, cfg + 1,
+      "block_cache=(blkcache_eviction_aggression=,cache_on_checkpoint=,cache_on_writes=,enabled=,"
+      "full_target=,hashsize=,max_percent_overhead=,nvram_path=,percent_file_in_dram=,size=,"
+      "system_ram=,type=),"
       "checkpoint_threads=,"
       "compatibility=(release=),"
       "config_base=,"
@@ -3284,7 +3378,7 @@ wiredtiger_open(const char *home, WT_EVENT_HANDLER *event_handler, const char *c
     WT_SESSION *wt_session;
     WT_SESSION_IMPL *session;
     bool config_base_set, try_salvage, verify_meta;
-    const char *enc_cfg[] = {NULL, NULL}, *merge_cfg;
+    const char *enc_cfg[] = {NULL, NULL}, *env_config, *merge_cfg;
     char version[64];
 
     WT_VERIFY_OPAQUE_POINTER(WT_CONNECTION_IMPL);
@@ -3323,6 +3417,9 @@ wiredtiger_open(const char *home, WT_EVENT_HANDLER *event_handler, const char *c
 
     /* Check for deprecated chunk cache configuration before validating. */
     WT_ERR(__conn_chunk_cache_check(session, config, NULL));
+
+    /* Check for deprecated block cache configuration before validating. */
+    WT_ERR(__wti_block_cache_user_config_check(session, config, NULL));
 
     /* Check the application-specified configuration string. */
     WT_ERR(__wt_config_check(session, WT_CONFIG_REF(session, wiredtiger_open), config, 0));
@@ -3432,6 +3529,17 @@ wiredtiger_open(const char *home, WT_EVENT_HANDLER *event_handler, const char *c
     WT_ERR(__conn_config_env(session, cfg, i3));
 
     /*
+     * Check for deprecated block cache configuration in the environment. The environment variable
+     * is read more than once during open, so check it once here.
+     */
+    WT_ERR(__conn_env_var(session, cfg, "WIREDTIGER_CONFIG", &env_config));
+    if (env_config != NULL) {
+        ret = __wti_block_cache_user_config_check(session, env_config, "WIREDTIGER_CONFIG");
+        __wt_free(session, env_config);
+        WT_ERR(ret);
+    }
+
+    /*
      * Merge the full configuration stack and save it for reconfiguration.
      */
     WT_ERR(__wt_config_merge(session, cfg, NULL, &merge_cfg));
@@ -3489,7 +3597,6 @@ wiredtiger_open(const char *home, WT_EVENT_HANDLER *event_handler, const char *c
 
     WT_ERR(__wti_timing_stress_config(session, cfg));
     WT_ERR(__wti_disagg_debug_mode_config(session, cfg));
-    WT_ERR(__wt_blkcache_setup(session, cfg, false));
     WT_ERR(__wti_extra_diagnostics_config(session, cfg));
     WT_ERR(__wti_conn_optrack_setup(session, cfg, false));
     WT_ERR(__conn_session_size(session, cfg, &conn->session_array.size));
@@ -3549,9 +3656,15 @@ wiredtiger_open(const char *home, WT_EVENT_HANDLER *event_handler, const char *c
     conn->gen_drain_timeout_ms = (uint64_t)cval.val;
 
     WT_ERR(__wt_config_gets(session, cfg, "mmap", &cval));
-    conn->mmap = cval.val != 0;
+    if (cval.val != 0)
+        F_SET(conn, WT_CONN_MMAP);
+    else
+        F_CLR(conn, WT_CONN_MMAP);
     WT_ERR(__wt_config_gets(session, cfg, "mmap_all", &cval));
-    conn->mmap_all = cval.val != 0;
+    if (cval.val != 0)
+        F_SET(conn, WT_CONN_MMAP_ALL);
+    else
+        F_CLR(conn, WT_CONN_MMAP_ALL);
 
     WT_ERR(__wt_config_gets(session, cfg, "prefetch.available", &cval));
     conn->prefetch.available = cval.val != 0;
