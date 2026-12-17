@@ -300,9 +300,6 @@ __split_ref_final(WT_SESSION_IMPL *session, uint64_t split_gen, WT_PAGE ***locke
     WT_PAGE **locked;
     size_t i;
 
-    /* The parent page's page index has been updated. */
-    WT_RELEASE_BARRIER();
-
     if ((locked = *lockedp) == NULL)
         return;
     *lockedp = NULL;
@@ -884,12 +881,6 @@ __split_parent(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF **ref_new, uint32_t
      * !!!
      * The original WT_REF has now been freed, we can no longer look at it.
      */
-
-    /*
-     * Don't cache the change: not required for correctness, but stops threads spinning on incorrect
-     * page references.
-     */
-    WT_FULL_BARRIER();
 
     /*
      * We can't free the previous page index, there may be threads using it. Add it to the session
@@ -2253,11 +2244,9 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
     __wt_cache_page_inmem_incr(session, right, right_incr, false);
 
     /*
-     * The act of splitting into the parent releases the pages for eviction; ensure the page
-     * contents are consistent.
+     * The act of splitting into the parent releases the pages for eviction. Swapping in the
+     * parent's page index publishes the page contents written above.
      */
-    WT_RELEASE_BARRIER();
-
     /*
      * Split into the parent.
      */

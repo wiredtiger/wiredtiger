@@ -29,6 +29,7 @@ const WT_NAME_FLAG __wt_stress_types[] = {
   {"aggressive_sweep", WT_TIMING_STRESS_AGGRESSIVE_SWEEP},
   {"backup_blkmod_delay", WT_TIMING_STRESS_BACKUP_BLKMOD_DELAY},
   {"backup_rename", WT_TIMING_STRESS_BACKUP_RENAME},
+  {"cache_stat_root_index", WT_TIMING_STRESS_CACHE_STAT_ROOT_INDEX},
   {"checkpoint_evict_page", WT_TIMING_STRESS_CHECKPOINT_EVICT_PAGE},
   {"checkpoint_handle", WT_TIMING_STRESS_CHECKPOINT_HANDLE},
   {"checkpoint_slow", WT_TIMING_STRESS_CHECKPOINT_SLOW},

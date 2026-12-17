@@ -149,8 +149,10 @@ __WT_TRET_WINS
 __wt_atomic_and_generic_relaxed
 __wt_atomic_load_enum_acquire
 __wt_atomic_load_generic_relaxed
+__wt_atomic_load_ptr
 __wt_atomic_or_generic_relaxed
 __wt_atomic_store_generic_relaxed
+__wt_atomic_store_ptr
 __wt_bswap16
 __wt_checksum_with_seed
 __wt_conf_gets
