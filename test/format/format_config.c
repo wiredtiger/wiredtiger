@@ -1358,6 +1358,14 @@ static void
 config_run_length(void)
 {
     /*
+     * The transaction ID release delay makes every commit sleep, a run expected to finish on an
+     * operation count would take hours.
+     */
+    if (config_explicit(NULL, "runs.ops") &&
+      !config_explicit(NULL, "stress.transaction_id_release_delay"))
+        config_off(NULL, "stress.transaction_id_release_delay");
+
+    /*
      * Run-length is configured by a number of operations and a timer.
      *
      * If the operation count and the timer are both configured, do nothing. If only the timer is
