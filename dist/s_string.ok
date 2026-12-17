@@ -136,6 +136,7 @@ DHANDLE
 DHAVE
 DISAGG
 DISAGGREGATED
+DLL
 DNE
 DONTNEED
 DS
@@ -280,6 +281,7 @@ Initializer
 Instantiation
 Intra
 Iu
+IuQQ
 JIRA
 JSON
 Jira
@@ -360,6 +362,7 @@ MySecret
 NN
 NNN
 NNNNNN
+NOCONFIG
 NOLINT
 NOLINTNEXTLINE
 NONINFRINGEMENT
@@ -436,6 +439,7 @@ Ptr
 Px
 Py
 QQQS
+QQQu
 QSQ
 Qsort
 Quiesce
@@ -594,6 +598,7 @@ Unreferenced
 Unvalued
 Uryyb
 VARCHAR
+VCPKG
 VLCS
 VPM
 VR
@@ -629,16 +634,20 @@ WinDBG
 WinNT
 WiredTiger
 WiredTiger's
+WiredTigerApp
+WiredTigerBad
 WiredTigerCC
 WiredTigerCheckpoint
 WiredTigerChunkCache
 WiredTigerError
+WiredTigerGroup
 WiredTigerHS
 WiredTigerHook
 WiredTigerHookCreator
 WiredTigerHookInfo
 WiredTigerHookManager
 WiredTigerHookPlatformAPI
+WiredTigerIndex
 WiredTigerLAS
 WiredTigerLog
 WiredTigerPreplog
@@ -1190,6 +1199,7 @@ gcovr's
 gcp
 gdb
 gdb's
+ge
 getattr
 getenv
 gethome
@@ -1207,6 +1217,7 @@ gettimeofday
 ggg
 gid
 github
+glibc
 globals
 globfree
 gobare
@@ -1369,6 +1380,7 @@ lexically
 lexicographically
 lf
 libdatasource
+libdl
 libmagic
 libpthread
 libpython
@@ -1638,6 +1650,7 @@ posix
 postrun
 postsize
 powershell
+ppc
 pragma
 pre
 pread
@@ -1776,6 +1789,7 @@ runone
 runtime
 rw
 rwlock
+rwlockattr
 sHQ
 sXXXXXX
 salvageUntilSuccess
@@ -1797,6 +1811,7 @@ serializable
 sessionp
 setUp
 setUpConnectionOpen
+setkind
 setkv
 setname
 setrlimit
@@ -2093,6 +2108,7 @@ valuep
 valuesize
 valuev
 variadic
+vcpkg
 vcsw
 vcvars
 vd

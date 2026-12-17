@@ -17,6 +17,21 @@ define_c_test(
     DEPENDS "WT_POSIX"
 )
 
+# The cache read trim test measures live heap bytes through the C library's malloc information.
+include(CheckSymbolExists)
+check_symbol_exists(mallinfo "malloc.h" WT_HAVE_MALLINFO)
+check_symbol_exists(mallinfo2 "malloc.h" WT_HAVE_MALLINFO2)
+
+define_c_test(
+    TARGET test_cache_read_trim
+    SOURCES cache_read_trim/main.c
+    DIR_NAME cache_read_trim
+    # The malloc information call returns a structure.
+    FLAGS "$<$<C_COMPILER_ID:GNU>:-Wno-aggregate-return>" "$<$<BOOL:${WT_HAVE_MALLINFO2}>:-DHAVE_MALLINFO2>"
+    ARGUMENTS -h $<SHELL_PATH:$<TARGET_FILE_DIR:test_cache_read_trim>/WT_HOME> -n 6000000
+    DEPENDS "WT_HAVE_MALLINFO"
+)
+
 define_c_test(
     TARGET test_config
     SOURCES config/main.c
@@ -412,6 +427,14 @@ define_c_test(
 )
 
 define_c_test(
+    TARGET test_wt19266_page_wait_rollback
+    SOURCES wt19266_page_wait_rollback/main.c
+    DIR_NAME wt19266_page_wait_rollback
+    ARGUMENTS
+    DEPENDS "WT_POSIX"
+)
+
+define_c_test(
     TARGET test_wt15907_conn_stat_race
     SOURCES wt15907_conn_stat_race/main.c
     DIR_NAME wt15907_conn_stat_race
@@ -479,5 +502,13 @@ define_c_test(
     # and build directory as the build path is more dynamic.
     FLAGS "-DWT_FAIL_FS_LIB=\"ext/test/fail_fs/libwiredtiger_fail_fs.so\""
     ARGUMENTS -b ${CMAKE_BINARY_DIR} -h $<SHELL_PATH:$<TARGET_FILE_DIR:test_wt19101_readonly_lock_open>/WT_HOME>
+    DEPENDS "WT_POSIX"
+)
+
+define_c_test(
+    TARGET test_wt19120_backup_newfile_race
+    SOURCES wt19120_backup_newfile_race/main.c
+    DIR_NAME wt19120_backup_newfile_race
+    ARGUMENTS
     DEPENDS "WT_POSIX"
 )

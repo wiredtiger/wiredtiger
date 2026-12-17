@@ -37,12 +37,6 @@ __wti_bm_close_block(WT_SESSION_IMPL *session, WT_BLOCK *block)
     WT_ASSERT(
       session, block->ckpt_state == WT_CKPT_NONE || block->ckpt_state == WT_CKPT_PANIC_ON_FAILURE);
 
-    if (F_ISSET(block, WT_BLOCK_SYNC_ON_CHECKPOINT)) {
-        WT_RET(__wt_fsync(session, block->fh, true));
-        F_CLR(block, WT_BLOCK_SYNC_ON_CHECKPOINT);
-    }
-
-    /* If fsync fails WT panics so failure to reach __wt_block_close() is irrelevant. */
     return (__wt_block_close(session, block));
 }
 
@@ -164,6 +158,7 @@ static int
 __bm_checkpoint_load(WT_BM *bm, WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr_size,
   uint8_t *root_addr, size_t *root_addr_sizep, bool checkpoint)
 {
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LOAD);
     /* If not opening a checkpoint, we're opening the live system. */
     bm->is_live = !checkpoint;
     WT_RET(__wt_block_checkpoint_load(
@@ -237,6 +232,7 @@ static int
 __bm_checkpoint_unload(WT_BM *bm, WT_SESSION_IMPL *session)
 {
     WT_DECL_RET;
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_UNLOAD);
 
     /* Unmap any mapped segment. */
     if (bm->map != NULL)

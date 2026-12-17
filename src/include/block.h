@@ -303,15 +303,11 @@ struct __wt_block {
  * backing file. It stays clear when only the connection is opened as in-memory: connection-level
  * in-memory replaces the file system with an in-memory variant and the backing file is synthetic,
  * but a file descriptor still exists.
- *
- * FIXME-WT-19094 Nothing outside unit tests sets the sync-on-checkpoint flag, so it may be
- * removable.
  */
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */
-#define WT_BLOCK_IN_MEMORY 0x1u          /* File has no backing file */
-#define WT_BLOCK_READONLY 0x2u           /* Underlying file was opened only for reading */
-#define WT_BLOCK_SYNC_ON_CHECKPOINT 0x4u /* fsync the handle after the next checkpoint */
-                                         /* AUTOMATIC FLAG VALUE GENERATION STOP 8 */
+#define WT_BLOCK_IN_MEMORY 0x1u /* File has no backing file */
+#define WT_BLOCK_READONLY 0x2u  /* Underlying file was opened only for reading */
+                                /* AUTOMATIC FLAG VALUE GENERATION STOP 8 */
     uint8_t flags;
 
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */
@@ -605,6 +601,17 @@ static_assert(sizeof(WT_BLOCK_DISAGG_HEADER) == WT_BLOCK_DISAGG_HEADER_WRITE_SIZ
  */
 #define WT_BLOCK_DISAGG_HEADER_DEBUG_EXTRA_SIZE 8
 #define WT_BLOCK_DISAGG_CHECKPOINT_BUFFER (1024)
+
+/*
+ * The largest block we will write to the page log, and so the largest page size that can be
+ * configured. The page log carries each block in a single message of at most 33MB (the page
+ * server's maximum message size), and the message holds more than the block, so keep headroom. Keep
+ * this below the page log's limit if that changes.
+ *
+ * The 64KB above 32MB leaves room for the headers, the cells and the history store record around a
+ * key and value of 32MB, such as the oplog entry for a document with a maximum-size _id.
+ */
+#define WT_BLOCK_DISAGG_MAX_WRITE_SIZE (32 * WT_MEGABYTE + 64 * WT_KILOBYTE)
 
 /*
  * WT_BLOCK_DISAGG_ADDRESS_COOKIE --

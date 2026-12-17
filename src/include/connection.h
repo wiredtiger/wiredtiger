@@ -113,39 +113,10 @@ struct __wt_background_compact {
 };
 
 /*
- * WT_LAYERED_TABLE_MANAGER_ENTRY --
- *      Structure containing information about a tracked layered table
- */
-struct __wt_layered_table_manager_entry {
-    uint32_t ingest_id;
-    uint32_t stable_id;
-
-    /* FIXME-WT-15865: Check whether all the strings contain duplicated content. */
-    const char *layered_uri;
-    const char *ingest_uri;
-    const char *stable_uri;
-};
-
-/*
  * WT_LAYERED_TABLE_MANAGER --
  *      Structure containing information related to running the layered table manager.
  */
 struct __wt_layered_table_manager {
-    bool init; /* Indicating the manager was initialized */
-
-    WT_SPINLOCK
-    layered_table_lock; /* Lock used for managing changes to global layered table state */
-
-    uint32_t open_layered_table_count;
-    /*
-     * This is a sparsely populated array of layered tables - each fileid in the system gets an
-     * entry in this table. A lookups checks for a valid manager entry at the unnamespaced file ID
-     * offset for the ingest constituent in a layered table. It's done that way so that we can
-     * cheaply check whether a log record belongs to a layered table and should be applied.
-     */
-    WT_LAYERED_TABLE_MANAGER_ENTRY **entries;
-    size_t entries_allocated_bytes;
-
     wt_shared bool leader; /* The node's disaggregated role, written on role reconfigure */
 };
 
@@ -218,7 +189,8 @@ struct __wt_disagg_metadata_op {
     uint64_t queued_time;    /* Clock reading when the operation was queued */
     uint64_t published_time; /* Clock reading when the operation was published */
 
-    TAILQ_ENTRY(__wt_disagg_metadata_op) q; /* Linked list of entries. */
+    TAILQ_ENTRY(__wt_disagg_metadata_op) q; /* Time-ordered queue linkage. */
+    WT_DISAGG_METADATA_OP *down;            /* Next entry in the table-name hash bucket. */
 };
 
 /*
@@ -282,6 +254,7 @@ struct __wt_page_delta_config {
  *     Checkpoint metadata structure for disaggregated storage.
  */
 typedef struct __wt_disagg_checkpoint_meta {
+    uint64_t complete_lsn; /* The LSN at which the checkpoint completed. */
     uint64_t metadata_lsn; /* The LSN of the metadata page. */
 
     bool has_metadata_checksum; /* Whether the metadata page checksum is present. */
@@ -316,11 +289,15 @@ struct __wt_repair {
  *      active.
  */
 struct __wt_disagg_deferred_ckpt {
-    uint64_t lsn;         /* Checkpoint metadata LSN */
-    uint64_t queued_time; /* Clock reading when the checkpoint was deferred */
-    char *meta;           /* Checkpoint metadata configuration */
+    uint64_t complete_lsn; /* LSN at which the checkpoint completed */
+    uint64_t lsn;          /* Checkpoint metadata LSN */
+    uint64_t queued_time;  /* Clock reading when the checkpoint was deferred */
+    char *meta;            /* Checkpoint metadata configuration */
     TAILQ_ENTRY(__wt_disagg_deferred_ckpt) q;
 };
+
+/* 16384 buckets keep the average chain near 15 entries for 250K active tables. */
+#define WT_DISAGG_QUEUE_HASH_BUCKETS 16384
 
 /*
  * WT_DISAGGREGATED_STORAGE --
@@ -333,6 +310,12 @@ struct __wt_disaggregated_storage {
     /* Updates are protected by the checkpoint lock. */
     char *last_checkpoint_root;             /* The root config of the last checkpoint. */
     uint32_t last_checkpoint_meta_checksum; /* The checksum of the last checkpoint metadata page. */
+    /*
+     * The LSN at which the last checkpoint completed, recorded when this node completes one or when
+     * the application installs one; zero if unknown. Distinct from the metadata page LSN kept in
+     * last_checkpoint_meta_lsn.
+     */
+    uint64_t last_checkpoint_lsn;
 
     wt_shared uint64_t last_checkpoint_meta_lsn; /* The LSN of the last checkpoint metadata. */
     wt_shared uint64_t last_materialized_lsn;    /* The LSN of the last materialized page. */
@@ -444,9 +427,15 @@ struct __wt_disaggregated_storage {
      */
     wt_shared uint64_t database_size;
 
-    /* To copy at the next checkpoint. */
+    /*
+     * To copy at the next checkpoint. Every entry in this queue is in exactly one bucket chain of
+     * the table-name index below; both structures are mutated only under
+     * shared_metadata_queue_lock, which callers take inside schema_lock.
+     */
     TAILQ_HEAD(__wt_disagg_shared_metadata_qh, __wt_disagg_metadata_op) shared_metadata_qh;
     WT_SPINLOCK shared_metadata_queue_lock;
+    WT_DISAGG_METADATA_OP **shared_metadata_hash; /* Bucket heads, indexed by name */
+    uint32_t shared_metadata_hash_slots;          /* Bucket count */
 
     /* Shared metadata queue statistics. */
     wt_shared uint64_t schema_awaiting_publish;
@@ -903,17 +892,16 @@ struct __wt_conn_debug {
 #define WT_CONN_DEBUG_CURSOR_REPOSITION 0x000100u
 #define WT_CONN_DEBUG_DISAGG_COMMIT_TS_OPTIONAL 0x000200u
 #define WT_CONN_DEBUG_DISAGG_SLOW_TRUNCATE_FOLLOWER 0x000400u
-#define WT_CONN_DEBUG_DISAGG_STEPDOWN_PREPARE 0x000800u
-#define WT_CONN_DEBUG_EVICTION_CKPT_TS_ORDERING 0x001000u
-#define WT_CONN_DEBUG_EVICT_AGGRESSIVE_MODE 0x002000u
-#define WT_CONN_DEBUG_REALLOC_EXACT 0x004000u
-#define WT_CONN_DEBUG_REALLOC_MALLOC 0x008000u
-#define WT_CONN_DEBUG_SLOW_CKPT 0x010000u
-#define WT_CONN_DEBUG_SLOW_TRUNCATE 0x020000u
-#define WT_CONN_DEBUG_STRESS_SKIPLIST 0x040000u
-#define WT_CONN_DEBUG_TABLE_LOGGING 0x080000u
-#define WT_CONN_DEBUG_TIMING_STRESS_FORCE 0x100000u
-#define WT_CONN_DEBUG_UPDATE_RESTORE_EVICT 0x200000u
+#define WT_CONN_DEBUG_EVICTION_CKPT_TS_ORDERING 0x000800u
+#define WT_CONN_DEBUG_EVICT_AGGRESSIVE_MODE 0x001000u
+#define WT_CONN_DEBUG_REALLOC_EXACT 0x002000u
+#define WT_CONN_DEBUG_REALLOC_MALLOC 0x004000u
+#define WT_CONN_DEBUG_SLOW_CKPT 0x008000u
+#define WT_CONN_DEBUG_SLOW_TRUNCATE 0x010000u
+#define WT_CONN_DEBUG_STRESS_SKIPLIST 0x020000u
+#define WT_CONN_DEBUG_TABLE_LOGGING 0x040000u
+#define WT_CONN_DEBUG_TIMING_STRESS_FORCE 0x080000u
+#define WT_CONN_DEBUG_UPDATE_RESTORE_EVICT 0x100000u
     /* AUTOMATIC FLAG VALUE GENERATION STOP 32 */
     uint32_t flags;
 
@@ -1205,6 +1193,13 @@ struct __wt_connection_impl {
     uint64_t gen_drain_timeout_ms; /* Maximum waiting time for a resource to drain in diagnostic
                                       mode before timing out */
 
+    /*
+     * Checkpoint history store pass generation. Only checkpoint advances it, and threads dirtying
+     * history store pages read it. It starts at zero and is only incremented, so a started pass
+     * never has a zero generation.
+     */
+    wt_shared uint64_t hs_pass_gen;
+
     wt_off_t data_extend_len; /* file_extend data length */
 
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */
@@ -1247,52 +1242,55 @@ struct __wt_connection_impl {
  * Variable with flags for which subsystems the diagnostic stress timing delays have been requested.
  */
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */
-#define WT_TIMING_STRESS_AGGRESSIVE_STASH_FREE 0x000000000001ull
-#define WT_TIMING_STRESS_AGGRESSIVE_SWEEP 0x000000000002ull
-#define WT_TIMING_STRESS_BACKUP_BLKMOD_DELAY 0x000000000004ull
-#define WT_TIMING_STRESS_BACKUP_RENAME 0x000000000008ull
-#define WT_TIMING_STRESS_CHECKPOINT_EVICT_PAGE 0x000000000010ull
-#define WT_TIMING_STRESS_CHECKPOINT_HANDLE 0x000000000020ull
-#define WT_TIMING_STRESS_CHECKPOINT_SLOW 0x000000000040ull
-#define WT_TIMING_STRESS_CHECKPOINT_STOP 0x000000000080ull
-#define WT_TIMING_STRESS_CLOSE_STRESS_LOG 0x000000000100ull
-#define WT_TIMING_STRESS_COMMIT_TRANSACTION_SLOW 0x000000000200ull
-#define WT_TIMING_STRESS_COMPACT_SLOW 0x000000000400ull
-#define WT_TIMING_STRESS_DISAGG_PICKUP_SKIP_SIGNAL 0x000000000800ull
-#define WT_TIMING_STRESS_DISAGG_ROLE_TRANSITION 0x000000001000ull
-#define WT_TIMING_STRESS_DISAGG_STABLE_DHANDLE_DELAY 0x000000002000ull
-#define WT_TIMING_STRESS_DISAGG_TRUNCATE_ENTRY_INSERT 0x000000004000ull
-#define WT_TIMING_STRESS_DROP_DEFERRED_HOLD 0x000000008000ull
-#define WT_TIMING_STRESS_EVICT_REPOSITION 0x000000010000ull
-#define WT_TIMING_STRESS_FAILPOINT_DISAGG_CHECKPOINT_APPLY 0x000000020000ull
-#define WT_TIMING_STRESS_FAILPOINT_DISAGG_CHECKPOINT_QUEUE_DRAIN 0x000000040000ull
-#define WT_TIMING_STRESS_FAILPOINT_EVICTION_SPLIT 0x000000080000ull
-#define WT_TIMING_STRESS_FAILPOINT_HISTORY_STORE_DELETE_KEY_FROM_TS 0x000000100000ull
-#define WT_TIMING_STRESS_FAILPOINT_PAGE_LOG_HANDLE_PUT 0x000000200000ull
-#define WT_TIMING_STRESS_FAILPOINT_REC_BEFORE_WRAPUP 0x000000400000ull
-#define WT_TIMING_STRESS_FAILPOINT_REC_SPLIT_WRITE 0x000000800000ull
-#define WT_TIMING_STRESS_HS_CHECKPOINT_DELAY 0x000001000000ull
-#define WT_TIMING_STRESS_HS_SEARCH 0x000002000000ull
-#define WT_TIMING_STRESS_HS_SWEEP 0x000004000000ull
-#define WT_TIMING_STRESS_LIVE_RESTORE_CLEAN_UP 0x000008000000ull
-#define WT_TIMING_STRESS_OPEN_INDEX_SLOW 0x000010000000ull
-#define WT_TIMING_STRESS_PREFETCH_1 0x000020000000ull
-#define WT_TIMING_STRESS_PREFETCH_2 0x000040000000ull
-#define WT_TIMING_STRESS_PREFETCH_3 0x000080000000ull
-#define WT_TIMING_STRESS_PREFIX_COMPARE 0x000100000000ull
-#define WT_TIMING_STRESS_PREPARE_CHECKPOINT_DELAY 0x000200000000ull
-#define WT_TIMING_STRESS_PREPARE_RESOLUTION_1 0x000400000000ull
-#define WT_TIMING_STRESS_PREPARE_RESOLUTION_2 0x000800000000ull
-#define WT_TIMING_STRESS_SESSION_ALTER_SLOW 0x001000000000ull
-#define WT_TIMING_STRESS_SLEEP_BEFORE_READ_OVERFLOW_ONPAGE 0x002000000000ull
-#define WT_TIMING_STRESS_SPLIT_1 0x004000000000ull
-#define WT_TIMING_STRESS_SPLIT_2 0x008000000000ull
-#define WT_TIMING_STRESS_SPLIT_3 0x010000000000ull
-#define WT_TIMING_STRESS_SPLIT_4 0x020000000000ull
-#define WT_TIMING_STRESS_SPLIT_5 0x040000000000ull
-#define WT_TIMING_STRESS_SPLIT_6 0x080000000000ull
-#define WT_TIMING_STRESS_SPLIT_7 0x100000000000ull
-#define WT_TIMING_STRESS_SPLIT_8 0x200000000000ull
+#define WT_TIMING_STRESS_AGGRESSIVE_STASH_FREE 0x0000000000001ull
+#define WT_TIMING_STRESS_AGGRESSIVE_SWEEP 0x0000000000002ull
+#define WT_TIMING_STRESS_BACKUP_BLKMOD_DELAY 0x0000000000004ull
+#define WT_TIMING_STRESS_BACKUP_RENAME 0x0000000000008ull
+#define WT_TIMING_STRESS_CHECKPOINT_EVICT_PAGE 0x0000000000010ull
+#define WT_TIMING_STRESS_CHECKPOINT_HANDLE 0x0000000000020ull
+#define WT_TIMING_STRESS_CHECKPOINT_SLOW 0x0000000000040ull
+#define WT_TIMING_STRESS_CHECKPOINT_STOP 0x0000000000080ull
+#define WT_TIMING_STRESS_CLOSE_STRESS_LOG 0x0000000000100ull
+#define WT_TIMING_STRESS_COMMIT_TRANSACTION_SLOW 0x0000000000200ull
+#define WT_TIMING_STRESS_COMPACT_SLOW 0x0000000000400ull
+#define WT_TIMING_STRESS_DISAGG_PICKUP_SKIP_SIGNAL 0x0000000000800ull
+#define WT_TIMING_STRESS_DISAGG_ROLE_TRANSITION 0x0000000001000ull
+#define WT_TIMING_STRESS_DISAGG_STABLE_DHANDLE_DELAY 0x0000000002000ull
+#define WT_TIMING_STRESS_DISAGG_TRUNCATE_ENTRY_INSERT 0x0000000004000ull
+#define WT_TIMING_STRESS_DROP_DEFERRED_HOLD 0x0000000008000ull
+#define WT_TIMING_STRESS_EVICT_REPOSITION 0x0000000010000ull
+#define WT_TIMING_STRESS_FAILPOINT_DISAGG_CHECKPOINT_APPLY 0x0000000020000ull
+#define WT_TIMING_STRESS_FAILPOINT_DISAGG_CHECKPOINT_QUEUE_DRAIN 0x0000000040000ull
+#define WT_TIMING_STRESS_FAILPOINT_EVICTION_SPLIT 0x0000000080000ull
+#define WT_TIMING_STRESS_FAILPOINT_HISTORY_STORE_DELETE_KEY_FROM_TS 0x0000000100000ull
+#define WT_TIMING_STRESS_FAILPOINT_PAGE_LOG_HANDLE_PUT 0x0000000200000ull
+#define WT_TIMING_STRESS_FAILPOINT_REC_BEFORE_WRAPUP 0x0000000400000ull
+#define WT_TIMING_STRESS_FAILPOINT_REC_SPLIT_WRITE 0x0000000800000ull
+#define WT_TIMING_STRESS_FAILPOINT_REVERSE_SPLIT_ALLOC 0x0000001000000ull
+#define WT_TIMING_STRESS_HS_CHECKPOINT_DELAY 0x0000002000000ull
+#define WT_TIMING_STRESS_HS_SEARCH 0x0000004000000ull
+#define WT_TIMING_STRESS_HS_SWEEP 0x0000008000000ull
+#define WT_TIMING_STRESS_LIVE_RESTORE_CLEAN_UP 0x0000010000000ull
+#define WT_TIMING_STRESS_LOG_NEWFILE_SLOW 0x0000020000000ull
+#define WT_TIMING_STRESS_OPEN_INDEX_SLOW 0x0000040000000ull
+#define WT_TIMING_STRESS_PREFETCH_1 0x0000080000000ull
+#define WT_TIMING_STRESS_PREFETCH_2 0x0000100000000ull
+#define WT_TIMING_STRESS_PREFETCH_3 0x0000200000000ull
+#define WT_TIMING_STRESS_PREFIX_COMPARE 0x0000400000000ull
+#define WT_TIMING_STRESS_PREPARE_CHECKPOINT_DELAY 0x0000800000000ull
+#define WT_TIMING_STRESS_PREPARE_RESOLUTION_1 0x0001000000000ull
+#define WT_TIMING_STRESS_PREPARE_RESOLUTION_2 0x0002000000000ull
+#define WT_TIMING_STRESS_SESSION_ALTER_SLOW 0x0004000000000ull
+#define WT_TIMING_STRESS_SLEEP_BEFORE_READ_OVERFLOW_ONPAGE 0x0008000000000ull
+#define WT_TIMING_STRESS_SPLIT_1 0x0010000000000ull
+#define WT_TIMING_STRESS_SPLIT_2 0x0020000000000ull
+#define WT_TIMING_STRESS_SPLIT_3 0x0040000000000ull
+#define WT_TIMING_STRESS_SPLIT_4 0x0080000000000ull
+#define WT_TIMING_STRESS_SPLIT_5 0x0100000000000ull
+#define WT_TIMING_STRESS_SPLIT_6 0x0200000000000ull
+#define WT_TIMING_STRESS_SPLIT_7 0x0400000000000ull
+#define WT_TIMING_STRESS_SPLIT_8 0x0800000000000ull
+#define WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY 0x1000000000000ull
     /* AUTOMATIC FLAG VALUE GENERATION STOP 64 */
     uint64_t timing_stress_flags;
 
@@ -1314,19 +1312,18 @@ struct __wt_connection_impl {
  * Server subsystem flags.
  */
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */
-#define WT_CONN_SERVER_CAPACITY 0x0001u
-#define WT_CONN_SERVER_CHECKPOINT 0x0002u
-#define WT_CONN_SERVER_CHECKPOINT_CLEANUP 0x0004u
-#define WT_CONN_SERVER_CHECKPOINT_RECONCILE_THREADS 0x0008u
-#define WT_CONN_SERVER_COMPACT 0x0010u
-#define WT_CONN_SERVER_DISAGG_PICKUP 0x0020u
-#define WT_CONN_SERVER_EVICTION 0x0040u
-#define WT_CONN_SERVER_LAYERED 0x0080u
-#define WT_CONN_SERVER_LOG 0x0100u
-#define WT_CONN_SERVER_PREFETCH 0x0200u
-#define WT_CONN_SERVER_RTS 0x0400u
-#define WT_CONN_SERVER_STATISTICS 0x0800u
-#define WT_CONN_SERVER_SWEEP 0x1000u
+#define WT_CONN_SERVER_CAPACITY 0x001u
+#define WT_CONN_SERVER_CHECKPOINT 0x002u
+#define WT_CONN_SERVER_CHECKPOINT_CLEANUP 0x004u
+#define WT_CONN_SERVER_CHECKPOINT_RECONCILE_THREADS 0x008u
+#define WT_CONN_SERVER_COMPACT 0x010u
+#define WT_CONN_SERVER_DISAGG_PICKUP 0x020u
+#define WT_CONN_SERVER_EVICTION 0x040u
+#define WT_CONN_SERVER_LOG 0x080u
+#define WT_CONN_SERVER_PREFETCH 0x100u
+#define WT_CONN_SERVER_RTS 0x200u
+#define WT_CONN_SERVER_STATISTICS 0x400u
+#define WT_CONN_SERVER_SWEEP 0x800u
     /* AUTOMATIC FLAG VALUE GENERATION STOP 32 */
     uint32_t server_flags;
 
