@@ -2459,8 +2459,6 @@ __clayered_next_raw_kv_batch_stable(
             __clayered_deleted_decode(session, &values[i], true);
         }
 
-    clayered->current_cursor = stable;
-
     WT_CURSOR *iface = &clayered->iface;
     WT_ITEM_SET(iface->key, keys == NULL ? stable->key : keys[nres - 1]);
     if (values == NULL) {
