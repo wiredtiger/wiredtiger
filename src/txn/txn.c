@@ -1690,6 +1690,29 @@ __txn_check_if_stable_has_moved_ahead_commit_ts(WT_SESSION_IMPL *session)
 }
 
 /*
+ * __txn_check_if_stable_has_moved_ahead_prepare_ts --
+ *     Check if the stable timestamp has moved ahead of the prepare timestamp. This is an
+ *     application error that can't be rolled back from once the transaction is marked prepared, so
+ *     panic.
+ */
+static int
+__txn_check_if_stable_has_moved_ahead_prepare_ts(WT_SESSION_IMPL *session)
+{
+    WT_TXN *txn;
+
+    txn = session->txn;
+
+    /* Rounding to the prepared timestamp permits preparing at or before stable. */
+    if (!F_ISSET(txn, WT_TXN_TS_ROUND_PREPARED) &&
+      __wt_get_stable_timestamp(session) >= txn->time_point.prepare_timestamp)
+        WT_RET_PANIC(session, WT_PANIC,
+          "the stable timestamp has moved ahead of the prepare timestamp while the transaction was "
+          "preparing");
+
+    return (0);
+}
+
+/*
  * __txn_stepdown_op_on_current_stable --
  *     Return whether an operation is on the current stable constituent of a layered table.
  */
@@ -2305,12 +2328,12 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
      * commit transaction.
      *
      * Rollback the updates of the transactions whose commit timestamp have moved ahead of the
-     * stable timestamp. Enter the commit generation for transactions whose commit timestamps are
-     * behind stable timestamp and let the checkpoint drain for the transactions that are currently
-     * committing to include in the checkpoint.
+     * stable timestamp. Enter the transaction ID release generation for transactions whose commit
+     * timestamps are behind stable timestamp and let the checkpoint drain for the transactions that
+     * are currently committing to include in the checkpoint.
      */
     if (!prepare) {
-        __wt_session_gen_enter(session, WT_GEN_TXN_COMMIT);
+        __wt_session_gen_enter(session, WT_GEN_RELEASING_TXN_ID);
         WT_ERR(__txn_check_if_stable_has_moved_ahead_commit_ts(session));
     }
 
@@ -2451,7 +2474,7 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
      * snapshots get refreshed. Stop holding back a checkpoint that waits for in-flight commits.
      */
     if (!prepare)
-        __wt_session_gen_leave(session, WT_GEN_TXN_COMMIT);
+        __wt_session_gen_leave(session, WT_GEN_RELEASING_TXN_ID);
 
     __txn_release(session);
 
@@ -2514,10 +2537,10 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
 
 err:
     /*
-     * Leave the commit generation in the error case.
+     * Leave the transaction ID release generation in the error case.
      */
     if (!prepare)
-        __wt_session_gen_leave(session, WT_GEN_TXN_COMMIT);
+        __wt_session_gen_leave(session, WT_GEN_RELEASING_TXN_ID);
 
     if (cursor != NULL)
         WT_TRET(cursor->close(cursor));
@@ -2551,6 +2574,7 @@ err:
 int
 __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
 {
+    WT_DECL_RET;
     WT_TXN *txn;
     WT_TXN_OP *op;
     WT_UPDATE *tmp, *upd;
@@ -2706,15 +2730,31 @@ __wt_txn_prepare(WT_SESSION_IMPL *session, const char *cfg[])
     F_SET(session->txn, WT_TXN_PREPARE);
 
     /*
+     * A checkpoint can miss the prepared updates if the stable timestamp moves ahead of the prepare
+     * timestamp after the timestamp validity check. Enter the transaction ID release generation so
+     * a checkpoint that starts from here on waits for the prepared updates to become visible. The
+     * application must not have moved the stable timestamp ahead before this point.
+     */
+    __wt_session_gen_enter(session, WT_GEN_RELEASING_TXN_ID);
+    if ((ret = __txn_check_if_stable_has_moved_ahead_prepare_ts(session)) != 0) {
+        __wt_session_gen_leave(session, WT_GEN_RELEASING_TXN_ID);
+        return (ret);
+    }
+
+    /*
      * Clear the transaction's ID from the global table, to facilitate prepared data visibility, but
      * not from local transaction structure.
      */
+    __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
     if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_ID))
         __txn_remove_from_global_table(session);
     __wt_timing_stress(session, WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY, NULL);
 
     /* New snapshots now see the prepared updates, so cached snapshots have to be refreshed. */
     __wt_gen_next(session, WT_GEN_HAS_SNAPSHOT, NULL);
+
+    /* The prepared updates are visible to new snapshots: stop holding back a waiting checkpoint. */
+    __wt_session_gen_leave(session, WT_GEN_RELEASING_TXN_ID);
 
     /*
      * Resolving prepared updates is expensive. Sort prepared modifications so all updates for each

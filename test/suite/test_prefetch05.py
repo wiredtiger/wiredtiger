@@ -39,12 +39,16 @@ prefetch_cfgs = [
     ('unavailable', dict(prefetch_cfg='available=false,default=false', prefetched=False)),
 ]
 
+# The verify reads the btree itself and the prefetch queue is drained by a background thread
+# racing with it, so whether the queued pages are read by prefetch or by the verify is not
+# deterministic. Assert on the queueing, which happens synchronously during the startup scan.
 def check_startup_prefetch(test):
     if test.prefetched:
-        test.assertStatGreaterSoon(stat.conn.prefetch_pages_read, 0)
+        test.assertGreater(test.get_stat(stat.conn.prefetch_attempts), 0)
+        test.assertGreater(test.get_stat(stat.conn.prefetch_pages_queued), 0)
     else:
-        test.assertEqual(test.get_stat(stat.conn.prefetch_pages_read), 0)
         test.assertEqual(test.get_stat(stat.conn.prefetch_attempts), 0)
+        test.assertEqual(test.get_stat(stat.conn.prefetch_pages_read), 0)
 
 class test_prefetch05(wttest.WiredTigerTestCase):
     test_name = __qualname__

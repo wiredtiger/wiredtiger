@@ -249,6 +249,7 @@ typedef struct {
 
     bool backward_compatible;      /* Backward compatibility testing */
     bool configured;               /* Configuration completed */
+    bool load_done;                /* Initial load completed */
     wt_shared bool expect_failure; /* We expect a failure */
     bool reopen;                   /* Reopen an existing database */
     bool workers_finished;         /* Operations completed */
@@ -590,6 +591,7 @@ void wts_create_database(void);
 void wts_create_home(void);
 void wts_dump(const char *, bool);
 void wts_load(void);
+void wts_load_done_stress(void);
 void wts_open(const char *, WT_CONNECTION **, bool);
 void wts_read_scan(TABLE *, void *);
 void wts_reopen(void);
