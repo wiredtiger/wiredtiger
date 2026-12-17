@@ -356,7 +356,6 @@ __wt_block_verify_addr(
      */
     WT_RET(__verify_ckptfrag_add(session, block, offset, size));
     WT_STAT_CONN_INCR(session, verify_block_addresses);
-    WT_STAT_CONN_INCRV(session, verify_bytes, size);
 
     return (0);
 }

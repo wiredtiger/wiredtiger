@@ -287,7 +287,6 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
         }
 
         WT_TIME_WINDOW_COPY(&chain.newest_tw, hs_tw);
-        WT_STAT_CONN_INCRV(session, verify_bytes, key.size);
     }
     WT_ERR_NOTFOUND_OK(ret, true);
 
