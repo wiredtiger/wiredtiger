@@ -734,7 +734,9 @@ config_cache(void)
     if (config_explicit(NULL, "cache")) {
         if (GV(CACHE) < 2048) {
             config_off(NULL, "preserve_prepared");
-            config_off(NULL, "precise_checkpoint");
+            /* Disaggregated storage can't run without precise checkpoint. */
+            if (!g.disagg_storage_config)
+                config_off(NULL, "precise_checkpoint");
         }
         if (config_explicit(NULL, "cache.minimum") && GV(CACHE) < GV(CACHE_MINIMUM))
             testutil_die(EINVAL, "minimum cache set larger than cache (%" PRIu32 " > %" PRIu32 ")",
@@ -828,7 +830,10 @@ dirty_eviction_config:
         config_single(NULL, "cache.eviction_updates_trigger=95", false);
     }
 
-    if (GV(PRECISE_CHECKPOINT) && GV(CACHE) < PRECISE_CHECKPOINT_MIN_CACHE) {
+    /* An explicit small cache is kept, as it is for runs where precise checkpoint can be turned
+     * off. */
+    if (GV(PRECISE_CHECKPOINT) && GV(CACHE) < PRECISE_CHECKPOINT_MIN_CACHE &&
+      !(config_explicit(NULL, "cache") && GV(CACHE) < 2048)) {
         WARN("Setting cache to minimum of %" PRIu32 "MB due to precise_checkpoint",
           PRECISE_CHECKPOINT_MIN_CACHE);
         testutil_snprintf(buf, sizeof(buf), "cache=%" PRIu32, PRECISE_CHECKPOINT_MIN_CACHE);
@@ -1540,6 +1545,17 @@ config_disagg_storage(void)
     /* Disaggregated storage requires timestamps. */
     config_off(NULL, "transaction.implicit");
     config_single(NULL, "transaction.timestamps=on", true);
+
+    /*
+     * Disaggregated storage always runs with precise checkpoint, the connection configuration turns
+     * it on regardless of this setting, so keep the configuration in step with it. An in-memory
+     * database ignores precise checkpoint.
+     */
+    if (!GV(RUNS_IN_MEMORY)) {
+        if (config_explicit(NULL, "precise_checkpoint") && !GV(PRECISE_CHECKPOINT))
+            WARN("%s", "turning on precise_checkpoint to work with disaggregated storage");
+        config_single(NULL, "precise_checkpoint=on", true);
+    }
 
     /* It makes sense to do checkpoints. */
     if (!config_explicit(NULL, "checkpoint"))

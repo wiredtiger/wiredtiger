@@ -671,13 +671,12 @@ create_object(TABLE *table, void *arg)
 
 /*
  * precise_checkpoint_init --
- *     If precise checkpoint is enabled, do some extra initialization of a connection. Disaggregated
- *     storage always enables it.
+ *     If precise checkpoint is enabled, do some extra initialization of a connection.
  */
 static void
 precise_checkpoint_init(void)
 {
-    if (!g.disagg_storage_config && !GV(PRECISE_CHECKPOINT))
+    if (!GV(PRECISE_CHECKPOINT))
         return;
 
     WT_SESSION *session;
