@@ -43,7 +43,7 @@ static int
 __checkpoint_name_ok(WT_SESSION_IMPL *session, const char *name, size_t len, bool allow_all)
 {
     /* Check for characters we don't want to see in a metadata file. */
-    WT_RET(__wt_name_check(session, name, len, true));
+    WT_RET(__wt_name_check(session, name, len, false, true));
 
     /*
      * The internal checkpoint name is special, applications aren't allowed to use it. Be aggressive
@@ -1088,12 +1088,13 @@ __checkpoint_prepare(WT_SESSION_IMPL *session, bool *trackingp)
 
     /* Bring all entries in the disaggregated schema operations queue to this checkpoint. */
     __wt_spin_lock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
-    TAILQ_FOREACH (entry, &conn->disaggregated_storage.shared_metadata_qh, q)
+    for (entry = __wt_disagg_shared_metadata_queue_first(session); entry != NULL;
+      entry = __wt_disagg_shared_metadata_queue_next(entry))
         entry->deferred = false;
     __wt_spin_unlock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
-    /* Wait for the commit generation to drain before bumping the snapshot. */
-    __wt_gen_next_drain(session, WT_GEN_TXN_COMMIT);
+    /* Wait for the transaction ID release generation to drain before bumping the snapshot. */
+    __wt_gen_next_drain(session, WT_GEN_RELEASING_TXN_ID);
 
     /*
      * Refresh our snapshot here, doing so prevents us from racing with the stable timestamp moving
@@ -1972,7 +1973,7 @@ __checkpoint_db_internal(WT_SESSION_IMPL *session, const char *cfg[])
 
     if ((ret = __wti_checkpoint_parallel_commit(session)) != 0)
         WT_ERR_PANIC(session, ret, "Checkpoint worker transaction commit failed");
-    if ((ret = __wt_txn_commit(session, NULL)) != 0)
+    if ((ret = __wt_txn_commit(session, NULL, WT_TS_NONE)) != 0)
         WT_ERR_PANIC(session, ret, "Checkpoint transaction commit failed");
 
     /* Clear the checkpoint flag, as it governs the checkpoint transaction above. */
@@ -2102,7 +2103,7 @@ err:
          */
         WT_DHANDLE_CLEAR(session);
         WT_STAT_CONN_SET(session, checkpoint_state, WTI_CHECKPOINT_STATE_ROLLBACK);
-        WT_TRET_MSG(session, __wt_txn_rollback(session, NULL, false), "%s",
+        WT_TRET_MSG(session, __wt_txn_rollback(session, NULL, false, WT_TS_NONE), "%s",
           "Checkpoint transaction rollback failed");
     }
 
@@ -2121,6 +2122,12 @@ err:
     WT_TRET(__checkpoint_disagg_advance(session, ckpt_tmp_ts, !failed && ret == 0));
 
     WT_TRET(__checkpoint_teardown(session, failed, saved_isolation));
+
+    /* The history store handles are acquired outside the checkpoint handle list. */
+    if (hs_dhandle != NULL)
+        WT_WITH_DHANDLE(session, hs_dhandle, WT_TRET(__wt_session_release_dhandle(session)));
+    if (hs_dhandle_shared != NULL)
+        WT_WITH_DHANDLE(session, hs_dhandle_shared, WT_TRET(__wt_session_release_dhandle(session)));
 
     return (ret);
 }

@@ -18,16 +18,18 @@
 #define WT_READ_NO_SPLIT 0x00010u
 #define WT_READ_NO_WAIT 0x00020u
 #define WT_READ_PREFETCH 0x00040u
-#define WT_READ_PREV 0x00080u
-#define WT_READ_RESTART_OK 0x00100u
-#define WT_READ_SEE_DELETED 0x00200u
-#define WT_READ_SIZE_STAT 0x00400u
-#define WT_READ_SKIP_CORRUPT 0x00800u
-#define WT_READ_SKIP_DELETED 0x01000u
-#define WT_READ_SKIP_INTL 0x02000u
-#define WT_READ_TRUNCATE 0x04000u
-#define WT_READ_VISIBLE_ALL 0x08000u
-#define WT_READ_WONT_NEED 0x10000u
+#define WT_READ_PREFETCH_DISABLED 0x00080u /* Pre-fetch disabled by the cursor */
+#define WT_READ_PREFETCH_ENABLED 0x00100u  /* Pre-fetch enabled by the cursor */
+#define WT_READ_PREV 0x00200u
+#define WT_READ_RESTART_OK 0x00400u
+#define WT_READ_SEE_DELETED 0x00800u
+#define WT_READ_SIZE_STAT 0x01000u
+#define WT_READ_SKIP_CORRUPT 0x02000u
+#define WT_READ_SKIP_DELETED 0x04000u
+#define WT_READ_SKIP_INTL 0x08000u
+#define WT_READ_TRUNCATE 0x10000u
+#define WT_READ_VISIBLE_ALL 0x20000u
+#define WT_READ_WONT_NEED 0x40000u
 /* AUTOMATIC FLAG VALUE GENERATION STOP 32 */
 
 #define WT_READ_EVICT_WALK_FLAGS \
@@ -382,13 +384,30 @@ struct __wt_ovfl_track {
     size_t discard_allocated;
 };
 
+/* No history store checkpoint pass generation. */
+#define WT_HS_GEN_NONE 0
+
 /*
  * WT_PAGE_MODIFY --
  *	When a page is modified, there's additional information to maintain.
  */
 struct __wt_page_modify {
-    /* The first unwritten transaction ID (approximate). */
-    wt_shared uint64_t first_dirty_txn;
+    /*
+     * Recorded when the page goes from clean to dirty, so checkpoint can skip pages whose changes
+     * cannot be included. A tree only uses one of the two fields.
+     *
+     * Pages of trees other than the history store record the last_running (approximate). If that ID
+     * is larger than the checkpoint snapshot's maximum transaction ID, every change on the page is
+     * too new for the checkpoint, and the page can be skipped.
+     *
+     * For History store, checkpoint bumps the hs pass generation when history store pass starts
+     * after data store pass is completed. If a page's hs pass generation is equal to that
+     * generation, the page was first dirtied after the pass started, and the page can be skipped.
+     */
+    union {
+        wt_shared uint64_t txn;
+        wt_shared uint64_t hs_pass_gen;
+    } first_dirty;
 
     /* The transaction state as of the last eviction attempt, successful or not. */
     uint64_t rec_evict_attempt_pass_gen;

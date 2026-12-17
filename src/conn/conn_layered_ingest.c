@@ -272,6 +272,24 @@ __layered_reset_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const cha
 }
 
 /*
+ * __wt_layered_derive_ingest_uri --
+ *     Derive the ingest constituent URI from its stable counterpart.
+ */
+int
+__wt_layered_derive_ingest_uri(
+  WT_SESSION_IMPL *session, const char *stable_uri, WT_ITEM *ingest_uri)
+{
+    size_t prefix_len;
+    const char *stable_suffix;
+
+    stable_suffix = strstr(stable_uri, ".wt_stable");
+    WT_ASSERT_ALWAYS(
+      session, stable_suffix != NULL, "expected a stable constituent URI, got %s", stable_uri);
+    prefix_len = (size_t)(stable_suffix - stable_uri);
+    return (__wt_buf_fmt(session, ingest_uri, "%.*s.wt_ingest", (int)prefix_len, stable_uri));
+}
+
+/*
  * __layered_derive_stable_uri --
  *     Derive the stable constituent URI corresponding to an ingest constituent URI. The result is
  *     written into the caller's scratch buffer, which must already be allocated.
@@ -1361,13 +1379,8 @@ __layered_update_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const ch
         goto err;
     }
 
-    /*
-     * If we are setting a prune timestamp the first time, the previous checkpoint could still be in
-     * use, so start from it.
-     */
-    ckpt_inuse = layered_table->last_ckpt_inuse;
-    if (ckpt_inuse == 0)
-        ckpt_inuse = (last_ckpt > 1) ? last_ckpt - 1 : last_ckpt;
+    /* Start at the oldest checkpoint if no earlier pickup recorded a resume point. */
+    ckpt_inuse = WT_MAX(layered_table->last_ckpt_inuse, 1);
 
     /*
      * The pickup sets outdated on superseded checkpoint dhandles, then reads session_inuse below to
@@ -1481,59 +1494,45 @@ err:
 
 /*
  * __wti_layered_iterate_ingest_tables_for_gc_pruning --
- *     Iterate over all ingest tables and check whether their prune timestamps could be updated.
+ *     Iterate over all open layered tables and check whether their ingest tables' prune timestamps
+ *     could be updated.
  */
 int
 __wti_layered_iterate_ingest_tables_for_gc_pruning(
   WT_SESSION_IMPL *session, wt_timestamp_t checkpoint_timestamp)
 {
     WT_CONNECTION_IMPL *conn;
-    WT_DECL_ITEM(layered_table_uri_buf);
+    WT_DATA_HANDLE *dhandle;
     WT_DECL_ITEM(uri_at_checkpoint_buf);
     WT_DECL_RET;
-    WT_LAYERED_TABLE_MANAGER *manager;
-    WT_LAYERED_TABLE_MANAGER_ENTRY *entry;
-    size_t i;
 
     conn = S2C(session);
-    manager = &conn->layered_table_manager;
-    WT_RET(__wt_scr_alloc(session, 0, &layered_table_uri_buf));
     WT_RET(__wt_scr_alloc(session, 0, &uri_at_checkpoint_buf));
 
-    WT_ASSERT(session, manager->init);
+    /*
+     * Hold the handle list lock only to step, since updating a prune timestamp takes handle locks.
+     * The walk's reference keeps the current handle in the list while the lock is released.
+     */
+    for (dhandle = NULL;;) {
+        WT_WITH_HANDLE_LIST_READ_LOCK(session, WT_DHANDLE_NEXT(session, dhandle, &conn->dhqh, q));
+        if (dhandle == NULL)
+            break;
 
-    __wt_spin_lock(session, &manager->layered_table_lock);
-    for (i = 0; i < manager->open_layered_table_count; i++) {
-        if ((entry = manager->entries[i]) == NULL)
+        if (dhandle->type != WT_DHANDLE_TYPE_LAYERED || !F_ISSET(dhandle, WT_DHANDLE_OPEN) ||
+          F_ISSET(dhandle, WT_DHANDLE_DEAD))
             continue;
-        ret = __wt_buf_setstr(session, layered_table_uri_buf, entry->layered_uri);
-
-        /*
-         * Unlock the mutex while handling a table since while updating the prune timestamp we get a
-         * dhandle lock which could cause a deadlock.
-         *
-         * Releasing the mutex may allow the table to grow, shrink or be modified during this
-         * operation. It's okay to prune an element twice in a loop (the second pruning will
-         * probably do nothing), or miss an element to prune (it will be visited next time).
-         */
-        __wt_spin_unlock(session, &manager->layered_table_lock);
-
-        /* Check the buffer-copy result here to avoid returning with the mutex held. */
-        WT_ERR(ret);
 
         WT_ERR(__layered_update_ingest_table_prune_timestamp(
-          session, layered_table_uri_buf->data, checkpoint_timestamp, uri_at_checkpoint_buf));
-
-        __wt_spin_lock(session, &manager->layered_table_lock);
+          session, dhandle->name, checkpoint_timestamp, uri_at_checkpoint_buf));
     }
-    __wt_spin_unlock(session, &manager->layered_table_lock);
 
 err:
+    if (dhandle != NULL)
+        WT_DHANDLE_RELEASE(dhandle);
     if (ret != 0)
         __wt_verbose_level(
           session, WT_VERB_LAYERED, WT_VERBOSE_ERROR, "GC ingest tables prune failed by: %d", ret);
 
-    __wt_scr_free(session, &layered_table_uri_buf);
     __wt_scr_free(session, &uri_at_checkpoint_buf);
     return (ret);
 }
