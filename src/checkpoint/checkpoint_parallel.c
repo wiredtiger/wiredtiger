@@ -195,9 +195,10 @@ __checkpoint_parallel_thread_run(WT_SESSION_IMPL *session, WT_THREAD *thread)
     WT_DECL_RET;
     uint64_t time_rec_start;
     uint32_t reconcile_flags;
-    bool signalled;
+    bool hs_cached, signalled;
 
     ckpt_threads = S2C(session)->ckpt_reconcile_threads;
+    hs_cached = false;
 
     /* Mark the session as a checkpoint worker session. */
     F_SET(session, WT_SESSION_CHECKPOINT);
@@ -237,9 +238,14 @@ __checkpoint_parallel_thread_run(WT_SESSION_IMPL *session, WT_THREAD *thread)
          * while holding the page lock, and taking the handle list lock for that open can deadlock
          * with a thread waiting for exclusive access to a handle (that thread holds the handle list
          * write lock and waits on eviction to drain). Eviction threads do the same before starting
-         * work.
+         * work. Once is enough: the session keeps the cached dhandle referenced until the sweep
+         * server discards it, which it cannot do while in use. Cache on the first entry rather than
+         * at thread start: the history store may not exist yet when the connection opens.
          */
-        WT_ERR(__wt_curhs_cache(session));
+        if (!hs_cached) {
+            WT_ERR(__wt_curhs_cache(session));
+            hs_cached = true;
+        }
         WT_WITH_DHANDLE(session, entry->dhandle,
           ret = __wt_reconcile(session, entry->ref, NULL, reconcile_flags, NULL));
 
