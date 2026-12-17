@@ -29,11 +29,11 @@
 #include "format.h"
 
 /*
- * __timestamp_minimum_committed --
+ * timestamp_minimum_committed_int --
  *     Return the timestamp lesser than the minimum of in-use committed timestamps.
  */
 static wt_timestamp_t
-__timestamp_minimum_committed(bool stepdown)
+timestamp_minimum_committed_int(bool stepdown)
 {
     TINFO **tlp;
     wt_timestamp_t commit_ts, ts;
@@ -80,7 +80,7 @@ __timestamp_minimum_committed(bool stepdown)
 wt_timestamp_t
 timestamp_minimum_committed(void)
 {
-    return (__timestamp_minimum_committed(false));
+    return (timestamp_minimum_committed_int(false));
 }
 
 /*
@@ -93,7 +93,7 @@ timestamp_minimum_committed_for_stepdown(void)
     wt_timestamp_t ts;
 
     testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    ts = __timestamp_minimum_committed(true);
+    ts = timestamp_minimum_committed_int(true);
     testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     return (ts);
 }

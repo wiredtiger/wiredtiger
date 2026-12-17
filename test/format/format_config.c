@@ -468,11 +468,11 @@ config_table(TABLE *table, void *arg)
 }
 
 /*
- * __config_stepdown_prepare_table --
+ * config_stepdown_prepare_table --
  *     Reject prepares spanning the step-down if any workload table cannot participate.
  */
 static void
-__config_stepdown_prepare_table(TABLE *table, void *arg)
+config_stepdown_prepare_table(TABLE *table, void *arg)
 {
     (void)arg;
     if (table->type != ROW || !DATASOURCE(table, "layered"))
@@ -560,7 +560,7 @@ config_run(void)
     g.stepdown_prepare_enabled =
       GV(OPS_PREPARE) && GV(DISAGG_STEPDOWN_ASYNC) && disagg_is_mode_switch();
     if (g.stepdown_prepare_enabled)
-        tables_apply(__config_stepdown_prepare_table, NULL);
+        tables_apply(config_stepdown_prepare_table, NULL);
 
     config_random_generators_before_run();
 }

@@ -31,11 +31,11 @@
 #define FORMAT_PREPARE_TIMEOUT 120
 
 /*
- * __read_op_retry --
+ * read_op_retry --
  *     Wait for a prepare conflict, unless the worker has written and must drain for a step-down.
  */
 static inline bool
-__read_op_retry(TINFO *tinfo, const char *name, uint64_t *startp)
+read_op_retry(TINFO *tinfo, const char *name, uint64_t *startp)
 {
     uint64_t now;
 
@@ -92,22 +92,22 @@ read_op_internal(WT_CURSOR *cursor, read_operation op, int *exactp, TINFO *tinfo
     switch (op) {
     case NEXT:
         while ((ret = cursor->next(cursor)) == WT_PREPARE_CONFLICT)
-            if (!__read_op_retry(tinfo, "WT_CURSOR.next", &start))
+            if (!read_op_retry(tinfo, "WT_CURSOR.next", &start))
                 return (WT_ROLLBACK);
         break;
     case PREV:
         while ((ret = cursor->prev(cursor)) == WT_PREPARE_CONFLICT)
-            if (!__read_op_retry(tinfo, "WT_CURSOR.prev", &start))
+            if (!read_op_retry(tinfo, "WT_CURSOR.prev", &start))
                 return (WT_ROLLBACK);
         break;
     case SEARCH:
         while ((ret = cursor->search(cursor)) == WT_PREPARE_CONFLICT)
-            if (!__read_op_retry(tinfo, "WT_CURSOR.search", &start))
+            if (!read_op_retry(tinfo, "WT_CURSOR.search", &start))
                 return (WT_ROLLBACK);
         break;
     case SEARCH_NEAR:
         while ((ret = cursor->search_near(cursor, exactp)) == WT_PREPARE_CONFLICT)
-            if (!__read_op_retry(tinfo, "WT_CURSOR.search_near", &start))
+            if (!read_op_retry(tinfo, "WT_CURSOR.search_near", &start))
                 return (WT_ROLLBACK);
         break;
     }

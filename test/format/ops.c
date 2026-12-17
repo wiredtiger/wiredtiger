@@ -731,7 +731,8 @@ next_timestamp(WT_SESSION *session)
 static void
 txn_wrote_set(TINFO *tinfo)
 {
-    if (!g.stepdown_prepare_enabled || tinfo->txn_wrote)
+    /* The write pause and the drain of every async step-down depend on this, eligible or not. */
+    if (!GV(DISAGG_STEPDOWN_ASYNC) || tinfo->txn_wrote)
         return;
     testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
     tinfo->txn_wrote = true;

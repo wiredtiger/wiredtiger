@@ -261,8 +261,8 @@ stepdown_workers_drained(wt_timestamp_t step_down_ts)
  * stepdown_writers_paused --
  *     Return true once every worker has acknowledged the write pause. An acknowledgment is only
  *     published with no transaction in flight, so once all workers have acknowledged, no write is
- *     in progress and none can start until the pause is lifted. A worker holding a prepare across
- *     the step-down cannot resume until the pause lifts, so it counts as acknowledged.
+ *     in progress and none can start until the pause is lifted. A worker holding a prepare until
+ *     the role change cannot resume until the pause lifts, so it counts as acknowledged.
  */
 static bool
 stepdown_writers_paused(void)
@@ -330,9 +330,14 @@ disagg_stepdown_hold_prepared(TINFO *tinfo)
      * the leader, or once the role change is done; one taken after it can only do the latter.
      */
     until_role_change = g.stepdown_ts != 0 || mmrand(&tinfo->data_rnd, 1, 2) == 1;
+    /*
+     * Only a holder waiting for the role change is excluded from the drain and counted as paused. A
+     * holder releasing at the timestamp resolves before the pause and is waited for like any
+     * writer.
+     */
     if (hold) {
         ++g.stepdown_held_count;
-        tinfo->stepdown_held = true;
+        tinfo->stepdown_held = until_role_change;
     }
     testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     if (!hold)

@@ -326,7 +326,7 @@ typedef struct {
     wt_timestamp_t stepdown_ts;    /* Step-down timestamp once set, else zero */
     u_int stepdown_held_count;     /* Prepares held so far during this step-down */
 
-    /* Pause worker writes for the step-down checkpoint and role transition. */
+    /* Pause worker writes for the step-down reconfiguration. */
     volatile bool stepdown_pause_writes;
 
     volatile bool checkpoint_quit; /* Signal checkpoint thread to stop before workers finish. */
