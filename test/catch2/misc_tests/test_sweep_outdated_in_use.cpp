@@ -6,8 +6,6 @@
  * See the file LICENSE for redistribution information.
  */
 
-#ifndef _WIN32
-
 #include <catch2/catch.hpp>
 
 #include "wiredtiger.h"
@@ -41,8 +39,7 @@ sweep_close(WT_SESSION_IMPL *sweep_session, WT_DATA_HANDLE *dhandle)
 TEST_CASE("Sweep keeps a dirty outdated disagg tree that an open transaction references",
   "[sweep][sweep_outdated_in_use]")
 {
-    utils::wiredtiger_cleanup(HOME);
-    testutil_system("mkdir -p %s", HOME.c_str());
+    testutil_recreate_dir(HOME.c_str());
 
     connection_wrapper conn_wrap(HOME, layered_disagg_build_cfg("leader").c_str());
     WT_SESSION *session = (WT_SESSION *)conn_wrap.create_session();
@@ -53,6 +50,7 @@ TEST_CASE("Sweep keeps a dirty outdated disagg tree that an open transaction ref
 
     /* Leave a transaction open with an update on the live stable tree, and close its cursor. */
     WT_CURSOR *cursor;
+    REQUIRE(session->reconfigure(session, "debug=(allow_internal_access=true)") == 0);
     REQUIRE(session->open_cursor(session, STABLE_URI.c_str(), nullptr, nullptr, &cursor) == 0);
     WT_DATA_HANDLE *dhandle = ((WT_CURSOR_BTREE *)cursor)->dhandle;
     WT_BTREE *btree = (WT_BTREE *)dhandle->handle;
@@ -86,5 +84,3 @@ TEST_CASE("Sweep keeps a dirty outdated disagg tree that an open transaction ref
         CHECK(F_ISSET(dhandle, WT_DHANDLE_DEAD));
     }
 }
-
-#endif /* !_WIN32 */

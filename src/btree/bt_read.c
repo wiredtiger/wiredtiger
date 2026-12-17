@@ -682,9 +682,21 @@ read:
 
                 /* Waiting on another thread's read, stall. */
                 WT_STAT_CONN_INCR(session, page_read_blocked);
-            } else
+            } else {
+
+                if (!F_ISSET(session, WT_SESSION_INTERNAL)) {
+                    WT_EVENT_HANDLER *event_handler = session->event_handler;
+                    if (event_handler->handle_general != NULL &&
+                      event_handler->handle_general(event_handler, &S2C(session)->iface,
+                        &session->iface, WT_EVENT_INTERRUPT_EVICTION, NULL) != 0) {
+                        WT_STAT_CONN_INCR(session, eviction_page_locked_interrupted);
+                        return (WT_ROLLBACK);
+                    }
+                }
+
                 /* Waiting on eviction, stall. */
                 WT_STAT_CONN_INCR(session, page_locked_blocked);
+            }
 
             stalled = true;
             break;
@@ -800,11 +812,8 @@ skip_evict:
             WT_ASSERT(session, page != NULL);
 
             /*
-             * Keep track of whether a session is reading leaf pages into the cache. This allows for
-             * the session to decide whether pre-fetch would be helpful. It might not work if a
-             * session has multiple cursors on different tables open, since the operations on
-             * different tables get in the way of the heuristic. That isn't super likely - this is
-             * to catch traversals through a btree, not complex multi-table user transactions.
+             * Only walks with no cursor, such as verify, use this count. Page-in cannot tell which
+             * cursor a read is for, so cursors keep their own count in the tree walk instead.
              */
             if (!LF_ISSET(WT_READ_PREFETCH) && F_ISSET(ref, WT_REF_FLAG_LEAF)) {
                 /*

@@ -1244,14 +1244,6 @@ err:
     WT_TRET(__wt_checkpoint_cleanup_destroy(session));
     WT_TRET(__wt_checkpoint_server_destroy(session));
 
-    /*
-     * Shut down the layered table manager thread, ideally this would be taken care of in connection
-     * close below, but it needs to precede global transaction state shutdown, so do it here as
-     * well. It needs to happen after we destroy the sweep server. Otherwise, the sweep server may
-     * see a freed layered table manager.
-     */
-    WT_TRET(__wti_layered_table_manager_destroy(session));
-
     /* Perform a final checkpoint and shut down the global transaction state. */
     WT_TRET(__wt_txn_global_shutdown(session, cfg));
 
@@ -1590,7 +1582,10 @@ __conn_startup_cleanup_and_verify(WT_CONNECTION_IMPL *conn, bool verify_meta)
 
     if (verify_meta) {
         /* Database verification must happen as the first step before any potential changes. */
+        uint64_t time_start = __wt_clock(session);
         WT_ERR(__wt_verify_disagg_database_size(session));
+        uint64_t time_stop = __wt_clock(session);
+        WT_STAT_CONN_INCRV(session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
 
         if (__wt_conn_is_disagg(session)) {
             WT_SESSION *wt_session = &session->iface;
