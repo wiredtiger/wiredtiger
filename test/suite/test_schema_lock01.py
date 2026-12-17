@@ -207,8 +207,10 @@ class test_schema_lock01(wttest.WiredTigerTestCase):
         self.assertGreater(self.schema_ops, 0, 'seed %d' % self.seed)
         if self.checkpoint_thread:
             self.assertGreater(self.checkpoints, 0, 'seed %d' % self.seed)
-        self.assertGreater(
-            self.get_stat(stat.conn.lock_schema_write_count), write_base, 'seed %d' % self.seed)
+        # The pthread read/write lock used under TSan does not collect lock statistics.
+        if os.environ.get("TESTUTIL_TSAN") != "1":
+            self.assertGreater(self.get_stat(stat.conn.lock_schema_write_count), write_base,
+                'seed %d' % self.seed)
 
         for t in range(self.ntables):
             c = self.session.open_cursor(self.stable_uri(t))
