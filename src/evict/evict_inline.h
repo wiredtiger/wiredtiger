@@ -1044,14 +1044,13 @@ __evict_is_follower(WT_SESSION_IMPL *session)
 /*
  * __evict_update_empty_walks --
  *     A follower may need a newer checkpoint to reclaim ingest pages, even under dirty or update
- *     pressure. Keep trying when the cache itself is full or urgent work is pending. Count one past
- *     the threshold to distinguish the first short wait from subsequent adaptive waits.
+ *     pressure. Count only ordinary queue admissions; urgent pages are serviced separately. Count
+ *     one past the threshold to distinguish the first short wait from subsequent adaptive waits.
  */
 static WT_INLINE void
 __evict_update_empty_walks(WT_EVICT *evict, bool follower, bool empty)
 {
-    if (!empty || !follower || F_ISSET(evict, WT_EVICT_CACHE_CLEAN_HARD) ||
-      !__evict_queue_empty(evict->evict_urgent_queue, false))
+    if (!empty || !follower || F_ISSET(evict, WT_EVICT_CACHE_CLEAN_HARD))
         evict->empty_walks = 0;
     else if (evict->empty_walks <= WTI_EVICT_EMPTY_WALKS)
         ++evict->empty_walks;

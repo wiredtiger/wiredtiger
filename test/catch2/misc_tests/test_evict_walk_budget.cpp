@@ -23,15 +23,15 @@ TEST_CASE("Only consecutive empty follower walks delay eviction", "[evict_walk_b
         __evict_update_empty_walks(&evict, true, true);
         REQUIRE(evict.empty_walks < WTI_EVICT_EMPTY_WALKS);
     }
+    /* An urgent page does not interrupt the streak of empty ordinary walks. */
+    urgent.evict_queue = urgent.evict_current = &entry;
+    urgent.evict_candidates = 1;
     __evict_update_empty_walks(&evict, true, true);
     REQUIRE(evict.empty_walks == WTI_EVICT_EMPTY_WALKS);
 
-    SECTION("Continue waiting after another empty walk")
-    {
-        __evict_update_empty_walks(&evict, true, true);
-        REQUIRE(evict.empty_walks > WTI_EVICT_EMPTY_WALKS);
-        return;
-    }
+    __evict_update_empty_walks(&evict, true, true);
+    REQUIRE(evict.empty_walks > WTI_EVICT_EMPTY_WALKS);
+
     SECTION("Productive or incomplete walk")
     {
         __evict_update_empty_walks(&evict, true, false);
@@ -43,12 +43,6 @@ TEST_CASE("Only consecutive empty follower walks delay eviction", "[evict_walk_b
     SECTION("Total cache pressure")
     {
         evict.flags |= WT_EVICT_CACHE_CLEAN_HARD;
-        __evict_update_empty_walks(&evict, true, true);
-    }
-    SECTION("Urgent page")
-    {
-        urgent.evict_queue = urgent.evict_current = &entry;
-        urgent.evict_candidates = 1;
         __evict_update_empty_walks(&evict, true, true);
     }
     REQUIRE(evict.empty_walks == 0);
