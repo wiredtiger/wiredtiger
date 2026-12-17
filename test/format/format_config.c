@@ -734,7 +734,7 @@ config_cache(void)
     if (config_explicit(NULL, "cache")) {
         if (GV(CACHE) < 2048) {
             config_off(NULL, "preserve_prepared");
-            /* Disaggregated storage can't run without precise checkpoint. */
+            /* A small cache needs precise checkpoint off, which disaggregated storage can't do. */
             if (!g.disagg_storage_config)
                 config_off(NULL, "precise_checkpoint");
         }
