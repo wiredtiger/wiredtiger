@@ -164,6 +164,7 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
     int cmp;
     char ts_string[2][WT_TS_INT_STRING_SIZE];
     bool check_data_store;
+    uint64_t vrfy_keys_checked = 0;
 
     WT_CLEAR(key);
     WT_CLEAR(chain);
@@ -218,7 +219,7 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
         if (cmp != 0) {
             if (chain.open && per_key_checks) {
                 WT_ERR(__hs_verify_chain_close(session, ds_cbt, &chain, tmp));
-                WT_STAT_CONN_INCR(session, verify_hs_keys);
+                vrfy_keys_checked++;
             }
 
             /*
@@ -292,8 +293,9 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
 
     if (chain.open && per_key_checks) {
         WT_TRET(__hs_verify_chain_close(session, ds_cbt, &chain, tmp));
-        WT_STAT_CONN_INCR(session, verify_hs_keys);
+        vrfy_keys_checked++;
     }
+    WT_STAT_CONN_INCRV(session, verify_hs_keys, vrfy_keys_checked);
 
 err:
     F_CLR(&ds_cbt->iface, WT_CURSTD_IGNORE_TOMBSTONE);

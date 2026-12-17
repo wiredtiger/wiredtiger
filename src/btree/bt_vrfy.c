@@ -1307,7 +1307,7 @@ celltype_err:
                 WT_RET(__verify_row_int_key_order(session, page, child_ref, entry, vs));
                 time_stop = __wt_clock(session);
                 vrfy_key_order_time += WT_CLOCKDIFF_US(time_stop, time_start);
-                vrfy_keys_checked += 1;
+                vrfy_keys_checked++;
             }
 
             /* Unpack the address block and check timestamps */
