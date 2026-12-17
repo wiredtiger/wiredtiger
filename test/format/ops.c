@@ -977,8 +977,8 @@ mirror_check(TINFO *tinfo, iso_level_t iso_level, thread_op op, int *expect_retp
  *     Per-thread table operation.
  */
 static int
-table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pause_writes,
-  table_lock_state_t *lock_state)
+table_op(
+  TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, table_lock_state_t *lock_state)
 {
     WT_DECL_RET;
     WT_TXN *txn;
@@ -1048,9 +1048,13 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
          * can't be done at lower isolation levels). Reserving a row in an implicit transaction will
          * work, but doesn't make sense. Reserving a row before a read won't be useful but it's not
          * unexpected. A row cannot be reserved with ignore prepare.
+         *
+         * Reread the pause: a mirrored read runs this once per table in the same transaction, and a
+         * next/prev in an earlier pass may have waited out a step-down and acknowledged the pause.
          */
-        if (!pause_writes && intxn && iso_level == ISOLATION_SNAPSHOT &&
-          tinfo->ignore_prepare == false && mmrand(&tinfo->data_rnd, 0, 100) < GV(OPS_RESERVE)) {
+        if (!__wt_atomic_load_bool_v_acquire(&g.stepdown_pause_writes) && intxn &&
+          iso_level == ISOLATION_SNAPSHOT && tinfo->ignore_prepare == false &&
+          mmrand(&tinfo->data_rnd, 0, 100) < GV(OPS_RESERVE)) {
             if (disagg_is_mode_switch() && !GV(DEBUG_DISAGG_SLOW_TRUNCATE_FOLLOWER)) {
                 /* A reserve is an update, so acquire the shared lock before reserving. */
                 ret = lock_table_shared(tinfo->session, table, lock_state);
@@ -1738,7 +1742,7 @@ rollback_retry:
         expect_set = false;
         if (op == MODIFY && table->mirror) {
             tinfo->table = g.base_mirror;
-            ret = table_op(tinfo, intxn, iso_level, op, pause_writes, &lock_state);
+            ret = table_op(tinfo, intxn, iso_level, op, &lock_state);
             testutil_assert(ret == 0 || ret == WT_ROLLBACK);
 
             /*
@@ -1761,7 +1765,7 @@ rollback_retry:
         }
         if (ret == 0 && table != skip1) {
             tinfo->table = table;
-            ret = table_op(tinfo, intxn, iso_level, op, pause_writes, &lock_state);
+            ret = table_op(tinfo, intxn, iso_level, op, &lock_state);
             testutil_assert(ret == 0 || ret == WT_ROLLBACK);
             if (GV(RUNS_PREDICTABLE_REPLAY) && ret == WT_ROLLBACK)
                 goto rollback;
@@ -1785,7 +1789,7 @@ rollback_retry:
             for (i = 1; i <= ntables; ++i)
                 if (tables[i] != skip1 && tables[i] != skip2 && tables[i]->mirror) {
                     tinfo->table = tables[i];
-                    ret = table_op(tinfo, intxn, iso_level, op, pause_writes, &lock_state);
+                    ret = table_op(tinfo, intxn, iso_level, op, &lock_state);
                     testutil_assert(ret == 0 || ret == WT_ROLLBACK);
                     if (GV(RUNS_PREDICTABLE_REPLAY) && ret == WT_ROLLBACK)
                         goto rollback;
