@@ -210,7 +210,10 @@ functions:
         aws_key: ${aws_key}
         aws_secret: ${aws_secret}
         remote_path: wiredtiger/cache/vcpkg
+        # The cached is keyed on vcpkg version (setup_vcpkg.cmake) and vcpkg manifest (vcpkg.json).
+        # The cache should be invalidated if these inputs change.
         key_files: [wiredtiger/cmake/setup_vcpkg.cmake, wiredtiger/vcpkg.json]
+        # Separate binaries by distro ID, because they are incompatible across OS and architectures.
         key_expansions: ["${distro_id}"]
         preserve_symlinks: true
   "generate github token": &gen_github_token
