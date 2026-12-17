@@ -938,9 +938,14 @@ __evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)
       __wt_gen(session, WT_GEN_CHECKPOINT))
         return (false);
 
+    /* Only the diagnostic check in the lookup reads the buffer; this caller just tests for NULL. */
+#ifdef HAVE_DIAGNOSTIC
     WT_ENTER_GENERATION(session, WT_GEN_HAS_CKPT_SNAPSHOT);
+#endif
     published = __wt_ckpt_eviction_snap_current(session) != NULL;
+#ifdef HAVE_DIAGNOSTIC
     WT_LEAVE_GENERATION(session, WT_GEN_HAS_CKPT_SNAPSHOT);
+#endif
     return (published);
 }
 
