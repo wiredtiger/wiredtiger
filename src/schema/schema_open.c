@@ -679,7 +679,13 @@ __wt_schema_open_layered(WT_SESSION_IMPL *session)
      * these sub-handles into the connection.
      */
     WT_SAVE_DHANDLE(session, ret = __schema_open_layered_ingest(session, layered->ingest_uri));
-    WT_RET(ret);
+    if (ret != 0) {
+        __wt_free(session, layered->key_format);
+        __wt_free(session, layered->value_format);
+        __wt_free(session, layered->ingest_uri);
+        __wt_free(session, layered->stable_uri);
+        return (ret);
+    }
 
     /*
      * A create after the step-down timestamp skips the stable constituent, so mark the handle and
