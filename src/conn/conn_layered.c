@@ -272,26 +272,22 @@ err:
  *     shared metadata queue.
  */
 static bool
-__layered_create_has_following_remove(
-  WT_SESSION_IMPL *session, WT_CONNECTION_IMPL *conn, WT_DISAGG_METADATA_OP *create_entry)
+__layered_create_has_following_remove(WT_SESSION_IMPL *session, WT_DISAGG_METADATA_OP *create_entry)
 {
-    WT_DISAGG_METADATA_OP *tmp;
+    WT_DISAGG_METADATA_OP *entry;
 
-    WT_ASSERT_SPINLOCK_OWNED(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
+    WT_ASSERT_SPINLOCK_OWNED(
+      session, &S2C(session)->disaggregated_storage.shared_metadata_queue_lock);
 
-    tmp = TAILQ_NEXT(create_entry, q);
-    if (tmp == NULL)
-        return (false);
-
-    TAILQ_FOREACH_FROM(tmp, &conn->disaggregated_storage.shared_metadata_qh, q)
-    {
-        if (tmp->metadata_op == WT_SHARED_METADATA_REMOVE &&
-          strcmp(tmp->stable_uri, create_entry->stable_uri) == 0) {
+    for (entry = __wt_disagg_shared_metadata_queue_next(create_entry); entry != NULL;
+      entry = __wt_disagg_shared_metadata_queue_next(entry)) {
+        if (entry->metadata_op == WT_SHARED_METADATA_REMOVE &&
+          strcmp(entry->stable_uri, create_entry->stable_uri) == 0) {
             /*
              * Assert queue ordering: the REMOVE must be at the same or later epoch as the CREATE. A
              * REMOVE at an earlier epoch than the CREATE is a bug in the queue.
              */
-            WT_ASSERT(session, tmp->schema_epoch >= create_entry->schema_epoch);
+            WT_ASSERT(session, entry->schema_epoch >= create_entry->schema_epoch);
             return (true);
         }
     }
@@ -328,7 +324,8 @@ __layered_create_missing_stable_tables_helper(WT_SESSION_IMPL *session, uint64_t
 
     __wt_spin_lock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
-    TAILQ_FOREACH (entry, &conn->disaggregated_storage.shared_metadata_qh, q) {
+    for (entry = __wt_disagg_shared_metadata_queue_first(session); entry != NULL;
+      entry = __wt_disagg_shared_metadata_queue_next(entry)) {
 
         /*
          * Entries at or below the last checkpoint's epoch should have been pruned. When no
@@ -345,7 +342,7 @@ __layered_create_missing_stable_tables_helper(WT_SESSION_IMPL *session, uint64_t
         WT_ASSERT(session, WT_PREFIX_MATCH(entry->stable_uri, "file:"));
 
         /* Check if the table was dropped. */
-        if (__layered_create_has_following_remove(session, conn, entry)) {
+        if (__layered_create_has_following_remove(session, entry)) {
             __wt_verbose_level_multi(session, WT_VERB_SCHEMA_EPOCH_DISAGG, WT_VERBOSE_DEBUG_2,
               "Skip creating missing stable table \"%s\" with schema epoch %" PRIu64
               " from layered config \"%s\" since it is being dropped",
@@ -447,6 +444,277 @@ __disagg_shared_metadata_queue_free(WT_SESSION_IMPL *session, WT_DISAGG_METADATA
 }
 
 /*
+ * __disagg_queue_bucket --
+ *     Return the bucket index for a table name.
+ */
+static WT_INLINE uint64_t
+__disagg_queue_bucket(WT_DISAGGREGATED_STORAGE *disagg, const char *table_name)
+{
+    return (__wt_hash_city64(table_name, strlen(table_name)) % disagg->shared_metadata_hash_slots);
+}
+
+/*
+ * __disagg_queue_index_insert_newest --
+ *     Link an entry at the head of its bucket: enqueue appends to the queue, so this makes it the
+ *     newest entry for its table name.
+ */
+static void
+__disagg_queue_index_insert_newest(WT_DISAGGREGATED_STORAGE *disagg, WT_DISAGG_METADATA_OP *entry)
+{
+    uint64_t bucket;
+
+    bucket = __disagg_queue_bucket(disagg, entry->table_name);
+    entry->down = disagg->shared_metadata_hash[bucket];
+    disagg->shared_metadata_hash[bucket] = entry;
+}
+
+/*
+ * __disagg_queue_index_insert_oldest --
+ *     Link an entry at the tail of its bucket. Entries restored to the head of the queue are older
+ *     than everything already indexed and must not displace newer entries.
+ */
+static void
+__disagg_queue_index_insert_oldest(WT_DISAGGREGATED_STORAGE *disagg, WT_DISAGG_METADATA_OP *entry)
+{
+    WT_DISAGG_METADATA_OP **p;
+    uint64_t bucket;
+
+    bucket = __disagg_queue_bucket(disagg, entry->table_name);
+    p = &disagg->shared_metadata_hash[bucket];
+    while (*p != NULL)
+        p = &(*p)->down;
+    entry->down = NULL;
+    *p = entry;
+}
+
+/*
+ * __disagg_queue_index_remove --
+ *     Unlink an entry from its bucket.
+ */
+static void
+__disagg_queue_index_remove(
+  WT_SESSION_IMPL *session, WT_DISAGGREGATED_STORAGE *disagg, WT_DISAGG_METADATA_OP *entry)
+{
+    WT_DISAGG_METADATA_OP **p;
+    uint64_t bucket;
+
+    bucket = __disagg_queue_bucket(disagg, entry->table_name);
+    p = &disagg->shared_metadata_hash[bucket];
+    while (*p != NULL && *p != entry)
+        p = &(*p)->down;
+    WT_ASSERT(session, *p == entry);
+    if (*p == entry) {
+        *p = entry->down;
+        entry->down = NULL;
+    }
+}
+
+/*
+ * __disagg_shared_metadata_queue_append --
+ *     Append an entry to the shared metadata queue and index it.
+ */
+static void
+__disagg_shared_metadata_queue_append(WT_SESSION_IMPL *session, WT_DISAGG_METADATA_OP *entry)
+{
+    WT_DISAGGREGATED_STORAGE *disagg;
+
+    disagg = &S2C(session)->disaggregated_storage;
+    WT_ASSERT_SPINLOCK_OWNED(session, &disagg->shared_metadata_queue_lock);
+
+    TAILQ_INSERT_TAIL(&disagg->shared_metadata_qh, entry, q);
+    __disagg_queue_index_insert_newest(disagg, entry);
+}
+
+/*
+ * __disagg_shared_metadata_queue_insert_head --
+ *     Insert an entry at the head of the shared metadata queue and index it as its bucket's oldest.
+ */
+static void
+__disagg_shared_metadata_queue_insert_head(WT_SESSION_IMPL *session, WT_DISAGG_METADATA_OP *entry)
+{
+    WT_DISAGGREGATED_STORAGE *disagg;
+
+    disagg = &S2C(session)->disaggregated_storage;
+    WT_ASSERT_SPINLOCK_OWNED(session, &disagg->shared_metadata_queue_lock);
+
+    TAILQ_INSERT_HEAD(&disagg->shared_metadata_qh, entry, q);
+    __disagg_queue_index_insert_oldest(disagg, entry);
+}
+
+/*
+ * __disagg_shared_metadata_queue_remove --
+ *     Unlink an entry from the shared metadata queue and its table-name index.
+ */
+static void
+__disagg_shared_metadata_queue_remove(WT_SESSION_IMPL *session, WT_DISAGG_METADATA_OP *entry)
+{
+    WT_DISAGGREGATED_STORAGE *disagg;
+
+    disagg = &S2C(session)->disaggregated_storage;
+    WT_ASSERT_SPINLOCK_OWNED(session, &disagg->shared_metadata_queue_lock);
+
+    TAILQ_REMOVE(&disagg->shared_metadata_qh, entry, q);
+    __disagg_queue_index_remove(session, disagg, entry);
+}
+
+/*
+ * __wt_disagg_shared_metadata_queue_first --
+ *     Return the oldest entry in the shared metadata queue, or NULL when it is empty.
+ */
+WT_DISAGG_METADATA_OP *
+__wt_disagg_shared_metadata_queue_first(WT_SESSION_IMPL *session)
+{
+    return (TAILQ_FIRST(&S2C(session)->disaggregated_storage.shared_metadata_qh));
+}
+
+/*
+ * __wt_disagg_shared_metadata_queue_next --
+ *     Return the entry after the given one in time order, or NULL at the end of the queue.
+ */
+WT_DISAGG_METADATA_OP *
+__wt_disagg_shared_metadata_queue_next(WT_DISAGG_METADATA_OP *entry)
+{
+    return (TAILQ_NEXT(entry, q));
+}
+
+/*
+ * WT_DISAGG_SCHEMA_OPS_STATS --
+ *     The creates and drops in the shared metadata queue.
+ */
+typedef struct {
+    uint64_t awaiting_checkpoint_count;  /* Operations awaiting a checkpoint */
+    uint64_t awaiting_checkpoint_oldest; /* Clock reading of the oldest awaiting a checkpoint */
+    uint64_t awaiting_publish_count;     /* Operations awaiting publish */
+    uint64_t awaiting_publish_oldest;    /* Clock reading of the oldest awaiting publish */
+} WT_DISAGG_SCHEMA_OPS_STATS;
+
+/* Initializer for WT_DISAGG_SCHEMA_OPS_STATS. */
+#define WT_DISAGG_SCHEMA_OPS_STATS_INIT \
+    {.awaiting_checkpoint_oldest = UINT64_MAX, .awaiting_publish_oldest = UINT64_MAX}
+
+/*
+ * __disagg_schema_op_uses_epochs --
+ *     Return whether a queued operation is a create or drop that uses schema epochs.
+ */
+static WT_INLINE bool
+__disagg_schema_op_uses_epochs(const WT_DISAGG_METADATA_OP *entry)
+{
+    return ((entry->metadata_op == WT_SHARED_METADATA_CREATE ||
+              entry->metadata_op == WT_SHARED_METADATA_REMOVE) &&
+      !entry->before_stable_epoch);
+}
+
+/*
+ * __disagg_schema_ops_stats_add --
+ *     Count a queued create or drop that uses schema epochs as awaiting publish or a checkpoint.
+ */
+static WT_INLINE void
+__disagg_schema_ops_stats_add(
+  WT_DISAGG_SCHEMA_OPS_STATS *schema_stats, const WT_DISAGG_METADATA_OP *entry)
+{
+    if (!__disagg_schema_op_uses_epochs(entry))
+        return;
+
+    if (entry->schema_epoch == WT_SCHEMA_EPOCH_UNPUBLISHED) {
+        schema_stats->awaiting_publish_oldest =
+          WT_MIN(schema_stats->awaiting_publish_oldest, entry->queued_time);
+        ++schema_stats->awaiting_publish_count;
+    } else {
+        schema_stats->awaiting_checkpoint_oldest =
+          WT_MIN(schema_stats->awaiting_checkpoint_oldest, entry->published_time);
+        ++schema_stats->awaiting_checkpoint_count;
+    }
+}
+
+/*
+ * __disagg_schema_ops_stats_store --
+ *     Store the schema operation counts for the statistics reader.
+ */
+static void
+__disagg_schema_ops_stats_store(
+  WT_SESSION_IMPL *session, const WT_DISAGG_SCHEMA_OPS_STATS *schema_stats)
+{
+    WT_DISAGGREGATED_STORAGE *disagg = &S2C(session)->disaggregated_storage;
+
+    WT_ASSERT_SPINLOCK_OWNED(session, &disagg->shared_metadata_queue_lock);
+
+    /* An empty state stores a zero time, as before anything was queued. */
+    __wt_atomic_store_uint64_relaxed(
+      &disagg->schema_awaiting_publish, schema_stats->awaiting_publish_count);
+    __wt_atomic_store_uint64_relaxed(&disagg->schema_awaiting_publish_oldest,
+      schema_stats->awaiting_publish_count == 0 ? 0 : schema_stats->awaiting_publish_oldest);
+    __wt_atomic_store_uint64_relaxed(
+      &disagg->schema_awaiting_checkpoint, schema_stats->awaiting_checkpoint_count);
+    __wt_atomic_store_uint64_relaxed(&disagg->schema_awaiting_checkpoint_oldest,
+      schema_stats->awaiting_checkpoint_count == 0 ? 0 : schema_stats->awaiting_checkpoint_oldest);
+}
+
+/*
+ * __disagg_schema_ops_stats_load --
+ *     Load the stored schema operation counts.
+ */
+static void
+__disagg_schema_ops_stats_load(WT_SESSION_IMPL *session, WT_DISAGG_SCHEMA_OPS_STATS *schema_stats)
+{
+    WT_DISAGGREGATED_STORAGE *disagg = &S2C(session)->disaggregated_storage;
+
+    schema_stats->awaiting_publish_count =
+      __wt_atomic_load_uint64_relaxed(&disagg->schema_awaiting_publish);
+    schema_stats->awaiting_publish_oldest = schema_stats->awaiting_publish_count == 0 ?
+      UINT64_MAX :
+      __wt_atomic_load_uint64_relaxed(&disagg->schema_awaiting_publish_oldest);
+    schema_stats->awaiting_checkpoint_count =
+      __wt_atomic_load_uint64_relaxed(&disagg->schema_awaiting_checkpoint);
+    schema_stats->awaiting_checkpoint_oldest = schema_stats->awaiting_checkpoint_count == 0 ?
+      UINT64_MAX :
+      __wt_atomic_load_uint64_relaxed(&disagg->schema_awaiting_checkpoint_oldest);
+}
+
+/*
+ * __disagg_schema_ops_stats_recount --
+ *     Recount the queued creates and drops for statistics. The caller holds the queue lock.
+ */
+static void
+__disagg_schema_ops_stats_recount(WT_SESSION_IMPL *session)
+{
+    WT_DISAGG_METADATA_OP *entry;
+    WT_DISAGG_SCHEMA_OPS_STATS schema_stats = WT_DISAGG_SCHEMA_OPS_STATS_INIT;
+
+    WT_ASSERT_SPINLOCK_OWNED(
+      session, &S2C(session)->disaggregated_storage.shared_metadata_queue_lock);
+
+    for (entry = __wt_disagg_shared_metadata_queue_first(session); entry != NULL;
+      entry = __wt_disagg_shared_metadata_queue_next(entry))
+        __disagg_schema_ops_stats_add(&schema_stats, entry);
+    __disagg_schema_ops_stats_store(session, &schema_stats);
+}
+
+/*
+ * __wti_disagg_schema_ops_stats --
+ *     Set the shared metadata queue schema operation statistics.
+ */
+void
+__wti_disagg_schema_ops_stats(WT_SESSION_IMPL *session)
+{
+    WT_DISAGG_SCHEMA_OPS_STATS schema_stats;
+    const uint64_t now = __wt_clock(session);
+
+    __disagg_schema_ops_stats_load(session, &schema_stats);
+
+    WT_STAT_CONN_SET(session, disagg_schema_awaiting_publish, schema_stats.awaiting_publish_count);
+    WT_STAT_CONN_SET(session, disagg_schema_awaiting_publish_oldest,
+      schema_stats.awaiting_publish_count == 0 ?
+        0 :
+        WT_CLOCKDIFF_SEC(now, schema_stats.awaiting_publish_oldest));
+    WT_STAT_CONN_SET(
+      session, disagg_schema_awaiting_checkpoint, schema_stats.awaiting_checkpoint_count);
+    WT_STAT_CONN_SET(session, disagg_schema_awaiting_checkpoint_oldest,
+      schema_stats.awaiting_checkpoint_count == 0 ?
+        0 :
+        WT_CLOCKDIFF_SEC(now, schema_stats.awaiting_checkpoint_oldest));
+}
+
+/*
  * __wti_disagg_shared_metadata_op_to_string --
  *     Convert a metadata operation to string representation.
  */
@@ -510,6 +778,7 @@ __wt_disagg_enqueue_metadata_operation(WT_SESSION_IMPL *session, const char *sta
     WT_CURSOR *cursor;
     WT_DECL_RET;
     WT_DISAGG_METADATA_OP *entry;
+    WT_DISAGG_SCHEMA_OPS_STATS schema_stats;
 
     conn = S2C(session);
     cursor = NULL;
@@ -589,11 +858,22 @@ __wt_disagg_enqueue_metadata_operation(WT_SESSION_IMPL *session, const char *sta
 #ifdef HAVE_DIAGNOSTIC
     /* A table's queued creates and removes alternate: it is never created or dropped twice. */
     if (metadata_op != WT_SHARED_METADATA_UPDATE) {
-        WT_DISAGG_METADATA_OP *latest = __wt_disagg_table_latest_create_remove(session, table_name);
+        const WT_DISAGG_METADATA_OP *latest =
+          __wt_disagg_table_latest_create_remove(session, table_name);
         WT_ASSERT(session, latest == NULL || latest->metadata_op != metadata_op);
     }
 #endif
-    TAILQ_INSERT_TAIL(&conn->disaggregated_storage.shared_metadata_qh, entry, q);
+    entry->queued_time = __wt_clock(session);
+    __disagg_shared_metadata_queue_append(session, entry);
+
+    /* Update schema operation stats, if applicable. */
+    WT_ASSERT(session,
+      metadata_op == WT_SHARED_METADATA_UPDATE || schema_epoch == WT_SCHEMA_EPOCH_UNPUBLISHED);
+    if (__disagg_schema_op_uses_epochs(entry)) {
+        __disagg_schema_ops_stats_load(session, &schema_stats);
+        __disagg_schema_ops_stats_add(&schema_stats, entry);
+        __disagg_schema_ops_stats_store(session, &schema_stats);
+    }
     __wt_spin_unlock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
     /* No need to free the entry structure here as it has been added to the queue. */
@@ -614,19 +894,18 @@ static void
 __disagg_shared_metadata_queue_clear(WT_SESSION_IMPL *session)
 {
     WT_CONNECTION_IMPL *conn;
-    WT_DISAGG_METADATA_OP *entry, *tmp;
+    WT_DISAGG_METADATA_OP *entry;
 
     conn = S2C(session);
 
     __wt_spin_lock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
-    WT_TAILQ_SAFE_REMOVE_BEGIN(entry, &conn->disaggregated_storage.shared_metadata_qh, q, tmp)
-    {
-        TAILQ_REMOVE(&conn->disaggregated_storage.shared_metadata_qh, entry, q);
+    while ((entry = __wt_disagg_shared_metadata_queue_first(session)) != NULL) {
+        __disagg_shared_metadata_queue_remove(session, entry);
         __disagg_shared_metadata_queue_free(session, &entry);
     }
-    WT_TAILQ_SAFE_REMOVE_END
 
+    __disagg_schema_ops_stats_recount(session);
     __wt_spin_unlock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 }
 
@@ -644,8 +923,9 @@ __wti_disagg_shared_metadata_queue_prune(WT_SESSION_IMPL *session, wt_timestamp_
 
     __wt_spin_lock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
-    TAILQ_FOREACH_SAFE(entry, &conn->disaggregated_storage.shared_metadata_qh, q, tmp)
-    {
+    for (entry = __wt_disagg_shared_metadata_queue_first(session); entry != NULL; entry = tmp) {
+        tmp = __wt_disagg_shared_metadata_queue_next(entry);
+
         /*
          * When EPOCH_NONE is passed (the node is not gating schema operations), prune everything
          * unconditionally. The legacy path rebuilds stable constituents directly from local
@@ -653,10 +933,11 @@ __wti_disagg_shared_metadata_queue_prune(WT_SESSION_IMPL *session, wt_timestamp_
          */
         if (cur_schema_epoch != WT_SCHEMA_EPOCH_NONE && entry->schema_epoch > cur_schema_epoch)
             continue;
-        TAILQ_REMOVE(&conn->disaggregated_storage.shared_metadata_qh, entry, q);
+        __disagg_shared_metadata_queue_remove(session, entry);
         __disagg_shared_metadata_queue_free(session, &entry);
     }
 
+    __disagg_schema_ops_stats_recount(session);
     __wt_spin_unlock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 }
 
@@ -670,19 +951,22 @@ WT_DISAGG_METADATA_OP *
 __wt_disagg_table_latest_create_remove(WT_SESSION_IMPL *session, const char *table_name)
 {
     WT_CONNECTION_IMPL *conn;
-    WT_DISAGG_METADATA_OP *entry, *last;
+    WT_DISAGG_METADATA_OP *entry;
+    uint64_t bucket;
 
     conn = S2C(session);
 
     WT_ASSERT_SPINLOCK_OWNED(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
-    last = NULL;
-    TAILQ_FOREACH (entry, &conn->disaggregated_storage.shared_metadata_qh, q)
+    /* Buckets are newest first, so the first non-UPDATE match is the latest operation. */
+    bucket = __disagg_queue_bucket(&conn->disaggregated_storage, table_name);
+    for (entry = conn->disaggregated_storage.shared_metadata_hash[bucket]; entry != NULL;
+      entry = entry->down)
         if (entry->metadata_op != WT_SHARED_METADATA_UPDATE &&
           strcmp(entry->table_name, table_name) == 0)
-            last = entry;
+            return (entry);
 
-    return (last);
+    return (NULL);
 }
 
 /*
@@ -723,29 +1007,34 @@ void
 __wt_disagg_cancel_unpublished_op(
   WT_SESSION_IMPL *session, const char *table_name, WT_SHARED_METADATA_OP op)
 {
-    WT_CONNECTION_IMPL *conn;
     WT_DISAGG_METADATA_OP *entry, *tmp;
-
-    conn = S2C(session);
+    WT_DISAGGREGATED_STORAGE *disagg = &S2C(session)->disaggregated_storage;
+    WT_DISAGG_SCHEMA_OPS_STATS schema_stats = WT_DISAGG_SCHEMA_OPS_STATS_INIT;
 
     /* The schema lock serializes this against publish stamping the queued epochs. */
     WT_ASSERT(session, FLD_ISSET(session->lock_flags, WT_SESSION_LOCKED_SCHEMA));
 
-    __wt_spin_lock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
+    __wt_spin_lock(session, &disagg->shared_metadata_queue_lock);
 
-    TAILQ_FOREACH_SAFE(entry, &conn->disaggregated_storage.shared_metadata_qh, q, tmp)
-    {
-        if (strcmp(entry->table_name, table_name) != 0)
+    for (entry = __wt_disagg_shared_metadata_queue_first(session); entry != NULL; entry = tmp) {
+        tmp = __wt_disagg_shared_metadata_queue_next(entry);
+
+        if (strcmp(entry->table_name, table_name) != 0) {
+            __disagg_schema_ops_stats_add(&schema_stats, entry);
             continue;
+        }
         /* An unpublished table is never checkpointed, so it has no queued updates. */
         WT_ASSERT(session, entry->metadata_op != WT_SHARED_METADATA_UPDATE);
         if (entry->metadata_op == op && entry->schema_epoch == WT_SCHEMA_EPOCH_UNPUBLISHED) {
-            TAILQ_REMOVE(&conn->disaggregated_storage.shared_metadata_qh, entry, q);
+            __disagg_shared_metadata_queue_remove(session, entry);
             __disagg_shared_metadata_queue_free(session, &entry);
-        }
+            WT_STAT_CONN_INCR(session, disagg_schema_canceled);
+        } else
+            __disagg_schema_ops_stats_add(&schema_stats, entry);
     }
 
-    __wt_spin_unlock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
+    __disagg_schema_ops_stats_store(session, &schema_stats);
+    __wt_spin_unlock(session, &disagg->shared_metadata_queue_lock);
 
     __wt_verbose_level_multi(session, WT_VERB_SCHEMA_EPOCH_DISAGG, WT_VERBOSE_DEBUG_2,
       "Dequeued unpublished op for table \"%s\" instead of adding its counterpart", table_name);
@@ -872,8 +1161,8 @@ err:
  *     Otherwise return false.
  */
 static bool
-__disagg_handle_create_remove_pairing(WT_SESSION_IMPL *session, WT_CONNECTION_IMPL *conn,
-  WT_DISAGG_METADATA_OP *entry, struct __wt_disagg_shared_metadata_qh *skipped_creates)
+__disagg_handle_create_remove_pairing(WT_SESSION_IMPL *session, WT_DISAGG_METADATA_OP *entry,
+  struct __wt_disagg_shared_metadata_qh *skipped_creates)
 {
     WT_DISAGG_METADATA_OP *skipped, *skipped_tmp;
     bool found;
@@ -892,7 +1181,7 @@ __disagg_handle_create_remove_pairing(WT_SESSION_IMPL *session, WT_CONNECTION_IM
           "Tracking CREATE for \"%s\" with no stable value (epoch %" PRIu64
           ") for API violation detection",
           entry->stable_uri, entry->schema_epoch);
-        TAILQ_REMOVE(&conn->disaggregated_storage.shared_metadata_qh, entry, q);
+        __disagg_shared_metadata_queue_remove(session, entry);
         TAILQ_INSERT_TAIL(skipped_creates, entry, q);
         return (true);
     }
@@ -917,7 +1206,7 @@ __disagg_handle_create_remove_pairing(WT_SESSION_IMPL *session, WT_CONNECTION_IM
               "Skipping CREATE and REMOVE for \"%s\" (epoch %" PRIu64
               "): table created and dropped before any checkpoint required it to exist",
               entry->stable_uri, entry->schema_epoch);
-            TAILQ_REMOVE(&conn->disaggregated_storage.shared_metadata_qh, entry, q);
+            __disagg_shared_metadata_queue_remove(session, entry);
             __disagg_shared_metadata_queue_free(session, &entry);
             return (true);
         }
@@ -933,22 +1222,23 @@ __disagg_handle_create_remove_pairing(WT_SESSION_IMPL *session, WT_CONNECTION_IM
  *     later CREATE refers to a different table with the same name.
  */
 static bool
-__disagg_remove_is_checkpoint_violation(WT_SESSION_IMPL *session, WT_CONNECTION_IMPL *conn,
-  WT_DISAGG_METADATA_OP *entry, wt_timestamp_t schema_epoch)
+__disagg_remove_is_checkpoint_violation(
+  WT_SESSION_IMPL *session, WT_DISAGG_METADATA_OP *entry, wt_timestamp_t schema_epoch)
 {
     /* Only a published drop can invalidate the checkpoint. */
     if (entry->metadata_op != WT_SHARED_METADATA_REMOVE ||
       entry->schema_epoch == WT_SCHEMA_EPOCH_UNPUBLISHED)
         return (false);
 
-    WT_DISAGGREGATED_STORAGE *disagg = &conn->disaggregated_storage;
-    WT_ASSERT_SPINLOCK_OWNED(session, &disagg->shared_metadata_queue_lock);
+    WT_ASSERT_SPINLOCK_OWNED(
+      session, &S2C(session)->disaggregated_storage.shared_metadata_queue_lock);
 
     /* Check whether a recreated table exists after considering all later operations. */
     WT_DISAGG_METADATA_OP *op;
     bool recreated = false;
 
-    for (op = TAILQ_NEXT(entry, q); op != NULL; op = TAILQ_NEXT(op, q)) {
+    for (op = __wt_disagg_shared_metadata_queue_next(entry); op != NULL;
+      op = __wt_disagg_shared_metadata_queue_next(op)) {
         if (op->deferred || strcmp(op->stable_uri, entry->stable_uri) != 0)
             continue;
         /*
@@ -963,7 +1253,8 @@ __disagg_remove_is_checkpoint_violation(WT_SESSION_IMPL *session, WT_CONNECTION_
         return (false);
 
     /* Exempt a table created and dropped entirely after the checkpoint epoch. */
-    for (op = TAILQ_FIRST(&disagg->shared_metadata_qh); op != entry; op = TAILQ_NEXT(op, q)) {
+    for (op = __wt_disagg_shared_metadata_queue_first(session); op != entry;
+      op = __wt_disagg_shared_metadata_queue_next(op)) {
         if (op->metadata_op == WT_SHARED_METADATA_CREATE && op->schema_epoch > schema_epoch &&
           strcmp(op->stable_uri, entry->stable_uri) == 0)
             return (false);
@@ -978,14 +1269,15 @@ __disagg_remove_is_checkpoint_violation(WT_SESSION_IMPL *session, WT_CONNECTION_
  *     no such DROP exists.
  */
 static wt_timestamp_t
-__disagg_parked_create_drop_epoch(
-  WT_SESSION_IMPL *session, WT_CONNECTION_IMPL *conn, WT_DISAGG_METADATA_OP *parked)
+__disagg_parked_create_drop_epoch(WT_SESSION_IMPL *session, WT_DISAGG_METADATA_OP *parked)
 {
     WT_DISAGG_METADATA_OP *entry;
 
-    WT_ASSERT_SPINLOCK_OWNED(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
+    WT_ASSERT_SPINLOCK_OWNED(
+      session, &S2C(session)->disaggregated_storage.shared_metadata_queue_lock);
 
-    TAILQ_FOREACH (entry, &conn->disaggregated_storage.shared_metadata_qh, q)
+    for (entry = __wt_disagg_shared_metadata_queue_first(session); entry != NULL;
+      entry = __wt_disagg_shared_metadata_queue_next(entry))
         if (entry->metadata_op == WT_SHARED_METADATA_REMOVE &&
           WT_STREQ(entry->stable_uri, parked->stable_uri))
             return (entry->schema_epoch);
@@ -1098,7 +1390,8 @@ __disagg_shared_metadata_queue_log_state(WT_SESSION_IMPL *session)
 
     WT_ASSERT_SPINLOCK_OWNED(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
-    TAILQ_FOREACH (op, &conn->disaggregated_storage.shared_metadata_qh, q) {
+    for (op = __wt_disagg_shared_metadata_queue_first(session); op != NULL;
+      op = __wt_disagg_shared_metadata_queue_next(op)) {
         switch (op->metadata_op) {
         case WT_SHARED_METADATA_NONE:
             break;
@@ -1143,11 +1436,10 @@ static int
 __disagg_check_epoch_deferral(WT_SESSION_IMPL *session, WT_DISAGG_METADATA_OP *entry,
   wt_timestamp_t cur_schema_epoch, struct __wt_disagg_shared_metadata_qh *skipped_creates)
 {
-    WT_CONNECTION_IMPL *conn = S2C(session);
+    WT_ASSERT_SPINLOCK_OWNED(
+      session, &S2C(session)->disaggregated_storage.shared_metadata_queue_lock);
 
-    WT_ASSERT_SPINLOCK_OWNED(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
-
-    if (__disagg_remove_is_checkpoint_violation(session, conn, entry, cur_schema_epoch)) {
+    if (__disagg_remove_is_checkpoint_violation(session, entry, cur_schema_epoch)) {
         __wt_verbose_level_multi(session, WT_VERB_SCHEMA_EPOCH_DISAGG, WT_VERBOSE_ERROR,
           "API violation: table \"%s\" was dropped at schema epoch %" PRIu64
           " and recreated, above the checkpoint's schema epoch %" PRIu64
@@ -1184,12 +1476,12 @@ __disagg_parked_creates_panic(WT_SESSION_IMPL *session,
     WT_DISAGG_METADATA_OP *skipped;
     wt_timestamp_t drop_epoch;
     char drop_desc[64];
-    WT_CONNECTION_IMPL *conn = S2C(session);
 
-    WT_ASSERT_SPINLOCK_OWNED(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
+    WT_ASSERT_SPINLOCK_OWNED(
+      session, &S2C(session)->disaggregated_storage.shared_metadata_queue_lock);
 
     TAILQ_FOREACH (skipped, skipped_creates, q) {
-        drop_epoch = __disagg_parked_create_drop_epoch(session, conn, skipped);
+        drop_epoch = __disagg_parked_create_drop_epoch(session, skipped);
         if (drop_epoch == WT_SCHEMA_EPOCH_NONE)
             WT_IGNORE_RET(__wt_snprintf(drop_desc, sizeof(drop_desc), "no DROP is queued for it"));
         else if (drop_epoch == WT_SCHEMA_EPOCH_UNPUBLISHED)
@@ -1220,17 +1512,15 @@ static void
 __disagg_requeue_skipped_creates(
   WT_SESSION_IMPL *session, struct __wt_disagg_shared_metadata_qh *skipped_creates)
 {
-    WT_CONNECTION_IMPL *conn;
     WT_DISAGG_METADATA_OP *skipped;
 
-    conn = S2C(session);
-
-    WT_ASSERT_SPINLOCK_OWNED(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
+    WT_ASSERT_SPINLOCK_OWNED(
+      session, &S2C(session)->disaggregated_storage.shared_metadata_queue_lock);
 
     while (!TAILQ_EMPTY(skipped_creates)) {
         skipped = TAILQ_LAST(skipped_creates, __wt_disagg_shared_metadata_qh);
         TAILQ_REMOVE(skipped_creates, skipped, q);
-        TAILQ_INSERT_HEAD(&conn->disaggregated_storage.shared_metadata_qh, skipped, q);
+        __disagg_shared_metadata_queue_insert_head(session, skipped);
     }
 }
 
@@ -1249,11 +1539,12 @@ __wt_disagg_shared_metadata_queue_process(
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
     WT_DISAGG_METADATA_OP *entry, *tmp;
-    uint64_t entry_drop_size;
+    uint64_t entry_drop_size, time_start;
 
     WT_ASSERT(session, drop_sizep != NULL);
     conn = S2C(session);
     TAILQ_INIT(&skipped_creates);
+    time_start = __wt_clock(session);
 
     /*
      * This requires schema lock to ensure that we capture a consistent snapshot of metadata entries
@@ -1264,8 +1555,9 @@ __wt_disagg_shared_metadata_queue_process(
 
     __wt_spin_lock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
-    TAILQ_FOREACH_SAFE(entry, &conn->disaggregated_storage.shared_metadata_qh, q, tmp)
-    {
+    for (entry = __wt_disagg_shared_metadata_queue_first(session); entry != NULL; entry = tmp) {
+        tmp = __wt_disagg_shared_metadata_queue_next(entry);
+
         /* Defer entries that belong to the next checkpoint. */
         if (entry->deferred) {
             __wt_verbose_level_multi(session, WT_VERB_SCHEMA_EPOCH_DISAGG, WT_VERBOSE_DEBUG_2,
@@ -1283,7 +1575,7 @@ __wt_disagg_shared_metadata_queue_process(
         }
 
         /* Park CREATE entries with no stable_value; cancel them if a matching REMOVE follows. */
-        if (__disagg_handle_create_remove_pairing(session, conn, entry, &skipped_creates))
+        if (__disagg_handle_create_remove_pairing(session, entry, &skipped_creates))
             continue;
 
         /* Failpoint: inject error to test panic handling during queue processing. */
@@ -1297,7 +1589,7 @@ __wt_disagg_shared_metadata_queue_process(
         WT_ERR(__disagg_shared_metadata_op(session, entry, &entry_drop_size));
         *drop_sizep += entry_drop_size;
 
-        TAILQ_REMOVE(&conn->disaggregated_storage.shared_metadata_qh, entry, q);
+        __disagg_shared_metadata_queue_remove(session, entry);
         __disagg_shared_metadata_queue_free(session, &entry);
     }
 
@@ -1324,7 +1616,11 @@ err:
     /* By this point, the local list should no longer own any skipped creates. */
     WT_ASSERT(session, TAILQ_EMPTY(&skipped_creates));
 
+    __disagg_schema_ops_stats_recount(session);
     __wt_spin_unlock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
+
+    WT_STAT_CONN_SET(session, checkpoint_disagg_metadata_drain_time,
+      WT_CLOCKDIFF_MS(__wt_clock(session), time_start));
     return (ret);
 }
 
@@ -1442,11 +1738,14 @@ __wt_disagg_shared_metadata_queue_publish(
 {
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
-    WT_DISAGG_METADATA_OP *entry, *tmp;
+    WT_DISAGGREGATED_STORAGE *disagg;
+    WT_DISAGG_METADATA_OP *entry;
+    WT_DISAGG_SCHEMA_OPS_STATS schema_stats = WT_DISAGG_SCHEMA_OPS_STATS_INIT;
     wt_timestamp_t last_ckpt_epoch, prev_schema_epoch;
     bool found;
 
     conn = S2C(session);
+    disagg = &conn->disaggregated_storage;
     prev_schema_epoch = WT_SCHEMA_EPOCH_NONE;
     found = false;
 
@@ -1459,12 +1758,14 @@ __wt_disagg_shared_metadata_queue_publish(
     last_ckpt_epoch =
       __wt_atomic_load_uint64_relaxed(&conn->txn_global.last_ckpt_disaggregated_schema_epoch);
 
-    __wt_spin_lock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
+    __wt_spin_lock(session, &disagg->shared_metadata_queue_lock);
 
-    TAILQ_FOREACH_SAFE(entry, &conn->disaggregated_storage.shared_metadata_qh, q, tmp)
-    {
-        if (strcmp(entry->table_name, table_name) != 0)
+    for (entry = __wt_disagg_shared_metadata_queue_first(session); entry != NULL;
+      entry = __wt_disagg_shared_metadata_queue_next(entry)) {
+        if (strcmp(entry->table_name, table_name) != 0) {
+            __disagg_schema_ops_stats_add(&schema_stats, entry);
             continue;
+        }
         found = true;
 
         /* Update unpublished schema epochs before any ordering or range checks. */
@@ -1489,6 +1790,7 @@ __wt_disagg_shared_metadata_queue_publish(
               __wti_disagg_shared_metadata_op_to_string(entry->metadata_op), entry->table_name,
               schema_epoch);
             entry->schema_epoch = schema_epoch;
+            entry->published_time = __wt_clock(session);
 
             if (entry->metadata_op == WT_SHARED_METADATA_CREATE)
                 __disagg_btree_stamp_create_epoch(session, entry->stable_uri, schema_epoch);
@@ -1511,14 +1813,19 @@ __wt_disagg_shared_metadata_queue_publish(
               ", while publishing at schema epoch %" PRIu64,
               table_name, entry->schema_epoch, schema_epoch);
         }
+        __disagg_schema_ops_stats_add(&schema_stats, entry);
     }
 
     if (!found)
         WT_ERR_MSG(
           session, EINVAL, "No pending schema operations to publish for table \"%s\"", table_name);
+    __disagg_schema_ops_stats_store(session, &schema_stats);
 
 err:
-    __wt_spin_unlock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
+    /* A failure can stop the walk after it stamped entries, so recount them. */
+    if (ret != 0)
+        __disagg_schema_ops_stats_recount(session);
+    __wt_spin_unlock(session, &disagg->shared_metadata_queue_lock);
     return (ret);
 }
 
@@ -1580,11 +1887,31 @@ __wti_disagg_set_last_materialized_lsn(WT_SESSION_IMPL *session, uint64_t lsn)
 }
 
 /*
+ * __disagg_config_get_checkpoint_lsn --
+ *     Get the LSN of the checkpoint installed with checkpoint metadata; 0 if unknown.
+ */
+static int
+__disagg_config_get_checkpoint_lsn(WT_SESSION_IMPL *session, const char **cfg, uint64_t *lsnp)
+{
+    WT_CONFIG_ITEM cval;
+
+    *lsnp = WT_DISAGG_LSN_NONE;
+    WT_CLEAR(cval);
+
+    /* FIXME-WT-19115: The absence of LSN config can be not allowed. */
+    WT_RET_NOTFOUND_OK(__wt_config_gets(session, cfg, "disaggregated.checkpoint_lsn", &cval));
+
+    /*
+     * A key with no value (len = 0) decodes as boolean true (1), so the length check avoids it.
+     */
+    if (cval.len > 0 && cval.val > 0)
+        *lsnp = (uint64_t)cval.val;
+    return (0);
+}
+
+/*
  * __disagg_abandon_checkpoint --
- *     Abandon the current incomplete checkpoint, if the operation is supported by the provided PALI
- *     implementation. It is a no-op if the operation is not supported, in which case the
- *     application must either perform the equivalent operation before changing roles, or otherwise
- *     guarantee that no updates have been made since the last completed checkpoint.
+ *     Abandon the current incomplete checkpoint.
  *
  * If there are any updates after the last completed checkpoint beyond this point, performing any
  *     writes to the disaggregated tables may lead to undefined behavior, such as illegal delta
@@ -1597,9 +1924,12 @@ __disagg_abandon_checkpoint(WT_SESSION_IMPL *session)
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
     WT_DISAGGREGATED_STORAGE *disagg;
+    WT_PAGE_LOG_ABANDON_CHECKPOINT_ARGS abandon_args;
+    bool skipped;
 
     conn = S2C(session);
     disagg = &conn->disaggregated_storage;
+    WT_CLEAR(abandon_args);
 
     WT_ASSERT_SPINLOCK_OWNED(session, &conn->checkpoint_lock);
 
@@ -1609,28 +1939,39 @@ __disagg_abandon_checkpoint(WT_SESSION_IMPL *session)
         WT_RET(EINVAL);
 
     /*
-     * FIXME-WT-16524: This function is no longer an optional operation for testing, remove this
-     * check.
+     * Call the PALI function to abandon the checkpoint. If there are no more updates after the last
+     * complete checkpoint, the function would have no effect.
      */
-    if (disagg->npage_log->page_log->pl_abandon_checkpoint == NULL) {
-        __wt_verbose_warning(session, WT_VERB_DISAGGREGATED_STORAGE, "%s",
-          "Abandon checkpoint operation is not supported by the current PALI implementation");
-        return (0);
+    skipped = false;
+    if (disagg->npage_log->page_log->pl_abandon_checkpoint_ext != NULL) {
+        WT_ASSERT_ALWAYS(session, disagg->npage_log->page_log->pl_abandon_checkpoint == NULL,
+          "Both pl_abandon_checkpoint and pl_abandon_checkpoint_ext cannot be non-NULL at the same "
+          "time");
+        /* A connection with no installed or written checkpoint has nothing to abandon. */
+        uint64_t last_checkpoint_meta_lsn =
+          __wt_atomic_load_uint64_acquire(&disagg->last_checkpoint_meta_lsn);
+        if (disagg->last_checkpoint_lsn == WT_DISAGG_LSN_NONE) {
+            WT_ASSERT_ALWAYS(session, last_checkpoint_meta_lsn == WT_DISAGG_LSN_NONE,
+              "The last checkpoint LSN must be known before abandoning a checkpoint");
+            skipped = true;
+        } else {
+            WT_ASSERT_ALWAYS(session, disagg->last_checkpoint_lsn > last_checkpoint_meta_lsn,
+              "Meta lsn %" PRIx64 " must be less than complete lsn %" PRIx64 " for same checkpoint",
+              last_checkpoint_meta_lsn, disagg->last_checkpoint_lsn);
+            abandon_args.last_checkpoint_lsn = disagg->last_checkpoint_lsn;
+            ret = disagg->npage_log->page_log->pl_abandon_checkpoint_ext(
+              disagg->npage_log->page_log, &session->iface, &abandon_args);
+        }
+    } else
+        ret = disagg->npage_log->page_log->pl_abandon_checkpoint(
+          disagg->npage_log->page_log, &session->iface);
+
+    if (!skipped) {
+        if (ret == 0)
+            WT_STAT_CONN_INCR(session, disagg_abandon_checkpoint_succeed);
+        else
+            WT_STAT_CONN_INCR(session, disagg_abandon_checkpoint_failed);
     }
-
-    /*
-     * Call the PALI function to abandon the checkpoint. Since we are not specifying the latest
-     * complete checkpoint, the implementation of this function would identify the LSN of the last
-     * checkpoint completion record and drop all later records. If there are no more updates after
-     * the last complete checkpoint, the function would have no effect.
-     */
-    ret = disagg->npage_log->page_log->pl_abandon_checkpoint(
-      disagg->npage_log->page_log, &session->iface);
-
-    if (ret == 0)
-        WT_STAT_CONN_INCR(session, disagg_abandon_checkpoint_succeed);
-    else
-        WT_STAT_CONN_INCR(session, disagg_abandon_checkpoint_failed);
 
     return (ret);
 }
@@ -1713,8 +2054,8 @@ __disagg_wait_for_deferred_pickup(WT_SESSION_IMPL *session)
 
 /*
  * __disagg_restart_checkpoint --
- *     Restart the current checkpoint: Abandon the current checkpoint if it is incomplete (and the
- *     operation to abandon a checkpoint is supported), and begin a new checkpoint.
+ *     Restart the current checkpoint: Abandon the current checkpoint if it is incomplete, and begin
+ *     a new checkpoint.
  */
 static int
 __disagg_restart_checkpoint(WT_SESSION_IMPL *session)
@@ -1769,7 +2110,8 @@ __layered_assert_step_down_created(WT_SESSION_IMPL *session)
     WT_RET(__wt_metadata_cursor(session, &metadata_cursor));
 
     __wt_spin_lock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
-    TAILQ_FOREACH (entry, &conn->disaggregated_storage.shared_metadata_qh, q) {
+    for (entry = __wt_disagg_shared_metadata_queue_first(session); entry != NULL;
+      entry = __wt_disagg_shared_metadata_queue_next(entry)) {
         if (entry->metadata_op != WT_SHARED_METADATA_CREATE)
             continue;
 
@@ -1941,12 +2283,12 @@ err:
 }
 
 /*
- * __disagg_mark_btree_readonly_and_outdated --
- *     Drain eviction from an open disaggregated btree, make it read-only and mark its dhandle
- *     outdated. Eviction can then discard dirty pages without reconciliation.
+ * __disagg_mark_btree_outdated --
+ *     Drain eviction from an open disaggregated btree and mark its dhandle outdated. Eviction can
+ *     then discard dirty pages without reconciliation.
  */
 static int
-__disagg_mark_btree_readonly_and_outdated(WT_SESSION_IMPL *session, WT_DATA_HANDLE *dhandle)
+__disagg_mark_btree_outdated(WT_SESSION_IMPL *session, WT_DATA_HANDLE *dhandle)
 {
     WT_BTREE *btree;
     WT_DECL_RET;
@@ -1954,15 +2296,14 @@ __disagg_mark_btree_readonly_and_outdated(WT_SESSION_IMPL *session, WT_DATA_HAND
     if (!WT_DHANDLE_BTREE(dhandle) || !F_ISSET(dhandle, WT_DHANDLE_OPEN))
         return (0);
 
+    /* Read-only btrees, such as checkpoint views, are never written and need no marking. */
     btree = (WT_BTREE *)dhandle->handle;
-    if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED) || F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY))
+    if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED) || F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) ||
+      __wt_atomic_load_bool_relaxed(&dhandle->outdated))
         return (0);
 
     WT_WITH_BTREE(session, btree, ret = __wt_evict_file_exclusive_on(session));
     WT_RET(ret);
-
-    /* Mark the disaggregated as readonly. */
-    F_SET_ATOMIC_32(btree, WT_BTREE_READONLY);
 
     /*
      * Mark the handle outdated so that if we step back up as leader in the future, we open a fresh
@@ -1977,12 +2318,12 @@ __disagg_mark_btree_readonly_and_outdated(WT_SESSION_IMPL *session, WT_DATA_HAND
 }
 
 /*
- * __disagg_mark_btrees_readonly_and_outdated_then_step_down --
- *     Mark all disaggregated btrees read-only and outdated, then step down to follower mode. The
- *     outdated mark makes the next leader open fresh handles instead of reusing them.
+ * __disagg_mark_btrees_outdated_then_step_down --
+ *     Mark all disaggregated btrees outdated, then step down to follower mode. The outdated mark
+ *     makes the next leader open fresh handles instead of reusing them.
  */
 static int
-__disagg_mark_btrees_readonly_and_outdated_then_step_down(WT_SESSION_IMPL *session)
+__disagg_mark_btrees_outdated_then_step_down(WT_SESSION_IMPL *session)
 {
     WT_CONNECTION_IMPL *conn;
     WT_DATA_HANDLE *dhandle;
@@ -2011,7 +2352,7 @@ __disagg_mark_btrees_readonly_and_outdated_then_step_down(WT_SESSION_IMPL *sessi
             continue;
         }
 
-        WT_RET(__disagg_mark_btree_readonly_and_outdated(session, dhandle));
+        WT_RET(__disagg_mark_btree_outdated(session, dhandle));
     }
 
     /*
@@ -2024,7 +2365,7 @@ __disagg_mark_btrees_readonly_and_outdated_then_step_down(WT_SESSION_IMPL *sessi
     if (ret == 0) {
         dhandle = session->dhandle;
         WT_DHANDLE_CLEAR(session);
-        ret = __disagg_mark_btree_readonly_and_outdated(session, dhandle);
+        ret = __disagg_mark_btree_outdated(session, dhandle);
     }
     WT_RET_NOTFOUND_OK(ret);
 
@@ -2039,10 +2380,9 @@ __disagg_mark_btrees_readonly_and_outdated_then_step_down(WT_SESSION_IMPL *sessi
     return (0);
 }
 
-#ifdef HAVE_DIAGNOSTIC
 /*
  * __disagg_assert_no_active_writes_callback --
- *     Session array walk callback to assert no active writes.
+ *     Check that application writers have finished or are waiting for prepared resolution.
  */
 static int
 __disagg_assert_no_active_writes_callback(
@@ -2051,17 +2391,81 @@ __disagg_assert_no_active_writes_callback(
     WT_UNUSED(exit_walkp);
     WT_UNUSED(cookiep);
 
-    /*
-     * FIXME-WT-18723: remove this bypass once prepared transactions are supported across a
-     * step-down. A prepared transaction from before the step-down timestamp was set keeps mod_count
-     * nonzero until it resolves, and is exactly the case this flag exists to exercise.
-     */
-    if (!FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_DISAGG_STEPDOWN_PREPARE))
-        WT_ASSERT_ALWAYS(session, txn_session->txn->mod_count == 0,
-          "application write transaction is active during disaggregated step-down");
+    WT_ASSERT_ALWAYS(session,
+      txn_session->txn->mod_count == 0 ||
+        (F_ISSET(txn_session->txn, WT_TXN_PREPARE) &&
+          !F_ISSET(txn_session, WT_SESSION_RESOLVING_TXN)),
+      "application write transaction is active during disaggregated step-down");
     return (0);
 }
-#endif
+
+/*
+ * WT_DISAGG_PREPARED_SESSIONS --
+ *     The sessions holding a prepared transaction at step-down.
+ */
+typedef struct {
+    WT_SESSION_IMPL **sessions;
+    size_t alloc;
+    u_int count;
+} WT_DISAGG_PREPARED_SESSIONS;
+
+/*
+ * __disagg_step_down_prepared_session_callback --
+ *     Record a session that holds a prepared write transaction.
+ */
+static int
+__disagg_step_down_prepared_session_callback(
+  WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_session, bool *exit_walkp, void *cookiep)
+{
+    WT_DISAGG_PREPARED_SESSIONS *prepared;
+    WT_TXN *txn;
+
+    WT_UNUSED(exit_walkp);
+    prepared = (WT_DISAGG_PREPARED_SESSIONS *)cookiep;
+    txn = txn_session->txn;
+
+    if (!F_ISSET(txn, WT_TXN_PREPARE) || txn->mod_count == 0)
+        return (0);
+
+    WT_RET(__wt_realloc_def(session, &prepared->alloc, prepared->count + 1, &prepared->sessions));
+    prepared->sessions[prepared->count++] = txn_session;
+    return (0);
+}
+
+/*
+ * __disagg_step_down_copy_prepared --
+ *     Copy the updates of prepared transactions still open at step-down to ingest.
+ */
+static int
+__disagg_step_down_copy_prepared(WT_SESSION_IMPL *session)
+{
+    WT_CONNECTION_IMPL *conn;
+    WT_DECL_RET;
+    WT_DISAGG_PREPARED_SESSIONS prepared;
+    u_int i;
+
+    conn = S2C(session);
+    WT_CLEAR(prepared);
+
+    /*
+     * Session open and close allocate and free transactions, so find the prepared transactions
+     * under the lock that serializes them. The copy itself opens cursors and cannot hold that lock;
+     * the sessions found stay valid because their owners must not use them during the step-down.
+     */
+    WT_STAT_CONN_INCR(session, txn_walk_sessions);
+    __wt_spin_lock(session, &conn->api_lock);
+    ret = __wt_session_array_walk(
+      session, __disagg_step_down_prepared_session_callback, true, &prepared);
+    __wt_spin_unlock(session, &conn->api_lock);
+    WT_ERR(ret);
+
+    for (i = 0; i < prepared.count; i++)
+        WT_ERR(__wt_txn_stepdown_copy_prepared(session, prepared.sessions[i]));
+
+err:
+    __wt_free(session, prepared.sessions);
+    return (ret);
+}
 
 /*
  * __disagg_step_down_int --
@@ -2088,10 +2492,7 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
     tsp.tv_nsec = 0;
     __wt_timing_stress(session, WT_TIMING_STRESS_DISAGG_ROLE_TRANSITION, &tsp);
 
-#ifdef HAVE_DIAGNOSTIC
     /*
-     * Assert that there are no concurrent or uncommitted write transactions during step-down.
-     *
      * WT_TXN structures are allocated and freed as sessions are activated and closed. Lock the
      * session open/close to ensure we don't race.
      */
@@ -2100,15 +2501,19 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
     ret = __wt_session_array_walk(session, __disagg_assert_no_active_writes_callback, true, NULL);
     __wt_spin_unlock(session, &conn->api_lock);
     WT_ERR(ret);
-#endif
 
     /*
-     * Mark disaggregated btrees read-only before switching role to follower to prevent concurrent
-     * eviction paths, especially parent split path, from dirtying pages during the step-down
-     * window.
+     * Copy prepared updates to ingest while this node is still the leader, so no follower reader
+     * sees ingest without them.
+     */
+    WT_ERR(__disagg_step_down_copy_prepared(session));
+
+    /*
+     * Mark disaggregated btrees outdated before switching role to follower so eviction discards
+     * their pages instead of writing them, and the split paths refuse to run on them.
      */
     WT_WITH_HANDLE_LIST_READ_LOCK(
-      session, ret = __disagg_mark_btrees_readonly_and_outdated_then_step_down(session));
+      session, ret = __disagg_mark_btrees_outdated_then_step_down(session));
     WT_ERR(ret);
 
     /*
@@ -2171,18 +2576,20 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
     }
 
     /*
-     * Clear the step-down timestamp and epoch. No write transaction runs concurrently with the
-     * step-down, but the lock is still required for readers: transaction begin reads the step-down
-     * timestamp under it, so a transaction that sees the timestamp cleared is guaranteed to also
-     * see the earlier switch of the role to follower. Without that ordering a reader could observe
-     * the stale leader role with no step-down timestamp and read only stable, missing ingest
-     * content.
+     * Clear the step-down timestamp. No write transaction runs concurrently with the step-down, but
+     * the lock is still required for readers: transaction begin reads the step-down timestamp under
+     * it, so a transaction that sees the timestamp cleared is guaranteed to also see the earlier
+     * switch of the role to follower. Without that ordering a reader could observe the stale leader
+     * role with no step-down timestamp and read only stable, missing ingest content.
      */
     __wt_writelock(session, &conn->txn_global.step_down_lock);
     __wt_atomic_store_uint64_relaxed(&conn->txn_global.step_down_timestamp, WT_TS_NONE);
+    __wt_writeunlock(session, &conn->txn_global.step_down_lock);
+
+    /* The schema lock held in this function orders the schema epoch assignment. */
     __wt_atomic_store_uint64_relaxed(
       &conn->txn_global.step_down_disaggregated_schema_epoch, WT_SCHEMA_EPOCH_NONE);
-    __wt_writeunlock(session, &conn->txn_global.step_down_lock);
+
     if (step_down_ts != WT_TS_NONE)
         WT_STAT_CONN_INCR(session, disagg_step_down_completed);
     WT_STAT_CONN_SET(session, txn_stepdown_ts_set, 0);
@@ -2363,12 +2770,13 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
     WT_DECL_RET;
     WT_ITEM complete_checkpoint_meta;
     WT_NAMED_PAGE_LOG *npage_log;
-    uint64_t time_start, time_stop;
+    uint64_t last_checkpoint_lsn, time_start, time_stop;
     bool leader, picked_up, was_leader;
 
     conn = S2C(session);
     leader = was_leader = __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader);
     npage_log = NULL;
+    last_checkpoint_lsn = WT_DISAGG_LSN_NONE;
     picked_up = false;
 
     WT_CLEAR(complete_checkpoint_meta);
@@ -2412,9 +2820,17 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
              * still a follower.
              */
             if (!leader) {
+                /*
+                 * The LSN is applied with the checkpoint, in the same call and under the same lock:
+                 * an install without one records the checkpoint as unknown, so a later abandon
+                 * cannot name a boundary this node does not have.
+                 */
+                WT_ERR(__disagg_config_get_checkpoint_lsn(session, cfg, &last_checkpoint_lsn));
                 WT_ERR_MSG_CHK(session,
-                  __wti_disagg_pick_up_checkpoint_meta(session, cval.str, cval.len, false),
-                  "Failed to pick up a new checkpoint with config: %.*s", (int)cval.len, cval.str);
+                  __wti_disagg_pick_up_checkpoint_meta(
+                    session, cval.str, cval.len, false, last_checkpoint_lsn),
+                  "Failed to pick up a new checkpoint (LSN %" PRIu64 ") with config: %.*s",
+                  last_checkpoint_lsn, (int)cval.len, cval.str);
             }
         }
     }
@@ -2533,12 +2949,6 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
         WT_STAT_CONN_SET(session, disagg_checkpoint_binary_compatible_version,
           WT_DISAGG_CHECKPOINT_META_VERSION_STABLE_UNENCODED);
 
-        /* If we are starting as a primary, abandon a previous incomplete checkpoint. */
-        if (leader) {
-            WT_WITH_CHECKPOINT_LOCK(session, ret = __disagg_abandon_checkpoint(session));
-            WT_ERR_MSG_CHK(session, ret, "Failed to abandon the incomplete checkpoint");
-        }
-
         /* Initialize the shared metadata table. */
         WT_ERR(__disagg_metadata_table_init(session));
 
@@ -2546,23 +2956,23 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
         WT_ERR_NOTFOUND_OK(
           __wt_config_gets(session, cfg, "disaggregated.checkpoint_meta", &cval), true);
         if (ret == 0 && cval.len > 0) {
+            WT_ERR(__disagg_config_get_checkpoint_lsn(session, cfg, &last_checkpoint_lsn));
             WT_ERR_MSG_CHK(session,
-              __wti_disagg_pick_up_checkpoint_meta(session, cval.str, cval.len, true),
+              __wti_disagg_pick_up_checkpoint_meta(
+                session, cval.str, cval.len, true, last_checkpoint_lsn),
               "Failed to pick up a new checkpoint with config: %.*s", (int)cval.len, cval.str);
             picked_up = true;
         }
 
-        /* If we are starting as primary (e.g., for internal testing), begin the checkpoint. */
+        /* If we are starting as primary (e.g., for internal testing), pick up the newest one. */
         if (leader && !picked_up) {
             ret = __wti_layered_get_disagg_checkpoint(
-              session, cfg, NULL, NULL, &complete_checkpoint_meta);
+              session, cfg, &last_checkpoint_lsn, NULL, &complete_checkpoint_meta);
             WT_ERR_NOTFOUND_OK(ret, true);
             if (ret == 0) {
                 /* Pick up the checkpoint we just found. */
-                ret = __wti_disagg_pick_up_checkpoint_meta(
-                  session, complete_checkpoint_meta.data, complete_checkpoint_meta.size, true);
-
-                __wt_buf_free(session, &complete_checkpoint_meta);
+                ret = __wti_disagg_pick_up_checkpoint_meta(session, complete_checkpoint_meta.data,
+                  complete_checkpoint_meta.size, true, last_checkpoint_lsn);
                 WT_ERR_MSG_CHK(session, ret, "Failed to pick up checkpoint metadata");
             } else if (WT_CHECK_AND_RESET(ret, WT_NOTFOUND)) {
                 __wt_verbose_debug2(session, WT_VERB_DISAGGREGATED_STORAGE, "%s",
@@ -2573,6 +2983,19 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
                     WT_ERR(__wti_disagg_adopt_stable_tombstone_encoding(
                       session, false, "a new database"));
             }
+        }
+
+        /*
+         * If we are starting as a primary, abandon the incomplete checkpoint that follows the one
+         * this node continues from. The pickup above recorded that checkpoint's completion LSN.
+         */
+        if (leader) {
+            WT_WITH_CHECKPOINT_LOCK(session, ret = __disagg_abandon_checkpoint(session));
+            WT_ERR_MSG_CHK(session, ret, "Failed to abandon the incomplete checkpoint");
+        }
+
+        /* If we are starting as primary (e.g., for internal testing), begin the checkpoint. */
+        if (leader && !picked_up) {
             WT_WITH_CHECKPOINT_LOCK(session, ret = __disagg_begin_checkpoint(session));
             WT_ERR_MSG_CHK(session, ret, "Failed to begin a new checkpoint");
         }
@@ -2612,6 +3035,10 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
         if (cval.len > 0 && cval.val >= 0)
             conn->page_delta.delta_pct = (uint32_t)cval.val;
 
+        WT_ERR(__wt_config_gets(session, cfg, "page_delta.delta_pct_of_target_page_size", &cval));
+        if (cval.val)
+            F_SET(&conn->page_delta, WT_DELTA_PCT_OF_TARGET_PAGE_SIZE);
+
         /* Get the threshold fraction of keys removed from the disk image to force a full page. */
         WT_ERR(__wt_config_gets(session, cfg, "page_delta.delete_pct", &cval));
         if (cval.len > 0 && cval.val >= 0)
@@ -2633,6 +3060,8 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
     }
 
 err:
+    __wt_buf_free(session, &complete_checkpoint_meta);
+
     /* Dump available logged errors into the event handler to ease debugging. */
     if (ret != 0)
         __wt_error_log_to_handler(session);
@@ -2964,6 +3393,14 @@ __wt_disagg_advance_checkpoint(WT_SESSION_IMPL *session, bool ckpt_success)
           disagg->npage_log->page_log->pl_complete_checkpoint(
             disagg->npage_log->page_log, &session->iface, &complete_args),
           "Failed to complete checkpoint");
+
+        /*
+         * A successful completion names the checkpoint, and an abandon needs that LSN to bound what
+         * it discards.
+         */
+        WT_ASSERT_ALWAYS(session, complete_args.lsn != WT_DISAGG_LSN_NONE,
+          "The page log must return the LSN at which the checkpoint completed");
+        disagg->last_checkpoint_lsn = complete_args.lsn;
 
         __wt_atomic_store_uint64_release(
           &conn->disaggregated_storage.last_checkpoint_timestamp, checkpoint_timestamp);

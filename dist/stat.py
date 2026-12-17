@@ -124,8 +124,8 @@ def check_otel_additions_removals(all_stats):
         print('Too many new stats:')
         for desc in new:
             print(desc)
-        raise Exception(f'Too many new stats (total {len(new)}). Consider the cost of adding these \
-            to Grafana.')
+        raise Exception(f'Too many new stats (total {len(new)}). Consider the cost of adding these '
+            + 'to Grafana.')
 
     # Append new stats.
     with open('otel.txt', 'a') as f:
