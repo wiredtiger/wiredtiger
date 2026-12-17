@@ -830,8 +830,7 @@ dirty_eviction_config:
         config_single(NULL, "cache.eviction_updates_trigger=95", false);
     }
 
-    /* An explicit small cache is kept, as it is for runs where precise checkpoint can be turned
-     * off. */
+    /* Don't raise an explicit cache below 2048MB, the size that turns precise checkpoint off. */
     if (GV(PRECISE_CHECKPOINT) && GV(CACHE) < PRECISE_CHECKPOINT_MIN_CACHE &&
       !(config_explicit(NULL, "cache") && GV(CACHE) < 2048)) {
         WARN("Setting cache to minimum of %" PRIu32 "MB due to precise_checkpoint",
