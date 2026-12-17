@@ -328,6 +328,11 @@ disagg_stepdown_hold_prepared(TINFO *tinfo)
     hold = g.stepdown_in_progress && !GV(DISAGG_STEPDOWN_WRITE_MIRRORING) &&
       g.stepdown_held_count < (g.stepdown_ts == 0 ? WT_MAX(1, cap / 2) : cap) &&
       mmrand(&tinfo->data_rnd, 1, 4) == 1;
+    /*
+     * A prepare taken before the timestamp releases either once the timestamp is set, resolving on
+     * the leader, or once the role change is done; one taken after it can only do the latter.
+     */
+    until_role_change = g.stepdown_ts != 0 || mmrand(&tinfo->data_rnd, 1, 2) == 1;
     if (hold) {
         ++g.stepdown_held_count;
         tinfo->stepdown_held = true;
@@ -337,12 +342,7 @@ disagg_stepdown_hold_prepared(TINFO *tinfo)
     if (!hold)
         return (straddler);
 
-    /*
-     * Release either once the timestamp is set, resolving on the leader, or once the role change is
-     * done. The pause acknowledgment protocol keeps a resolution from overlapping the
-     * reconfiguration.
-     */
-    until_role_change = mmrand(&tinfo->data_rnd, 1, 2) == 1;
+    /* The pause acknowledgment protocol keeps a resolution from overlapping the reconfiguration. */
     for (;;) {
         __wt_sleep(0, 10 * WT_THOUSAND);
         testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
