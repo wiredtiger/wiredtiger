@@ -70,9 +70,6 @@
  */
 #cmakedefine HAVE_UNITTEST_ASSERTS 1
 
-/* Define to 1 if the user has explicitly enabled memkind builds. */
-#cmakedefine ENABLE_MEMKIND 1
-
 /* Define to 1 if the user has set enable antithesis. */
 #cmakedefine ENABLE_ANTITHESIS 1
 
@@ -121,6 +118,9 @@
 
 /* Spinlock type from mutex.h. */
 #cmakedefine SPINLOCK_TYPE @SPINLOCK_TYPE_CONFIG_VAR@
+
+/* Read/write lock type from mutex.h. */
+#cmakedefine READ_WRITE_LOCK_TYPE @READ_WRITE_LOCK_TYPE_CONFIG_VAR@
 
 /* Define to 1 if the target system is big endian */
 #cmakedefine WORDS_BIGENDIAN 1

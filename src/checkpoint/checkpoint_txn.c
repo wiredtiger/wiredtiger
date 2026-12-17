@@ -43,7 +43,7 @@ static int
 __checkpoint_name_ok(WT_SESSION_IMPL *session, const char *name, size_t len, bool allow_all)
 {
     /* Check for characters we don't want to see in a metadata file. */
-    WT_RET(__wt_name_check(session, name, len, true));
+    WT_RET(__wt_name_check(session, name, len, false, true));
 
     /*
      * The internal checkpoint name is special, applications aren't allowed to use it. Be aggressive
@@ -117,9 +117,11 @@ __checkpoint_init(WT_SESSION_IMPL *session)
     /* Initialize the checkpoint progress tracking data. */
     WT_CLEAR(conn->ckpt.progress);
 
-    /* Initialize the checkpoint reconciliation and sync time accumulators. */
+    /* Initialize the checkpoint time accumulators. */
+    __wt_atomic_store_uint64_relaxed(&conn->ckpt.parallel_wait_ticks, 0);
     __wt_atomic_store_uint64_relaxed(&conn->ckpt.reconcile_time_ticks, 0);
     __wt_atomic_store_uint64_relaxed(&conn->ckpt.sync_time_ticks, 0);
+    __wt_atomic_store_uint64_relaxed(&conn->ckpt.walk_ticks, 0);
 }
 
 /*
@@ -536,7 +538,7 @@ __checkpoint_wait_reduce_dirty_cache(WT_SESSION_IMPL *session)
     __wt_epoch(session, &conn->ckpt.scrub.timer_start);
 
     /* Give up if scrubbing is disabled. */
-    if (evict->eviction_checkpoint_target < DBL_EPSILON)
+    if (__wt_atomic_load_double_relaxed(&evict->eviction_checkpoint_target) < DBL_EPSILON)
         return;
 
     bytes_written_start = __wt_atomic_load_uint64_relaxed(&cache->bytes_written);
@@ -550,14 +552,15 @@ __checkpoint_wait_reduce_dirty_cache(WT_SESSION_IMPL *session)
         return;
 
     current_dirty = (100.0 * __wt_cache_dirty_leaf_inuse(cache)) / cache_size;
-    if (current_dirty <= evict->eviction_checkpoint_target)
+    if (current_dirty <= __wt_atomic_load_double_relaxed(&evict->eviction_checkpoint_target))
         return;
 
     /* Stop if we write as much dirty data as is currently in cache. */
     max_write = __wt_cache_dirty_leaf_inuse(cache);
 
     /* Set the dirty trigger to the target value. */
-    __checkpoint_set_scrub_target(session, evict->eviction_checkpoint_target);
+    __checkpoint_set_scrub_target(
+      session, __wt_atomic_load_double_relaxed(&evict->eviction_checkpoint_target));
 
     /* Wait while the dirty level is going down. */
     for (;;) {
@@ -566,7 +569,8 @@ __checkpoint_wait_reduce_dirty_cache(WT_SESSION_IMPL *session)
 
         prev_dirty = current_dirty;
         current_dirty = (100.0 * __wt_cache_dirty_leaf_inuse(cache)) / cache_size;
-        if (current_dirty <= evict->eviction_checkpoint_target || current_dirty >= prev_dirty)
+        if (current_dirty <= __wt_atomic_load_double_relaxed(&evict->eviction_checkpoint_target) ||
+          current_dirty >= prev_dirty)
             break;
 
         /*
@@ -682,7 +686,8 @@ __checkpoint_scrub_progress(
           "Checkpoint scrub %s for %" PRIu64
           " seconds, cache dirty %.1f%% (target %.1f%%), wrote %" PRIu64 " MB while waiting",
           closing ? "ran" : "has been running", time_diff, current_dirty,
-          conn->evict->eviction_checkpoint_target, bytes_written / WT_MEGABYTE);
+          __wt_atomic_load_double_relaxed(&conn->evict->eviction_checkpoint_target),
+          bytes_written / WT_MEGABYTE);
         conn->ckpt.progress.msg_count++;
     }
 }
@@ -916,7 +921,7 @@ __checkpoint_fail_reset(WT_SESSION_IMPL *session)
     WT_BTREE *btree;
 
     btree = S2BT(session);
-    btree->modified = true;
+    __wt_atomic_store_bool_relaxed(&btree->modified, true);
 
     /* Revert the in-memory root page accounting as we have failed during checkpointing. */
     __wt_block_disagg_checkpoint_rollback(session);
@@ -1083,12 +1088,13 @@ __checkpoint_prepare(WT_SESSION_IMPL *session, bool *trackingp)
 
     /* Bring all entries in the disaggregated schema operations queue to this checkpoint. */
     __wt_spin_lock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
-    TAILQ_FOREACH (entry, &conn->disaggregated_storage.shared_metadata_qh, q)
+    for (entry = __wt_disagg_shared_metadata_queue_first(session); entry != NULL;
+      entry = __wt_disagg_shared_metadata_queue_next(entry))
         entry->deferred = false;
     __wt_spin_unlock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
-    /* Wait for the commit generation to drain before bumping the snapshot. */
-    __wt_gen_next_drain(session, WT_GEN_TXN_COMMIT);
+    /* Wait for the transaction ID release generation to drain before bumping the snapshot. */
+    __wt_gen_next_drain(session, WT_GEN_RELEASING_TXN_ID);
 
     /*
      * Refresh our snapshot here, doing so prevents us from racing with the stable timestamp moving
@@ -1967,7 +1973,7 @@ __checkpoint_db_internal(WT_SESSION_IMPL *session, const char *cfg[])
 
     if ((ret = __wti_checkpoint_parallel_commit(session)) != 0)
         WT_ERR_PANIC(session, ret, "Checkpoint worker transaction commit failed");
-    if ((ret = __wt_txn_commit(session, NULL)) != 0)
+    if ((ret = __wt_txn_commit(session, NULL, WT_TS_NONE)) != 0)
         WT_ERR_PANIC(session, ret, "Checkpoint transaction commit failed");
 
     /* Clear the checkpoint flag, as it governs the checkpoint transaction above. */
@@ -2097,7 +2103,7 @@ err:
          */
         WT_DHANDLE_CLEAR(session);
         WT_STAT_CONN_SET(session, checkpoint_state, WTI_CHECKPOINT_STATE_ROLLBACK);
-        WT_TRET_MSG(session, __wt_txn_rollback(session, NULL, false), "%s",
+        WT_TRET_MSG(session, __wt_txn_rollback(session, NULL, false, WT_TS_NONE), "%s",
           "Checkpoint transaction rollback failed");
     }
 
@@ -2116,6 +2122,12 @@ err:
     WT_TRET(__checkpoint_disagg_advance(session, ckpt_tmp_ts, !failed && ret == 0));
 
     WT_TRET(__checkpoint_teardown(session, failed, saved_isolation));
+
+    /* The history store handles are acquired outside the checkpoint handle list. */
+    if (hs_dhandle != NULL)
+        WT_WITH_DHANDLE(session, hs_dhandle, WT_TRET(__wt_session_release_dhandle(session)));
+    if (hs_dhandle_shared != NULL)
+        WT_WITH_DHANDLE(session, hs_dhandle_shared, WT_TRET(__wt_session_release_dhandle(session)));
 
     return (ret);
 }
@@ -2592,8 +2604,8 @@ __checkpoint_lock_dirty_tree(WT_SESSION_IMPL *session, bool is_checkpoint, bool 
      * we want to periodically check if we need to delete old checkpoints that may have been in use
      * by an open cursor.
      */
-    if (!btree->modified && !force && is_checkpoint && is_wt_ckpt && !is_drop &&
-      !bm->can_truncate(btree->bm, session)) {
+    if (!__wt_atomic_load_bool_relaxed(&btree->modified) && !force && is_checkpoint && is_wt_ckpt &&
+      !is_drop && !bm->can_truncate(btree->bm, session)) {
         /* In the common case of the timer set forever, don't even check the time. */
         skip_ckpt = true;
         if (btree->clean_ckpt_timer != WT_BTREE_CLEAN_CKPT_FOREVER) {
@@ -2791,7 +2803,8 @@ __checkpoint_mark_skip(WT_SESSION_IMPL *session, WT_CKPT *ckptbase, bool force)
      * in a cursor after taking any checkpoint, which means it must exist.
      */
     F_CLR_ATOMIC_32(btree, WT_BTREE_SKIP_CKPT);
-    if (!btree->modified && !force && !bm->can_truncate(bm, session)) {
+    if (!__wt_atomic_load_bool_relaxed(&btree->modified) && !force &&
+      !bm->can_truncate(bm, session)) {
         u_int count = 0;
 
         if (__checkpoint_skip_ckptlist(ckptbase, &count)) {
@@ -3143,7 +3156,13 @@ __checkpoint_tree(WT_SESSION_IMPL *session, bool is_checkpoint, const char *cfg[
      * modified flag. The "unless reconciliation skips updates" problem is handled in the
      * reconciliation code: if reconciliation skips updates, it sets the modified flag itself.
      */
-    __wt_tsan_suppress_store_bool(&btree->modified, false);
+    __wt_atomic_store_bool_relaxed(&btree->modified, false);
+
+    /*
+     * Order the modified clear ahead of the reads of page dirty state, which needs a full barrier.
+     * Threads dirtying a page order it the other way by re-checking the tree's flag after dirtying
+     * the page.
+     */
     WT_FULL_BARRIER();
 
     /* Tell logging that a file checkpoint is starting. */
@@ -3282,7 +3301,7 @@ err:
      * If the checkpoint didn't complete successfully, make sure the tree is marked dirty.
      */
     if (ret != 0) {
-        btree->modified = true;
+        __wt_atomic_store_bool_relaxed(&btree->modified, true);
         conn->modified = true;
     }
 
@@ -3490,7 +3509,7 @@ __checkpoint_metadata(WT_SESSION_IMPL *session, const char *cfg[], WT_TXN *txn)
     if (__wt_conn_is_disagg(session) &&
       __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader)) {
         WT_RET(__wt_session_get_dhandle(session, WT_DISAGG_METADATA_URI, NULL, NULL, 0));
-        if (S2BT(session)->modified)
+        if (__wt_atomic_load_bool_relaxed(&S2BT(session)->modified))
             ret = __wt_checkpoint_file(session, cfg);
         WT_TRET(__wt_session_release_dhandle(session));
         WT_RET(ret);
@@ -3604,7 +3623,7 @@ __wt_checkpoint_close(WT_SESSION_IMPL *session, bool final)
 {
     WT_BTREE *btree;
     WT_DECL_RET;
-    bool bulk, metadata, need_tracking;
+    bool bulk, metadata, modified, need_tracking;
 
     WT_ASSERT_SPINLOCK_OWNED(session, &session->dhandle->close_lock);
 
@@ -3619,15 +3638,20 @@ __wt_checkpoint_close(WT_SESSION_IMPL *session, bool final)
     if (final && !metadata)
         return (__wt_evict_file(session, WT_SYNC_DISCARD));
 
+    /* An outdated disaggregated btree is never written, whether or not it was dirtied. */
+    if (__wt_btree_is_outdated_disagg(session))
+        return (__wt_evict_file(session, WT_SYNC_DISCARD));
+
     /* Closing an unmodified file. */
-    if (!btree->modified && !bulk)
+    modified = __wt_atomic_load_bool_relaxed(&btree->modified);
+    if (!modified && !bulk)
         return (__wt_evict_file(session, WT_SYNC_DISCARD));
 
     /*
      * Don't flush data from modified trees independent of system-wide checkpoint. Flushing trees
      * can lead to files that are inconsistent on disk after a crash.
      */
-    if (btree->modified && !bulk && !metadata) {
+    if (modified && !bulk && !metadata) {
         ret = __wt_set_return(session, EBUSY);
         WT_RET_SUB(
           session, ret, WT_DIRTY_DATA, "the table has dirty data and cannot be closed yet");

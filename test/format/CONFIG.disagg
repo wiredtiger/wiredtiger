@@ -4,7 +4,6 @@
 # A configuration for disaggregated storage.
 backup=0
 background_compact=0
-block_cache=0
 # FIXME-WT-14738: Enable reverse collator once it is available for layered tables.
 btree.reverse=0
 checkpoint=on
@@ -18,6 +17,7 @@ runs.tables=3
 import=0
 ops.alter=0
 ops.compaction=0
+ops.prepare=1
 ops.salvage=0
 ops.throttle=0
 quiet=0

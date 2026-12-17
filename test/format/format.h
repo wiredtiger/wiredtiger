@@ -171,6 +171,11 @@ typedef struct {
     const char *track; /* Tag for tracking operation progress */
 } SAP;
 
+/* AUTOMATIC FLAG VALUE GENERATION START 0 */
+#define TIMESTAMP_OLDEST 0x1u
+#define TIMESTAMP_STABLE 0x2u
+/* AUTOMATIC FLAG VALUE GENERATION STOP 32 */
+
 typedef enum { ROW, VAR } table_type;
 typedef struct {
     u_int id;              /* table ID */
@@ -178,7 +183,8 @@ typedef struct {
     table_type type;       /* table type */
     char track_prefix[32]; /* table track message prefix */
 
-    bool mirror; /* Table is in a mirrored group */
+    bool mirror;   /* Table is in a mirrored group */
+    RWLOCK rwlock; /* Lock for shared/exclusive ops */
 
     uint32_t max_intl_page; /* page size configurations converted to bytes */
     uint32_t max_leaf_page;
@@ -243,6 +249,7 @@ typedef struct {
 
     bool backward_compatible;      /* Backward compatibility testing */
     bool configured;               /* Configuration completed */
+    bool load_done;                /* Initial load completed */
     wt_shared bool expect_failure; /* We expect a failure */
     bool reopen;                   /* Reopen an existing database */
     bool workers_finished;         /* Operations completed */
@@ -301,13 +308,6 @@ typedef struct {
     wt_timestamp_t timestamp_copy;          /* A copy of the timestamp, for safety checks */
 
     uint32_t operation_timeout_ms; /* Requested limit to complete operations in transaction */
-
-    /*
-     * Lock to prevent the stable timestamp from moving during the commit of prepared transactions.
-     * Otherwise, it may panic if the stable timestamp is moved to greater than or equal to the
-     * prepared transaction's durable timestamp when it is committing.
-     */
-    RWLOCK prepare_commit_lock;
 
     /*
      * Lock to freeze the timestamp counter during asynchronous step-down notification. Read lock:
@@ -389,8 +389,9 @@ typedef struct {
     u_int id;       /* Table ID */
     uint64_t keyno; /* Row number */
 
-    uint64_t ts;     /* Read/commit timestamp */
-    bool repeatable; /* Operation can be repeated */
+    wt_timestamp_t ts;         /* Timestamp at which to repeat the operation */
+    wt_timestamp_t durable_ts; /* Durable timestamp of the written or observed version */
+    bool repeatable;           /* Operation can be repeated */
 
     uint64_t last; /* Inclusive end of a truncate range */
 
@@ -453,14 +454,16 @@ typedef struct {
     uint64_t last; /* truncate range */
     WT_ITEM *lastkey, _lastkey;
 
-    bool ignore_prepare;      /* read with ignore_prepare */
-    bool repeatable_reads;    /* if read ops repeatable */
-    bool repeatable_wrap;     /* if circular buffer wrapped */
-    uint64_t opid;            /* Operation ID */
-    wt_timestamp_t commit_ts; /* commit timestamp */
-    wt_timestamp_t read_ts;   /* read timestamp */
-    wt_timestamp_t replay_ts; /* allocated timestamp for predictable replay */
-    wt_timestamp_t stable_ts; /* stable timestamp */
+    bool ignore_prepare;       /* read with ignore_prepare */
+    bool repeatable_reads;     /* if read ops repeatable */
+    bool repeatable_wrap;      /* if circular buffer wrapped */
+    uint64_t opid;             /* Operation ID */
+    wt_timestamp_t commit_ts;  /* commit timestamp */
+    wt_timestamp_t durable_ts; /* last committed transaction's durable timestamp */
+    wt_timestamp_t prepare_ts; /* prepare timestamp */
+    wt_timestamp_t read_ts;    /* read timestamp */
+    wt_timestamp_t replay_ts;  /* allocated timestamp for predictable replay */
+    wt_timestamp_t stable_ts;  /* stable timestamp */
     SNAP_STATE snap_states[2];
     SNAP_STATE *s; /* points to one of the snap_states */
 
@@ -537,7 +540,7 @@ void set_alarm(u_int);
 void set_core(bool);
 void snap_init(TINFO *);
 void snap_op_init(TINFO *, wt_timestamp_t, bool);
-void snap_repeat_stable(WT_SESSION *, TINFO **, size_t);
+void snap_repeat_stable(WT_SESSION *, TINFO **, size_t, bool);
 void snap_repeat_single(TINFO *);
 wt_timestamp_t snap_repeat_ts_span(void);
 int snap_repeat_txn(TINFO *);
@@ -550,6 +553,7 @@ void timestamp_init(void);
 wt_timestamp_t timestamp_minimum_committed(void);
 uint64_t next_timestamp(WT_SESSION *);
 void timestamp_once(WT_SESSION *, bool, bool);
+void timestamp_once_internal(WT_SESSION *, bool, bool, uint32_t);
 void timestamp_sync_threads_commit_ts(void);
 void replay_adjust_key(TINFO *, uint64_t);
 wt_timestamp_t replay_commit_ts(TINFO *);
@@ -587,6 +591,7 @@ void wts_create_database(void);
 void wts_create_home(void);
 void wts_dump(const char *, bool);
 void wts_load(void);
+void wts_load_done_stress(void);
 void wts_open(const char *, WT_CONNECTION **, bool);
 void wts_read_scan(TABLE *, void *);
 void wts_reopen(void);

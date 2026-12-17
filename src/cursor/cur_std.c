@@ -117,6 +117,22 @@ __wti_cursor_equals_notsup(WT_CURSOR *cursor, WT_CURSOR *other, int *equalp)
 }
 
 /*
+ * __wt_cursor_next_raw_kv_batch_notsup --
+ *     Unsupported cursor batch retrieval.
+ */
+int
+__wt_cursor_next_raw_kv_batch_notsup(
+  WT_CURSOR *cursor, WT_ITEM *keys, WT_ITEM *values, size_t count, size_t *returned_countp)
+{
+    WT_UNUSED(keys);
+    WT_UNUSED(values);
+    WT_UNUSED(count);
+    WT_UNUSED(returned_countp);
+
+    return (__wt_cursor_notsup(cursor));
+}
+
+/*
  * Cursor modify operation is supported only in limited cursor types and also the modify
  * operation is supported only with 'S' and 'u' value formats of the cursors. Because of
  * the conditional support of cursor modify operation, To provide a better error description
@@ -757,7 +773,7 @@ __wti_cursor_cache(WT_CURSOR *cursor, WT_DATA_HANDLE *dhandle)
     TAILQ_REMOVE(&session->cursors, cursor, q);
     TAILQ_INSERT_HEAD(&session->cursor_cache[bucket], cursor, q);
 
-    (void)__wt_atomic_sub_uint32_relaxed(&S2C(session)->open_cursor_count, 1);
+    (void)__wt_atomic_sub_uint32_relaxed(&session->open_cursor_count, 1);
     WT_STAT_CONN_INCR(session, cursor_cached_count);
     WT_STAT_DSRC_DECR(session, cursor_open_count);
     F_SET(cursor, WT_CURSTD_CACHED);
@@ -787,7 +803,7 @@ __wti_cursor_reopen(WT_CURSOR *cursor, WT_DATA_HANDLE *dhandle)
     __wt_cursor_dhandle_incr_use(session);
     WT_DHANDLE_RELEASE(dhandle);
 
-    (void)__wt_atomic_add_uint32_relaxed(&S2C(session)->open_cursor_count, 1);
+    (void)__wt_atomic_add_uint32_relaxed(&session->open_cursor_count, 1);
     WT_STAT_CONN_DECR(session, cursor_cached_count);
     WT_STAT_DSRC_INCR(session, cursor_open_count);
 
@@ -807,7 +823,8 @@ __wti_cursor_cache_release(WT_SESSION_IMPL *session, WT_CURSOR *cursor, bool *re
     WT_DECL_RET;
 
     *released = false;
-    if (!F_ISSET(cursor, WT_CURSTD_CACHEABLE) || !F_ISSET(session, WT_SESSION_CACHE_CURSORS))
+    if (!F_ISSET(cursor, WT_CURSTD_CACHEABLE) || !F_ISSET(cursor, WT_CURSTD_OPEN) ||
+      !F_ISSET(session, WT_SESSION_CACHE_CURSORS))
         return (0);
 
     WT_ASSERT(session, !F_ISSET(cursor, WT_CURSTD_BULK | WT_CURSTD_CACHED));
@@ -983,6 +1000,15 @@ __cursor_reuse_or_init(WT_SESSION_IMPL *session, WT_CURSOR *cursor, const char *
         if (cval.val != 0)
             F_SET(cursor, WT_CURSTD_RAW);
 
+        /* WT_CURSTD_BLIND_REMOVE */
+        WT_RET(__wt_config_gets_def(session, cfg, "blind_remove", 0, &cval));
+        if (cval.val) {
+            if (!WT_PREFIX_MATCH(cursor->internal_uri, "layered:"))
+                WT_RET_MSG(session, ENOTSUP, "%s: blind_remove is only supported on layered tables",
+                  cursor->internal_uri);
+            F_SET(cursor, WT_CURSTD_BLIND_REMOVE);
+        }
+
         /* WT_CURSTD_DEBUG_RESET_EVICT */
         WT_RET(__cursor_config_debug(cursor, cfg));
 
@@ -1025,6 +1051,49 @@ __cursor_reuse_or_init(WT_SESSION_IMPL *session, WT_CURSOR *cursor, const char *
     if (*readonlyp) /* We do not cache read-only cursors. */
         F_CLR(cursor, WT_CURSTD_CACHEABLE);
 
+    return (0);
+}
+
+/*
+ * __wti_cursor_config_prefetch --
+ *     Parse a cursor's pre-fetch configuration, reporting whether the configuration specifies a
+ *     pre-fetch setting and what that setting is. A cursor that does not specify a setting inherits
+ *     the session's.
+ */
+int
+__wti_cursor_config_prefetch(
+  WT_SESSION_IMPL *session, const char *cfg[], bool *setp, bool *enabledp)
+{
+    WT_CONFIG_ITEM cval;
+
+    *setp = *enabledp = false;
+
+    WT_RET(__wt_config_gets_def(session, cfg, "prefetch.enabled", 0, &cval));
+    if (cval.len == 0)
+        return (0);
+
+    *setp = true;
+    *enabledp = cval.val != 0;
+    if (*enabledp && !S2C(session)->prefetch.available)
+        WT_RET_MSG(session, EINVAL,
+          "pre-fetching cannot be enabled for the cursor if pre-fetching is configured as "
+          "unavailable");
+    return (0);
+}
+
+/*
+ * __wti_btcur_config_prefetch --
+ *     Set a btree cursor's pre-fetch flags from its configuration.
+ */
+int
+__wti_btcur_config_prefetch(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *cbt, const char *cfg[])
+{
+    bool enabled, set;
+
+    F_CLR(cbt, WT_CBT_PREFETCH_DISABLED | WT_CBT_PREFETCH_ENABLED);
+    WT_RET(__wti_cursor_config_prefetch(session, cfg, &set, &enabled));
+    if (set)
+        F_SET(cbt, enabled ? WT_CBT_PREFETCH_ENABLED : WT_CBT_PREFETCH_DISABLED);
     return (0);
 }
 
@@ -1096,28 +1165,36 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
              * For these configuration values, there is no difference in the resulting cursor other
              * than flag values, so fix them up according to the given configuration.
              */
-            F_CLR(cursor, WT_CURSTD_APPEND | WT_CURSTD_OVERWRITE | WT_CURSTD_RAW);
+            F_CLR(cursor,
+              WT_CURSTD_APPEND | WT_CURSTD_BLIND_REMOVE | WT_CURSTD_OVERWRITE | WT_CURSTD_RAW);
             F_SET(cursor, overwrite_flag);
             /*
-             * If this is a btree cursor, clear its read_once flag.
+             * The cached cursor is being reused by a new open, so its read_once and pre-fetch
+             * settings must come from the new configuration, and the previous user's reads must not
+             * decide when the new user pre-fetches. A layered cursor clears and re-parses its
+             * pre-fetch setting here.
              */
             if (WT_BTREE_PREFIX(cursor->internal_uri)) {
                 cbt = (WT_CURSOR_BTREE *)cursor;
-                F_CLR(cbt, WT_CBT_READ_ONCE);
+                F_CLR(cbt, WT_CBT_CONFIG_FLAGS);
+                WT_CLEAR(cbt->pf);
             } else {
                 cbt = NULL;
+                if (WT_PREFIX_MATCH(cursor->internal_uri, "layered:"))
+                    WT_ERR(__wti_clayered_config_prefetch(session, cursor, cfg));
             }
 
             cdump = NULL;
-            WT_RET(__cursor_reuse_or_init(session, cursor, cfg, &readonly, NULL, &cdump));
+            WT_ERR(__cursor_reuse_or_init(session, cursor, cfg, &readonly, NULL, &cdump));
             /* Since owner == NULL */
             WT_ASSERT(session, cdump == NULL);
 
             if (cbt) {
                 if (have_config) {
-                    WT_RET(__wt_config_gets_def(session, cfg, "read_once", 0, &cval));
+                    WT_ERR(__wt_config_gets_def(session, cfg, "read_once", 0, &cval));
                     if (cval.val != 0)
                         F_SET(cbt, WT_CBT_READ_ONCE);
+                    WT_ERR(__wti_btcur_config_prefetch(session, cbt, cfg));
                 }
 
                 /*
@@ -1132,6 +1209,11 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
         }
     }
     return (WT_NOTFOUND);
+
+err:
+    /* Close the reopened cursor, returning it to the cache. */
+    WT_TRET(cursor->close(cursor));
+    return (ret);
 }
 
 /*
@@ -1148,7 +1230,7 @@ __wt_cursor_close(WT_CURSOR *cursor)
     if (F_ISSET(cursor, WT_CURSTD_OPEN)) {
         TAILQ_REMOVE(&session->cursors, cursor, q);
 
-        (void)__wt_atomic_sub_uint32_relaxed(&S2C(session)->open_cursor_count, 1);
+        (void)__wt_atomic_sub_uint32_relaxed(&session->open_cursor_count, 1);
         WT_STAT_DSRC_DECR(session, cursor_open_count);
     }
     __wt_buf_free(session, &cursor->key);
@@ -1259,8 +1341,18 @@ __wti_cursor_reconfigure(WT_CURSOR *cursor, const char *config)
     WT_CONFIG_ITEM cval;
     WT_DECL_RET;
     WT_SESSION_IMPL *session;
+    bool blind_remove;
 
     CURSOR_API_CALL_CONF(cursor, session, ret, reconfigure, config, cfg, NULL);
+
+    blind_remove = F_ISSET(cursor, WT_CURSTD_BLIND_REMOVE);
+    if ((ret = __wt_config_getones(session, config, "blind_remove", &cval)) == 0) {
+        blind_remove = cval.val;
+        if (blind_remove && !WT_PREFIX_MATCH(cursor->internal_uri, "layered:"))
+            WT_ERR_MSG(session, ENOTSUP, "%s: blind_remove is only supported on layered tables",
+              cursor->internal_uri);
+    } else
+        WT_ERR_NOTFOUND_OK(ret, false);
 
     /* Reconfiguration resets the cursor. */
     WT_ERR(cursor->reset(cursor));
@@ -1277,6 +1369,14 @@ __wti_cursor_reconfigure(WT_CURSOR *cursor, const char *config)
         } else
             WT_ERR_NOTFOUND_OK(ret, false);
     }
+
+    /*
+     * blind_remove
+     */
+    if (blind_remove)
+        F_SET(cursor, WT_CURSTD_BLIND_REMOVE);
+    else
+        F_CLR(cursor, WT_CURSTD_BLIND_REMOVE);
 
     /*
      * overwrite
@@ -1488,26 +1588,6 @@ __wt_cursor_dup_position(WT_CURSOR *to_dup, WT_CURSOR *cursor)
 }
 
 /*
- * __wt_cursor_lookup_str --
- *     Search a cursor with string keys and values for a key, and return the value, or NULL if the
- *     cursor has no such key. The value is valid until the cursor moves.
- */
-int
-__wt_cursor_lookup_str(WT_CURSOR *cursor, const char *key, const char **valuep)
-{
-    WT_DECL_RET;
-
-    *valuep = NULL;
-
-    cursor->set_key(cursor, key);
-    WT_RET_NOTFOUND_OK(ret = cursor->search(cursor));
-    if (ret == WT_NOTFOUND)
-        return (0);
-
-    return (cursor->get_value(cursor, valuep));
-}
-
-/*
  * __wt_cursor_init --
  *     Default cursor initialization.
  */
@@ -1523,10 +1603,12 @@ __wt_cursor_init(
 
     session = CUR2S(cursor);
 
+    bool owns_internal_uri = false;
     if (cursor->internal_uri == NULL) {
         /* Various cursor code assumes there is an internal URI, so there better be one to set. */
         WT_ASSERT(session, uri != NULL);
         WT_RET(__wt_strdup(session, uri, &cursor->internal_uri));
+        owns_internal_uri = true;
     }
 
     /* WT_CURSTD_OVERWRITE */
@@ -1567,17 +1649,15 @@ __wt_cursor_init(
 
     /* WT_CURSTD_OPEN */
     F_SET(cursor, WT_CURSTD_OPEN);
-    (void)__wt_atomic_add_uint32_relaxed(&S2C(session)->open_cursor_count, 1);
+    (void)__wt_atomic_add_uint32_relaxed(&session->open_cursor_count, 1);
     WT_STAT_DSRC_INCR(session, cursor_open_count);
 
     *cursorp = (cdump != NULL) ? cdump : cursor;
     return (0);
 
 err:
-    if (ret != 0) {
+    if (owns_internal_uri)
         __wt_free(session, cursor->internal_uri);
-        cursor->internal_uri = NULL;
-    }
     return (ret);
 }
 

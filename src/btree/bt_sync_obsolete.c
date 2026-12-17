@@ -146,8 +146,7 @@ __sync_obsolete_inmem_evict_or_mark_dirty(WT_SESSION_IMPL *session, WT_REF *ref)
 
     has_stop = WT_TIME_AGGREGATE_HAS_STOP(&newest_ta);
     if (do_visibility_check && has_stop)
-        obsolete = __wt_txn_visible_all(
-          session, newest_ta.newest_stop_txn, newest_ta.newest_stop_durable_ts);
+        obsolete = __wt_txn_ta_newest_stop_visible_all(session, &newest_ta);
 
     if (obsolete) {
         __wt_verbose_debug2(session, WT_VERB_CHECKPOINT_CLEANUP,
@@ -210,8 +209,7 @@ __sync_obsolete_deleted_cleanup(WT_SESSION_IMPL *session, WT_REF *ref, bool *vis
 
     *visible_allp = false;
     page_del = ref->page_del;
-    if (page_del == NULL ||
-      __wt_txn_visible_all(session, page_del->txnid, page_del->pg_del_durable_ts)) {
+    if (__wt_page_del_visible_all(session, page_del, true)) {
         WT_RET(__wt_page_parent_modify_set(session, ref, false));
         *visible_allp = true;
         __wt_verbose_debug2(session, WT_VERB_CHECKPOINT_CLEANUP,
@@ -259,8 +257,7 @@ __sync_obsolete_disk_cleanup(WT_SESSION_IMPL *session, WT_REF *ref, bool *ref_de
          * store.
          */
         WT_TIME_AGGREGATE_MERGE_OBSOLETE_VISIBLE(session, &newest_ta, &addr.ta);
-        obsolete = __wt_txn_visible_all(
-          session, newest_ta.newest_stop_txn, newest_ta.newest_stop_durable_ts);
+        obsolete = __wt_txn_ta_newest_stop_visible_all(session, &newest_ta);
     }
 
     __wt_verbose_debug2(session, WT_VERB_CHECKPOINT_CLEANUP,
@@ -291,6 +288,7 @@ static int
 __sync_obsolete_cleanup_one(
   WT_SESSION_IMPL *session, WT_REF *ref, bool *deletedp, bool *visible_allp)
 {
+    WT_ADDR_COPY addr;
     WT_DECL_RET;
     WT_REF_STATE new_state, previous_state, ref_state;
     bool ref_deleted;
@@ -329,8 +327,19 @@ __sync_obsolete_cleanup_one(
          */
         new_state = previous_state;
         if (previous_state == WT_REF_DELETED) {
-            *deletedp = true;
-            ret = __sync_obsolete_deleted_cleanup(session, ref, visible_allp);
+            /*
+             * Process the ref while it still has fast-delete information or an address: the
+             * parent's last written image may still reference the page. The fast-delete information
+             * alone is not enough, a cursor walk frees it once the delete is globally visible
+             * without marking the parent dirty. A reconciliation of the parent that discards the
+             * page clears both, leaving nothing to remove.
+             */
+            if (ref->page_del != NULL || __wt_ref_addr_copy(session, ref, &addr)) {
+                *deletedp = true;
+                ret = __sync_obsolete_deleted_cleanup(session, ref, visible_allp);
+            } else
+                __wt_verbose_debug2(session, WT_VERB_CHECKPOINT_CLEANUP,
+                  "%p: skipping deleted page already removed by reconciliation", (void *)ref);
         } else if (previous_state == WT_REF_DISK) {
             ret = __sync_obsolete_disk_cleanup(session, ref, &ref_deleted);
             if (ref_deleted) {
