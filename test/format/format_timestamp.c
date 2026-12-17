@@ -33,7 +33,7 @@
  *     Return the timestamp lesser than the minimum of in-use committed timestamps.
  */
 static wt_timestamp_t
-__timestamp_minimum_committed(bool stepdown, TINFO *skip)
+__timestamp_minimum_committed(bool stepdown)
 {
     TINFO **tlp;
     wt_timestamp_t commit_ts, ts;
@@ -45,10 +45,9 @@ __timestamp_minimum_committed(bool stepdown, TINFO *skip)
     ts = __wt_atomic_load_uint64_acquire(&g.timestamp);
     if (tinfo_list != NULL)
         for (tlp = tinfo_list; *tlp != NULL; ++tlp) {
-            if (*tlp == skip)
-                continue;
-            /* Parked prepares cannot resolve at or below the step-down timestamp. */
-            if (stepdown && STEPDOWN_RESOLVES_ON_FOLLOWER((*tlp)->stepdown_resolution))
+            /* A held prepare resolves above the step-down timestamp once the role change is done.
+             */
+            if (stepdown && (*tlp)->stepdown_held)
                 continue;
             /*
              * Mirror verification can publish a timestamp greater than the worker's last commit,
@@ -79,12 +78,12 @@ __timestamp_minimum_committed(bool stepdown, TINFO *skip)
 wt_timestamp_t
 timestamp_minimum_committed(void)
 {
-    return (__timestamp_minimum_committed(false, NULL));
+    return (__timestamp_minimum_committed(false));
 }
 
 /*
  * timestamp_minimum_committed_for_stepdown --
- *     Return the drain limit while excluding prepares parked for the step-down.
+ *     Return the drain limit while excluding prepares held across the step-down.
  */
 wt_timestamp_t
 timestamp_minimum_committed_for_stepdown(void)
@@ -92,25 +91,7 @@ timestamp_minimum_committed_for_stepdown(void)
     wt_timestamp_t ts;
 
     testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    ts = __timestamp_minimum_committed(true, NULL);
-    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-    return (ts);
-}
-
-/*
- * timestamp_minimum_committed_others --
- *     Return the read limit for a resolving prepared writer: every other worker's commits, except
- *     prepares still parked for the follower before the role change.
- */
-wt_timestamp_t
-timestamp_minimum_committed_others(TINFO *tinfo)
-{
-    wt_timestamp_t ts;
-    bool parked;
-
-    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    parked = disagg_stepdown_parking();
-    ts = __timestamp_minimum_committed(parked, tinfo);
+    ts = __timestamp_minimum_committed(true);
     testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     return (ts);
 }

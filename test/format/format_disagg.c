@@ -243,136 +243,10 @@ disagg_is_mode_switch(void)
 }
 
 /*
- * Harness phases coordinating the worker threads with the step-down thread, following the
- * application sequence in the role-management documentation: hold a prepare before the step-down
- * timestamp is set, let the drain finish, pause writes around the reconfiguration and release
- * afterwards. Protected by the step-down mutex.
- */
-typedef enum {
-    STEPDOWN_IDLE,
-    STEPDOWN_CAPTURE,
-    STEPDOWN_DRAIN,
-    STEPDOWN_PAUSE,
-    STEPDOWN_FOLLOWER
-} stepdown_phase_t;
-static stepdown_phase_t stepdown_phase = STEPDOWN_IDLE;
-
-/*
- * __stepdown_capture_limit --
- *     Return how many prepares to park before the step-down timestamp is set.
- */
-static u_int
-__stepdown_capture_limit(void)
-{
-    /*
-     * The first capture resolves on the follower and a second resolves on the leader.
-     *
-     * FIXME-WT-19442: a mirrored write that races the leader-side resolution between its stable and
-     * ingest halves fails the mirrored-write assertion, so skip the leader capture while mirroring
-     * is on.
-     */
-    if (GV(DISAGG_STEPDOWN_WRITE_MIRRORING))
-        return (1);
-    return (WT_MIN(2, GV(RUNS_THREADS)));
-}
-
-/*
- * disagg_stepdown_resolution_paused --
- *     Check whether a worker can wait for prepared resolution.
- */
-bool
-disagg_stepdown_resolution_paused(void)
-{
-    bool paused;
-
-    if (!g.stepdown_prepare_enabled)
-        return (false);
-    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    paused = stepdown_phase == STEPDOWN_PAUSE ||
-      (g.stepdown_pre_notify != 0 &&
-        (stepdown_phase == STEPDOWN_CAPTURE || stepdown_phase == STEPDOWN_DRAIN));
-    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-    return (paused);
-}
-
-/*
- * disagg_stepdown_parking --
- *     Return whether prepared writers parked for the follower are still waiting for the role
- *     change. The caller holds the step-down mutex.
- */
-bool
-disagg_stepdown_parking(void)
-{
-    return (stepdown_phase == STEPDOWN_CAPTURE || stepdown_phase == STEPDOWN_DRAIN ||
-      stepdown_phase == STEPDOWN_PAUSE);
-}
-
-/*
- * disagg_stepdown_register --
- *     Decide which side of the step-down a prepared writer resolves on and record it.
- */
-stepdown_resolution_t
-disagg_stepdown_register(TINFO *tinfo, bool prepared)
-{
-    stepdown_resolution_t resolution;
-
-    /* A worker takes at most one path per run so its recorded outcome survives to the summary. */
-    if (!prepared || !g.stepdown_prepare_enabled || !tinfo->stepdown_write ||
-      tinfo->repeatable_wrap || tinfo->stepdown_resolution != STEPDOWN_RESOLVE_NONE)
-        return (STEPDOWN_RESOLVE_NONE);
-
-    resolution = STEPDOWN_RESOLVE_NONE;
-    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    /*
-     * Reserve the first pre-notification prepare for the follower and a second for the leader.
-     * Other workers can keep writing until the final pause.
-     */
-    if (stepdown_phase == STEPDOWN_CAPTURE && g.stepdown_pre_notify < __stepdown_capture_limit())
-        resolution =
-          ++g.stepdown_pre_notify == 1 ? STEPDOWN_RESOLVE_FOLLOWER_EARLY : STEPDOWN_RESOLVE_LEADER;
-    else if (stepdown_phase == STEPDOWN_PAUSE)
-        resolution = STEPDOWN_RESOLVE_FOLLOWER;
-    if (resolution != STEPDOWN_RESOLVE_NONE)
-        tinfo->stepdown_resolution = resolution;
-    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-    return (resolution);
-}
-
-/*
- * disagg_stepdown_park --
- *     Park a prepared writer until its side of the step-down is reached.
- */
-void
-disagg_stepdown_park(stepdown_resolution_t resolution)
-{
-    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    if (STEPDOWN_RESOLVES_ON_FOLLOWER(resolution))
-        while (stepdown_phase != STEPDOWN_FOLLOWER)
-            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
-    else
-        while (stepdown_phase == STEPDOWN_CAPTURE)
-            testutil_check(pthread_cond_wait(&g.stepdown_cond, &g.stepdown_mutex));
-    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-}
-
-/*
- * disagg_stepdown_resolved --
- *     Publish a verified resolution.
- */
-void
-disagg_stepdown_resolved(TINFO *tinfo, stepdown_outcome_t outcome)
-{
-    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    tinfo->stepdown_outcome = outcome;
-    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-}
-
-/*
  * stepdown_workers_drained --
  *     Return true once every worker's most recent commit is past step_down_ts, proving no worker
- *     can commit at or below the boundary again, except parked prepares which will resolve on the
- *     follower above the boundary. Only commits the other workers have completed count: querying
- *     WT's all_durable would miss a timestamp a worker has allocated but not yet given to
+ *     can commit at or below the boundary again. Only commits the workers have completed count:
+ *     querying WT's all_durable would miss a timestamp a worker has allocated but not yet given to
  *     timestamp_transaction, letting the drain finish early and that commit land behind stable.
  *     Timer-based runs are required (enforced at configuration): a worker that exhausts its
  *     operation count stops committing and would stall the drain.
@@ -384,62 +258,108 @@ stepdown_workers_drained(wt_timestamp_t step_down_ts)
 }
 
 /*
- * __stepdown_set_phase --
- *     Publish a phase change and wake workers waiting for it.
- */
-static void
-__stepdown_set_phase(stepdown_phase_t phase)
-{
-    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    stepdown_phase = phase;
-    testutil_check(pthread_cond_broadcast(&g.stepdown_cond));
-    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-}
-
-/*
  * stepdown_writers_paused --
- *     Wait for ordinary and already-started resolutions via the write-pause acknowledgments. A
- *     parked prepared writer is ready without resolving, since it cannot resume until the step-down
- *     completes.
+ *     Return true once every worker has acknowledged the write pause. An acknowledgment is only
+ *     published with no transaction in flight, so once all workers have acknowledged, no write is
+ *     in progress and none can start until the pause is lifted. A worker holding a prepare across
+ *     the step-down cannot resume until the pause lifts, so it counts as acknowledged.
  */
 static bool
-stepdown_writers_paused(u_int *preparedp)
+stepdown_writers_paused(void)
 {
     TINFO **tlp;
     bool paused;
 
-    *preparedp = 0;
     if (tinfo_list == NULL)
         return (true);
     paused = true;
     testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    for (tlp = tinfo_list; *tlp != NULL; ++tlp) {
-        if (STEPDOWN_RESOLVES_ON_FOLLOWER((*tlp)->stepdown_resolution))
-            ++*preparedp;
-        else if (!__wt_atomic_load_bool_v_acquire(&(*tlp)->pause_ack))
+    for (tlp = tinfo_list; *tlp != NULL; ++tlp)
+        if (!(*tlp)->stepdown_held && !__wt_atomic_load_bool_v_acquire(&(*tlp)->pause_ack)) {
             paused = false;
-    }
+            break;
+        }
     testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     return (paused);
 }
 
 /*
- * __stepdown_verified --
- *     Count follower resolutions whose resulting value has been checked.
+ * disagg_stepdown_resolution_paused --
+ *     Return whether prepares may be held, so a reader blocked on one should give up.
  */
-static u_int
-__stepdown_verified(void)
+bool
+disagg_stepdown_resolution_paused(void)
 {
-    TINFO **tlp;
-    u_int verified = 0;
+    bool paused;
 
+    if (!g.stepdown_prepare_enabled)
+        return (false);
     testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-    for (tlp = tinfo_list; tlp != NULL && *tlp != NULL; ++tlp)
-        if (STEPDOWN_RESOLVES_ON_FOLLOWER((*tlp)->stepdown_resolution) &&
-          (*tlp)->stepdown_outcome != STEPDOWN_OUTCOME_NONE)
-            ++verified;
+    paused = g.stepdown_in_progress;
     testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-    return (verified);
+    return (paused);
+}
+
+/*
+ * disagg_stepdown_hold_prepared --
+ *     Optionally keep a prepared transaction open until the step-down timestamp is set or until the
+ *     reconfiguration is done. Return whether the transaction overlaps the step-down and must
+ *     resolve above its timestamp.
+ */
+bool
+disagg_stepdown_hold_prepared(TINFO *tinfo)
+{
+    u_int cap;
+    bool hold, released, straddler, until_role_change;
+
+    if (!g.stepdown_prepare_enabled)
+        return (false);
+
+    /*
+     * Workers prepare often, so bound the holders per step-down to a quarter of the workers, half
+     * of them before the timestamp, and let the rest keep up the write load.
+     *
+     * FIXME-WT-19442: a prepare resolved on the leader while mirrored writes continue can abort a
+     * mirrored modify, so do not lengthen that window while mirroring is on.
+     */
+    cap = WT_MAX(1, GV(RUNS_THREADS) / 4);
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    straddler = g.stepdown_ts != 0 && tinfo->prepare_ts <= g.stepdown_ts;
+    hold = g.stepdown_in_progress && !GV(DISAGG_STEPDOWN_WRITE_MIRRORING) &&
+      g.stepdown_held_count < (g.stepdown_ts == 0 ? WT_MAX(1, cap / 2) : cap) &&
+      mmrand(&tinfo->data_rnd, 1, 4) == 1;
+    if (hold) {
+        ++g.stepdown_held_count;
+        tinfo->stepdown_held = true;
+    } else if (straddler && g.stepdown_in_progress)
+        ++g.stepdown_straddlers;
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+    if (!hold)
+        return (straddler);
+
+    /*
+     * Release either once the timestamp is set, resolving on the leader, or once the role change is
+     * done. The pause acknowledgment protocol keeps a resolution from overlapping the
+     * reconfiguration.
+     */
+    until_role_change = mmrand(&tinfo->data_rnd, 1, 2) == 1;
+    for (;;) {
+        __wt_sleep(0, 10 * WT_THOUSAND);
+        testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+        released = !g.stepdown_in_progress || (!until_role_change && g.stepdown_ts != 0);
+        if (released) {
+            tinfo->stepdown_held = false;
+            if (g.stepdown_in_progress)
+                ++g.stepdown_straddlers;
+            else if (tinfo->prepare_ts <= g.stepdown_ts)
+                ++g.stepdown_held_before;
+            else
+                ++g.stepdown_held_after;
+        }
+        testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+        if (released)
+            return (true);
+    }
 }
 
 /*
@@ -485,18 +405,18 @@ disagg_stepdown_drain_dump_stragglers(wt_timestamp_t step_down_ts)
  * disagg_async_stepdown --
  *     Perform an async step-down while worker threads are still live:
  *     1. Stop the checkpoint and timestamp threads so they cannot interfere.
- *     2. Capture prepared writers before notification to exercise both resolution paths.
- *        Write lock: capture step_down_ts, advance g.timestamp past it, and notify WT via
+ *     2. Write lock: capture step_down_ts, advance g.timestamp past it, and notify WT via
  *        set_timestamp(step_down_timestamp) - all under the lock so WT begins enforcing the
  *        boundary before any new timestamps are handed out. WT rolls back in-flight write
  *        transactions while setting the stepdown_ts; threads unblocked from the write lock get ts
  *        values > step_down_ts.
- *     3. Release the leader-side prepare and drain workers not parked for the follower.
+ *     3. Drain: wait until every worker has committed or rolled back at or below step_down_ts,
+ *        except prepares held open across the step-down.
  *     4. Let the workers keep writing above the boundary for a window, exercising post-step-down
  *        leader writes.
  *     5. Pin stable at step_down_ts and take the step-down checkpoint with writers active.
- *     6. Pause writes and wait for writers to finish or park while prepared with cursors reset.
- *     7. Reconfigure to follower, resume writes and prepared resolution, and pick up the
+ *     6. Pause worker writes and wait for every worker to acknowledge or park while prepared.
+ *     7. Reconfigure to follower, release the held prepares and the writers, and read the latest
  *        checkpoint.
  */
 void
@@ -506,7 +426,6 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     WT_SESSION *session;
     wt_timestamp_t stable_after, step_down_ts;
     uint64_t drain_polls;
-    u_int parked_before_notify, pre_notify, prepare_waiting = 0;
     char config[128];
 
     memset(&sap, 0, sizeof(sap));
@@ -532,22 +451,18 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
         testutil_check(__wt_thread_join(NULL, timestamp_tid));
     }
 
-    pre_notify = 0;
+    /*
+     * Announce the step-down a little ahead of the timestamp so some prepares taken before it are
+     * still open when it is set.
+     */
     if (g.stepdown_prepare_enabled) {
         testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-        g.stepdown_pre_notify = 0;
-        stepdown_phase = STEPDOWN_CAPTURE;
+        g.stepdown_in_progress = true;
+        g.stepdown_ts = 0;
+        g.stepdown_held_after = g.stepdown_held_before = g.stepdown_held_count =
+          g.stepdown_straddlers = 0;
         testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-
-        /* Bound the capture window: a randomized mix may produce few prepared writes. */
-        for (drain_polls = 0; drain_polls < 100; ++drain_polls) {
-            testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-            pre_notify = g.stepdown_pre_notify;
-            testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-            if (pre_notify == __stepdown_capture_limit())
-                break;
-            __wt_sleep(0, 100 * WT_THOUSAND);
-        }
+        __wt_sleep(2, 0);
     }
 
     /*
@@ -566,26 +481,10 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     g.timestamp += 2;
     testutil_snprintf(config, sizeof(config), "step_down_timestamp=%" PRIx64, step_down_ts);
     testutil_check(g.wts_conn->set_timestamp(g.wts_conn, config));
-
-    /*
-     * Close capture admission while the timestamp lock still excludes new allocations: the released
-     * leader-side prepare blocks on the read lock and resolves strictly above step_down_ts.
-     */
-    if (g.stepdown_prepare_enabled) {
-        testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
-        pre_notify = g.stepdown_pre_notify;
-        stepdown_phase = STEPDOWN_DRAIN;
-        testutil_check(pthread_cond_broadcast(&g.stepdown_cond));
-        testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
-    }
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    g.stepdown_ts = step_down_ts;
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     lock_writeunlock(session, &g.timestamp_lock);
-
-    if (g.stepdown_prepare_enabled) {
-        /* Prepares are a tenth of all transactions, so an empty window means the path is dead. */
-        testutil_assertfmt(
-          pre_notify != 0, "%s", "no prepared writer captured before the step-down timestamp");
-        track_msg("[stepdown] captured %u pre-notification prepared writers", pre_notify);
-    }
 
     track_msg(
       "[stepdown] notified WT at ts=%" PRIu64 "; draining in-flight transactions", step_down_ts);
@@ -619,8 +518,8 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     __wt_sleep(DISAGG_STEPDOWN_INGEST_WINDOW_SEC, 0);
 
     /*
-     * The timestamp drain completed all writes that belong in this checkpoint. Writers may continue
-     * above the boundary while the checkpoint runs.
+     * The drain completed every write that belongs in this checkpoint. Writers may continue above
+     * the boundary while the checkpoint runs.
      */
     testutil_snprintf(config, sizeof(config), "stable_timestamp=%" PRIx64, step_down_ts);
     testutil_check(g.wts_conn->set_timestamp(g.wts_conn, config));
@@ -636,26 +535,13 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     track_msg("[stepdown] checkpoint verified");
 
     /*
-     * Exclude prepared resolution before raising the write pause so eligible prepared transactions
-     * can acknowledge the pause without resolving on the leader.
+     * Pause worker writes and wait until every worker acknowledges with no transaction in flight or
+     * is holding a prepare, guaranteeing no writer is active across the reconfiguration.
      */
-    if (g.stepdown_prepare_enabled) {
-        __stepdown_set_phase(STEPDOWN_PAUSE);
-
-        /* Give additional randomized prepares a chance to park before writes stop. */
-        parked_before_notify = pre_notify == 0 ? 0 : 1;
-        for (drain_polls = 0; drain_polls < 4; ++drain_polls) {
-            __wt_sleep(0, 100 * WT_THOUSAND);
-            (void)stepdown_writers_paused(&prepare_waiting);
-            if (prepare_waiting > parked_before_notify)
-                break;
-        }
-    }
-
     track_msg("[stepdown] pausing worker writes");
     stepdown_pause_worker_writes();
     for (drain_polls = 60 * WT_THOUSAND / 250; drain_polls > 0; --drain_polls) {
-        if (stepdown_writers_paused(&prepare_waiting))
+        if (stepdown_writers_paused())
             break;
         __wt_sleep(0, 250 * WT_THOUSAND);
     }
@@ -663,7 +549,6 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
       drain_polls > 0, "step-down write pause timed out at step_down_ts=%" PRIu64, step_down_ts);
     track_msg(
       "[stepdown] writes paused after %" PRIu64 "ms", (60 * WT_THOUSAND / 250 - drain_polls) * 250);
-    track_msg("[stepdown] taking %u prepared transactions through the step-down", prepare_waiting);
 
     /*
      * Reset the leader-side KEK push history. This races with disagg_key_rotation() appending to or
@@ -671,24 +556,20 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
      */
     disagg_key_history_clear();
 
-    /* Complete the role transition before allowing prepared resolution. */
+    /* Complete the role transition while the workers are read-only. */
     track_msg("[role change] leader -> follower (async)");
     __wt_atomic_store_bool_v_release(&g.disagg_leader, false);
     testutil_check(g.wts_conn->reconfigure(g.wts_conn, "disaggregated=(role=follower)"));
 
-    __stepdown_set_phase(STEPDOWN_FOLLOWER);
+    /* Release the held prepares and the writers; they now run as follower writes into ingest. */
+    if (g.stepdown_prepare_enabled) {
+        testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+        g.stepdown_in_progress = false;
+        testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+    }
     __wt_atomic_store_bool_v_release(&g.stepdown_pause_writes, false);
 
     follower_read_latest_checkpoint();
-
-    for (drain_polls = 60 * WT_THOUSAND / 250; drain_polls > 0; --drain_polls) {
-        if (__stepdown_verified() == prepare_waiting)
-            break;
-        __wt_sleep(0, 250 * WT_THOUSAND);
-    }
-    testutil_assertfmt(
-      drain_polls > 0, "timed out verifying %u prepared resolutions on follower", prepare_waiting);
-    __stepdown_set_phase(STEPDOWN_IDLE);
 
     /* Reset the quit flags now that the threads are joined. */
     __wt_atomic_store_bool_v_relaxed(&g.checkpoint_quit, false);

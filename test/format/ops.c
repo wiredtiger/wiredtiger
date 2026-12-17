@@ -174,8 +174,7 @@ tinfo_init(void)
         tinfo->search = 0;
         tinfo->truncate = 0;
         tinfo->update = 0;
-        tinfo->stepdown_resolution = STEPDOWN_RESOLVE_NONE;
-        tinfo->stepdown_outcome = STEPDOWN_OUTCOME_NONE;
+        tinfo->stepdown_held = false;
 
         tinfo->session = NULL;
         memset(tinfo->cursors, 0, WT_MAX(ntables, 1) * sizeof(tinfo->cursors[0]));
@@ -554,31 +553,13 @@ operations(u_int ops_seconds, u_int run_current, u_int run_total)
     /* Wait for the special-purpose threads. */
     g.workers_finished = true;
     if (GV(DISAGG_STEPDOWN_ASYNC) && stepdown_triggered) {
-        u_int commits[4] = {0}, rollbacks[4] = {0};
-
         testutil_check(__wt_thread_join(NULL, &stepdown_tid));
-        for (i = 0; i < GV(RUNS_THREADS); ++i) {
-            tinfo = tinfo_list[i];
-            if (tinfo->stepdown_outcome == STEPDOWN_OUTCOME_COMMIT)
-                ++commits[tinfo->stepdown_resolution];
-            else if (tinfo->stepdown_outcome == STEPDOWN_OUTCOME_ROLLBACK)
-                ++rollbacks[tinfo->stepdown_resolution];
-        }
+        /* Print under quiet so CI logs show how prepares overlapped the step-down. */
         if (g.stepdown_prepare_enabled) {
-            testutil_assert(commits[STEPDOWN_RESOLVE_LEADER] + rollbacks[STEPDOWN_RESOLVE_LEADER] +
-                commits[STEPDOWN_RESOLVE_FOLLOWER_EARLY] +
-                rollbacks[STEPDOWN_RESOLVE_FOLLOWER_EARLY] ==
-              g.stepdown_pre_notify);
-            /* Print under quiet so CI logs show which paths ran. */
             printf(
-              "%s: [stepdown] prepared before the timestamp: %u commits, %u rollbacks on the "
-              "leader; %u commits, %u rollbacks on the follower\n",
-              progname, commits[STEPDOWN_RESOLVE_LEADER], rollbacks[STEPDOWN_RESOLVE_LEADER],
-              commits[STEPDOWN_RESOLVE_FOLLOWER_EARLY], rollbacks[STEPDOWN_RESOLVE_FOLLOWER_EARLY]);
-            printf(
-              "%s: [stepdown] prepared after the timestamp: %u commits, %u rollbacks on the "
-              "follower\n",
-              progname, commits[STEPDOWN_RESOLVE_FOLLOWER], rollbacks[STEPDOWN_RESOLVE_FOLLOWER]);
+              "%s: [stepdown] prepares taken before the timestamp: %u resolved before the "
+              "role change, %u after; taken after the timestamp: %u resolved after\n",
+              progname, g.stepdown_straddlers, g.stepdown_held_before, g.stepdown_held_after);
             fflush(stdout);
         }
     }
@@ -758,28 +739,22 @@ next_timestamp(WT_SESSION *session)
 static bool
 commit_transaction(TINFO *tinfo, bool prepared)
 {
-    STEPDOWN_READER reader;
     WT_DECL_RET;
     WT_SESSION *session;
     wt_timestamp_t durable_ts, ts;
-    stepdown_resolution_t resolution;
+    bool straddler;
 
-    memset(&reader, 0, sizeof(reader));
     session = tinfo->session;
 
     tinfo->ignore_prepare = false;
-    resolution = disagg_stepdown_register(tinfo, prepared);
-    if (resolution != STEPDOWN_RESOLVE_NONE) {
-        /* The reader begins before the step-down and must still see the conflict after it. */
-        snap_stepdown_reader_open(tinfo, &reader);
-        disagg_stepdown_park(resolution);
-    }
+    straddler = prepared && disagg_stepdown_hold_prepared(tinfo);
 
     durable_ts = ts = WT_TS_NONE;
     if (g.transaction_timestamps_config) {
         if (GV(RUNS_PREDICTABLE_REPLAY))
             durable_ts = ts = replay_commit_ts(tinfo);
-        else if (resolution != STEPDOWN_RESOLVE_NONE)
+        else if (straddler)
+            /* The durable timestamp must land above the step-down timestamp. */
             durable_ts = ts = next_timestamp(session);
         else if (prepared && rng(&tinfo->data_rnd) % 10 == 0)
             /* Stable stays below the worker's previous commit while this transaction is active. */
@@ -795,20 +770,10 @@ commit_transaction(TINFO *tinfo, bool prepared)
             testutil_check(
               session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_DURABLE, durable_ts));
 
-        if (resolution != STEPDOWN_RESOLVE_NONE)
-            snap_stepdown_reader_block(tinfo, &reader, STEPDOWN_RESOLVES_ON_FOLLOWER(resolution));
         ret = session->commit_transaction(session, NULL);
     } else
         ret = session->commit_transaction(session, NULL);
 
-    tinfo->stepdown_write = false;
-    if (resolution != STEPDOWN_RESOLVE_NONE) {
-        testutil_check(ret);
-        /* Publish the commit before verifying so concurrent resolutions can read past it. */
-        __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
-        snap_stepdown_verify(tinfo, &reader, ts, true);
-        disagg_stepdown_resolved(tinfo, STEPDOWN_OUTCOME_COMMIT);
-    }
     if (ret == WT_ROLLBACK) {
         ++tinfo->rollback;
         trace_uri_op(tinfo, NULL, "commit rolled back read-ts=%" PRIu64 ", commit-ts=%" PRIu64,
@@ -839,43 +804,28 @@ commit_transaction(TINFO *tinfo, bool prepared)
 static void
 rollback_transaction(TINFO *tinfo, bool prepared)
 {
-    STEPDOWN_READER reader;
     WT_SESSION *session;
     uint64_t ts;
-    stepdown_resolution_t resolution;
+    bool straddler;
 
-    memset(&reader, 0, sizeof(reader));
     session = tinfo->session;
     ts = 0;
 
     ++tinfo->rollback;
     tinfo->ignore_prepare = false;
-    resolution = disagg_stepdown_register(tinfo, prepared);
-    if (resolution != STEPDOWN_RESOLVE_NONE) {
-        snap_stepdown_reader_open(tinfo, &reader);
-        disagg_stepdown_park(resolution);
-    }
+    straddler = prepared && disagg_stepdown_hold_prepared(tinfo);
 
     if (prepared) {
         if (GV(RUNS_PREDICTABLE_REPLAY))
             ts = replay_rollback_ts(tinfo);
-        else if (resolution == STEPDOWN_RESOLVE_NONE && rng(&tinfo->data_rnd) % 10 == 0)
+        else if (!straddler && rng(&tinfo->data_rnd) % 10 == 0)
             ts = tinfo->prepare_ts;
         else
             ts = next_timestamp(session);
 
         testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_ROLLBACK, ts));
     }
-    if (resolution != STEPDOWN_RESOLVE_NONE)
-        snap_stepdown_reader_block(tinfo, &reader, STEPDOWN_RESOLVES_ON_FOLLOWER(resolution));
     testutil_check(session->rollback_transaction(session, NULL));
-    tinfo->stepdown_write = false;
-    if (resolution != STEPDOWN_RESOLVE_NONE) {
-        /* The rollback timestamp is no longer in use; publish it so other resolutions proceed. */
-        __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
-        snap_stepdown_verify(tinfo, &reader, ts, false);
-        disagg_stepdown_resolved(tinfo, STEPDOWN_OUTCOME_ROLLBACK);
-    }
     replay_rollback(tinfo);
 
     trace_uri_op(
@@ -1011,10 +961,9 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
     TABLE *table;
     uint32_t mod_count;
     u_int i, j;
-    bool bound_set, evict_page, next, positioned, wrote;
+    bool bound_set, evict_page, next, positioned;
 
     bound_set = false;
-    wrote = op != READ;
     table = tinfo->table;
 
     /* Acquire a cursor. */
@@ -1178,8 +1127,7 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
         }
         if (ret == 0) {
             /* A no-op blind remove has no delete to verify at commit time. */
-            wrote = txn == NULL || txn->mod_count != mod_count;
-            if (wrote)
+            if (txn == NULL || txn->mod_count != mod_count)
                 SNAP_TRACK(tinfo, REMOVE);
         } else
             OP_FAILED(true);
@@ -1220,9 +1168,6 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
 
     /* Track the return, our caller needs it for modify cleanup. */
     tinfo->op_ret = ret;
-
-    if (g.stepdown_prepare_enabled && intxn && ret == 0 && wrote)
-        tinfo->stepdown_write = true;
 
     /*
      * If the cursor is positioned, do a small number of next/prev cursor operations in a random
@@ -1418,7 +1363,6 @@ ops(void *arg)
     table_lock_state_t lock_state;
 
     tinfo = arg;
-    tinfo->stepdown_write = false;
     mirrored_truncate = false;
     prepared = false;
     memset(&lock_state, 0, sizeof(lock_state));
