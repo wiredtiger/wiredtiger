@@ -1084,7 +1084,7 @@ connection_runtime_config = [
         'disagg_role_transition',
         'disagg_truncate_entry_insert',
         'drop_deferred_hold', 'evict_reposition',
-        'failpoint_disagg_checkpoint_apply',
+        'failpoint_compact_replace_addr', 'failpoint_disagg_checkpoint_apply',
         'disagg_stable_dhandle_delay',
         'failpoint_disagg_checkpoint_queue_drain', 'failpoint_eviction_split',
         'failpoint_history_store_delete_key_from_ts',

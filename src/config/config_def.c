@@ -662,6 +662,7 @@ const char __WT_CONFIG_CHOICE_disagg_role_transition[] = "disagg_role_transition
 const char __WT_CONFIG_CHOICE_disagg_truncate_entry_insert[] = "disagg_truncate_entry_insert";
 const char __WT_CONFIG_CHOICE_drop_deferred_hold[] = "drop_deferred_hold";
 const char __WT_CONFIG_CHOICE_evict_reposition[] = "evict_reposition";
+const char __WT_CONFIG_CHOICE_failpoint_compact_replace_addr[] = "failpoint_compact_replace_addr";
 const char __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_apply[] =
   "failpoint_disagg_checkpoint_apply";
 const char __WT_CONFIG_CHOICE_disagg_stable_dhandle_delay[] = "disagg_stable_dhandle_delay";
@@ -708,6 +709,7 @@ static const char *confchk_timing_stress_for_test_choices[] = {
   __WT_CONFIG_CHOICE_conn_close_stress_log_printf, __WT_CONFIG_CHOICE_disagg_pickup_skip_signal,
   __WT_CONFIG_CHOICE_disagg_role_transition, __WT_CONFIG_CHOICE_disagg_truncate_entry_insert,
   __WT_CONFIG_CHOICE_drop_deferred_hold, __WT_CONFIG_CHOICE_evict_reposition,
+  __WT_CONFIG_CHOICE_failpoint_compact_replace_addr,
   __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_apply,
   __WT_CONFIG_CHOICE_disagg_stable_dhandle_delay,
   __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_queue_drain,
@@ -905,6 +907,7 @@ static const WT_CONFIG_CHECK confchk_WT_CONNECTION_reconfigure[] = {
     "\"conn_close_stress_log_printf\",\"disagg_pickup_skip_signal\","
     "\"disagg_role_transition\",\"disagg_truncate_entry_insert\","
     "\"drop_deferred_hold\",\"evict_reposition\","
+    "\"failpoint_compact_replace_addr\","
     "\"failpoint_disagg_checkpoint_apply\","
     "\"disagg_stable_dhandle_delay\","
     "\"failpoint_disagg_checkpoint_queue_drain\","
@@ -2644,6 +2647,7 @@ static const char *confchk_timing_stress_for_test2_choices[] = {
   __WT_CONFIG_CHOICE_conn_close_stress_log_printf, __WT_CONFIG_CHOICE_disagg_pickup_skip_signal,
   __WT_CONFIG_CHOICE_disagg_role_transition, __WT_CONFIG_CHOICE_disagg_truncate_entry_insert,
   __WT_CONFIG_CHOICE_drop_deferred_hold, __WT_CONFIG_CHOICE_evict_reposition,
+  __WT_CONFIG_CHOICE_failpoint_compact_replace_addr,
   __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_apply,
   __WT_CONFIG_CHOICE_disagg_stable_dhandle_delay,
   __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_queue_drain,
@@ -2884,6 +2888,7 @@ static const WT_CONFIG_CHECK confchk_wiredtiger_open[] = {
     "\"conn_close_stress_log_printf\",\"disagg_pickup_skip_signal\","
     "\"disagg_role_transition\",\"disagg_truncate_entry_insert\","
     "\"drop_deferred_hold\",\"evict_reposition\","
+    "\"failpoint_compact_replace_addr\","
     "\"failpoint_disagg_checkpoint_apply\","
     "\"disagg_stable_dhandle_delay\","
     "\"failpoint_disagg_checkpoint_queue_drain\","
@@ -2965,6 +2970,7 @@ static const char *confchk_timing_stress_for_test3_choices[] = {
   __WT_CONFIG_CHOICE_conn_close_stress_log_printf, __WT_CONFIG_CHOICE_disagg_pickup_skip_signal,
   __WT_CONFIG_CHOICE_disagg_role_transition, __WT_CONFIG_CHOICE_disagg_truncate_entry_insert,
   __WT_CONFIG_CHOICE_drop_deferred_hold, __WT_CONFIG_CHOICE_evict_reposition,
+  __WT_CONFIG_CHOICE_failpoint_compact_replace_addr,
   __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_apply,
   __WT_CONFIG_CHOICE_disagg_stable_dhandle_delay,
   __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_queue_drain,
@@ -3186,6 +3192,7 @@ static const WT_CONFIG_CHECK confchk_wiredtiger_open_all[] = {
     "\"conn_close_stress_log_printf\",\"disagg_pickup_skip_signal\","
     "\"disagg_role_transition\",\"disagg_truncate_entry_insert\","
     "\"drop_deferred_hold\",\"evict_reposition\","
+    "\"failpoint_compact_replace_addr\","
     "\"failpoint_disagg_checkpoint_apply\","
     "\"disagg_stable_dhandle_delay\","
     "\"failpoint_disagg_checkpoint_queue_drain\","
@@ -3270,6 +3277,7 @@ static const char *confchk_timing_stress_for_test4_choices[] = {
   __WT_CONFIG_CHOICE_conn_close_stress_log_printf, __WT_CONFIG_CHOICE_disagg_pickup_skip_signal,
   __WT_CONFIG_CHOICE_disagg_role_transition, __WT_CONFIG_CHOICE_disagg_truncate_entry_insert,
   __WT_CONFIG_CHOICE_drop_deferred_hold, __WT_CONFIG_CHOICE_evict_reposition,
+  __WT_CONFIG_CHOICE_failpoint_compact_replace_addr,
   __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_apply,
   __WT_CONFIG_CHOICE_disagg_stable_dhandle_delay,
   __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_queue_drain,
@@ -3481,6 +3489,7 @@ static const WT_CONFIG_CHECK confchk_wiredtiger_open_basecfg[] = {
     "\"conn_close_stress_log_printf\",\"disagg_pickup_skip_signal\","
     "\"disagg_role_transition\",\"disagg_truncate_entry_insert\","
     "\"drop_deferred_hold\",\"evict_reposition\","
+    "\"failpoint_compact_replace_addr\","
     "\"failpoint_disagg_checkpoint_apply\","
     "\"disagg_stable_dhandle_delay\","
     "\"failpoint_disagg_checkpoint_queue_drain\","
@@ -3561,6 +3570,7 @@ static const char *confchk_timing_stress_for_test5_choices[] = {
   __WT_CONFIG_CHOICE_conn_close_stress_log_printf, __WT_CONFIG_CHOICE_disagg_pickup_skip_signal,
   __WT_CONFIG_CHOICE_disagg_role_transition, __WT_CONFIG_CHOICE_disagg_truncate_entry_insert,
   __WT_CONFIG_CHOICE_drop_deferred_hold, __WT_CONFIG_CHOICE_evict_reposition,
+  __WT_CONFIG_CHOICE_failpoint_compact_replace_addr,
   __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_apply,
   __WT_CONFIG_CHOICE_disagg_stable_dhandle_delay,
   __WT_CONFIG_CHOICE_failpoint_disagg_checkpoint_queue_drain,
@@ -3772,6 +3782,7 @@ static const WT_CONFIG_CHECK confchk_wiredtiger_open_usercfg[] = {
     "\"conn_close_stress_log_printf\",\"disagg_pickup_skip_signal\","
     "\"disagg_role_transition\",\"disagg_truncate_entry_insert\","
     "\"drop_deferred_hold\",\"evict_reposition\","
+    "\"failpoint_compact_replace_addr\","
     "\"failpoint_disagg_checkpoint_apply\","
     "\"disagg_stable_dhandle_delay\","
     "\"failpoint_disagg_checkpoint_queue_drain\","

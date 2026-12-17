@@ -150,6 +150,12 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
             addr->type = WT_ADDR_LEAF_NO;
             break;
         }
+
+        /*
+         * Optionally hold the window open between reading the on-page address and installing the
+         * new one, to expose the race with a concurrent parent split instantiating the address.
+         */
+        __wt_timing_stress(session, WT_TIMING_STRESS_FAILPOINT_COMPACT_REPLACE_ADDR, NULL);
     }
 
     addr->block_cookie = new_cookie;

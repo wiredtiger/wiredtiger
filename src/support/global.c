@@ -42,6 +42,7 @@ const WT_NAME_FLAG __wt_stress_types[] = {
   {"disagg_truncate_entry_insert", WT_TIMING_STRESS_DISAGG_TRUNCATE_ENTRY_INSERT},
   {"drop_deferred_hold", WT_TIMING_STRESS_DROP_DEFERRED_HOLD},
   {"evict_reposition", WT_TIMING_STRESS_EVICT_REPOSITION},
+  {"failpoint_compact_replace_addr", WT_TIMING_STRESS_FAILPOINT_COMPACT_REPLACE_ADDR},
   {"failpoint_disagg_checkpoint_apply", WT_TIMING_STRESS_FAILPOINT_DISAGG_CHECKPOINT_APPLY},
   {"failpoint_disagg_checkpoint_queue_drain",
     WT_TIMING_STRESS_FAILPOINT_DISAGG_CHECKPOINT_QUEUE_DRAIN},
