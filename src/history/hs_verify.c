@@ -216,8 +216,10 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
             WT_ERR(__wt_compare(session, NULL, &key, chain.key, &cmp));
 
         if (cmp != 0) {
-            if (chain.open && per_key_checks)
+            if (chain.open && per_key_checks) {
                 WT_ERR(__hs_verify_chain_close(session, ds_cbt, &chain, tmp));
+                WT_STAT_CONN_INCR(session, verify_hs_keys);
+            }
 
             /*
              * Copy the key memory into our scratch buffer. The key will get invalidated on our next
@@ -285,11 +287,14 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
         }
 
         WT_TIME_WINDOW_COPY(&chain.newest_tw, hs_tw);
+        WT_STAT_CONN_INCRV(session, verify_bytes, key.size);
     }
     WT_ERR_NOTFOUND_OK(ret, true);
 
-    if (chain.open && per_key_checks)
+    if (chain.open && per_key_checks) {
         WT_TRET(__hs_verify_chain_close(session, ds_cbt, &chain, tmp));
+        WT_STAT_CONN_INCR(session, verify_hs_keys);
+    }
 
 err:
     F_CLR(&ds_cbt->iface, WT_CURSTD_IGNORE_TOMBSTONE);
@@ -476,6 +481,7 @@ __hs_verify(WT_SESSION_IMPL *session, uint32_t hs_id)
         checkpoint_oldest_ts =
           __hs_verify_checkpoint_oldest(session, ((WT_CURSOR_BTREE *)ds_cursor)->dhandle);
         WT_STAT_CONN_INCR(session, session_hs_verify_btrees_checked);
+        WT_STAT_CONN_INCR(session, verify_btrees);
 
         /* Note that the following call moves the hs cursor internally. */
         WT_ERR_NOTFOUND_OK(__hs_verify_id(session, hs_cursor, (WT_CURSOR_BTREE *)ds_cursor,

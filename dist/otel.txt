@@ -39,3 +39,11 @@ verify: disaggregated storage block manager time (usecs)
 verify: row key order time (usecs)
 verify: disk image time (usecs)
 verify: progress state
+verify: btrees checked
+verify: bytes validated
+verify: overflow items verified
+verify: disk images validated
+verify: keys verified
+verify: history store keys checked
+verify: block addresses verified
+verify: pages verified
