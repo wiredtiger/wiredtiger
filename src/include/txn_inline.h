@@ -187,6 +187,17 @@ __wt_txn_op_set_key(WT_SESSION_IMPL *session, const WT_ITEM *key)
 }
 
 /*
+ * __wt_prepare_state_unresolved --
+ *     Return if a prepare state describes an unresolved prepared operation. The caller is
+ *     responsible for loading the state with the ordering its context requires.
+ */
+static WT_INLINE bool
+__wt_prepare_state_unresolved(uint8_t prepare_state)
+{
+    return (prepare_state == WT_PREPARE_INPROGRESS || prepare_state == WT_PREPARE_LOCKED);
+}
+
+/*
  * __txn_apply_prepare_state_update --
  *     Change the prepared state of an update using the provided time point.
  */
@@ -594,26 +605,17 @@ __txn_should_assign_timestamp(WT_SESSION_IMPL *session, WT_TXN_OP *op)
 }
 
 /*
- * __txn_disagg_commit_ts_check --
- *     Transactions committing layered content on a disaggregated connection must carry a commit
- *     timestamp.
+ * __txn_disagg_write_ts_check --
+ *     Check timestamp requirements for writes to disaggregated tables.
  */
 static WT_INLINE int
-__txn_disagg_commit_ts_check(WT_SESSION_IMPL *session, WT_TXN *txn, WT_BTREE *btree)
+__txn_disagg_write_ts_check(WT_SESSION_IMPL *session, WT_TXN *txn, WT_BTREE *btree)
 {
     /* Internal threads, such as the drain worker, re-apply timestamps the original commit set. */
     if (F_ISSET(session, WT_SESSION_INTERNAL))
         return (0);
 
     if (!__wt_conn_is_disagg(session))
-        return (0);
-
-    /* Timestamp check is bypassed. */
-    if (FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_DISAGG_COMMIT_TS_OPTIONAL) ||
-      F_ISSET(txn, WT_TXN_TS_NOT_SET))
-        return (0);
-
-    if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_COMMIT))
         return (0);
 
     /* Metadata commits untimestamped by design and its transactions cannot be rolled back. */
@@ -624,7 +626,16 @@ __txn_disagg_commit_ts_check(WT_SESSION_IMPL *session, WT_TXN *txn, WT_BTREE *bt
     if (!F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT | WT_BTREE_DISAGGREGATED))
         return (0);
 
-    WT_RET_MSG(session, EINVAL, "commit timestamp is required for writes to disaggregated tables");
+    if (!F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_COMMIT)) {
+        /* These options permit an untimestamped write. */
+        if (FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_DISAGG_COMMIT_TS_OPTIONAL) ||
+          F_ISSET(txn, WT_TXN_TS_NOT_SET))
+            return (0);
+        WT_RET_MSG(
+          session, EINVAL, "commit timestamp is required for writes to disaggregated tables");
+    }
+
+    return (0);
 }
 
 /*
@@ -658,7 +669,7 @@ __wt_txn_timestamp_usage_check(WT_SESSION_IMPL *session, WT_BTREE *btree, wt_tim
     if (F_ISSET(S2C(session), WT_CONN_RECOVERING))
         return (0);
 
-    WT_RET(__txn_disagg_commit_ts_check(session, txn, btree));
+    WT_RET(__txn_disagg_write_ts_check(session, txn, btree));
 
     /* Check for disallowed timestamps. */
     if (LF_ISSET(WT_DHANDLE_TS_NEVER)) {
@@ -1275,6 +1286,21 @@ __wt_txn_tw_stop_visible_all(WT_SESSION_IMPL *session, WT_TIME_WINDOW *tw)
 }
 
 /*
+ * __wt_txn_ta_newest_stop_visible_all --
+ *     Is the newest stop point of the given aggregated time window visible to all (possible)
+ *     readers? A prepared time point is not visible to any reader, so exclude it first: the
+ *     aggregate's prepare flag is the only record that a stop point belongs to an uncommitted
+ *     prepared update.
+ */
+static WT_INLINE bool
+__wt_txn_ta_newest_stop_visible_all(WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta)
+{
+    if (ta->prepare)
+        return (false);
+    return (__wt_txn_visible_all(session, ta->newest_stop_txn, ta->newest_stop_durable_ts));
+}
+
+/*
  * __wt_txn_visible_id_snapshot --
  *     Is the id visible in terms of the given snapshot?
  */
@@ -1695,6 +1721,7 @@ __wt_txn_read_upd_list_internal(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *cbt, 
         if (upd_visible == WT_VISIBLE_PREPARE) {
             /* Ignore the prepared update, if transaction configuration says so. */
             if (F_ISSET(session->txn, WT_TXN_IGNORE_PREPARE)) {
+                ++session->txn->ignored_prepare_count;
                 prepare_txnid = upd->txnid;
                 continue;
             }
@@ -2054,6 +2081,23 @@ __wt_txn_claim_prepared_txn(WT_SESSION_IMPL *session, uint64_t prepared_id)
 }
 
 /*
+ * __wt_txn_stepdown_ts_read --
+ *     Read the step-down timestamp under the step-down lock. Use this when the result decides
+ *     behavior, not just an early exit: the timestamp is set and cleared on every step-down, and
+ *     the lock keeps the read consistent with those changes.
+ */
+static WT_INLINE wt_timestamp_t
+__wt_txn_stepdown_ts_read(WT_SESSION_IMPL *session)
+{
+    wt_timestamp_t step_down_ts;
+
+    __wt_readlock(session, &S2C(session)->txn_global.step_down_lock);
+    step_down_ts = __wt_atomic_load_uint64_relaxed(&S2C(session)->txn_global.step_down_timestamp);
+    __wt_readunlock(session, &S2C(session)->txn_global.step_down_lock);
+    return (step_down_ts);
+}
+
+/*
  * __wt_txn_stepdown_straddler_check --
  *     Setting the step-down timestamp announces a planned step-down: the stable constituent will be
  *     checkpointed at that timestamp, and everything committed after it must go to the ingest
@@ -2092,7 +2136,7 @@ __wt_txn_stepdown_straddler_check(WT_SESSION_IMPL *session, bool is_writer)
         (F_ISSET(txn, WT_TXN_RUNNING) && !F_ISSET(txn, WT_TXN_AUTOCOMMIT) &&
           txn->isolation == WT_ISO_SNAPSHOT));
 
-    if (!is_writer || stepdown_ts == WT_TS_NONE || txn->stepdown_ts_set)
+    if (!is_writer || stepdown_ts == WT_TS_NONE || F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET))
         return (0);
 
     __wt_verbose_debug1(session, WT_VERB_TRANSACTION,
@@ -2142,7 +2186,7 @@ __wt_txn_begin(WT_SESSION_IMPL *session, WT_CONF *conf)
     txn->time_point.commit_timestamp = WT_TS_NONE;
     txn->time_point.durable_timestamp = WT_TS_NONE;
     txn->first_commit_timestamp = WT_TS_NONE;
-    txn->stepdown_ts_set = false;
+    F_CLR(txn, WT_TXN_STEPDOWN_TS_SET);
     txn->modify_block_count = 0;
 
     WT_ASSERT(session, !F_ISSET(txn, WT_TXN_RUNNING));
@@ -2155,6 +2199,7 @@ __wt_txn_begin(WT_SESSION_IMPL *session, WT_CONF *conf)
     if (conf != NULL) {
         WT_ERR(__wt_conf_gets_def(session, conf, claim_prepared_id, 0, &cval));
         if (cval.len != 0) {
+            /* Claiming a prepare does not route its writes. */
             WT_ERR(__wt_txn_parse_prepared_id(session, &prepared_id, &cval));
             WT_ERR(__wt_txn_claim_prepared_txn(session, prepared_id));
             return (0);
@@ -2195,8 +2240,11 @@ __wt_txn_begin(WT_SESSION_IMPL *session, WT_CONF *conf)
      */
     if (__wt_conn_is_disagg(session)) {
         __wt_readlock(session, &S2C(session)->txn_global.step_down_lock);
-        txn->stepdown_ts_set = __wt_atomic_load_uint64_relaxed(
-                                 &S2C(session)->txn_global.step_down_timestamp) != WT_TS_NONE;
+        if (__wt_atomic_load_uint64_relaxed(&S2C(session)->txn_global.step_down_timestamp) !=
+          WT_TS_NONE)
+            F_SET(txn, WT_TXN_STEPDOWN_TS_SET);
+        else
+            F_CLR(txn, WT_TXN_STEPDOWN_TS_SET);
         __wt_readunlock(session, &S2C(session)->txn_global.step_down_lock);
     }
 

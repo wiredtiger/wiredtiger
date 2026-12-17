@@ -44,15 +44,16 @@
 #define MAX_TABLE_TYPE 2
 typedef enum { MIX = 0, ROW, COL } table_type; /* File type */
 
+/* The number of timestamp slots in a worker's prepare window. */
+#define PREPARE_TIMESTAMP_WINDOW 10
+
 /*
- * For a predictable run we reserve timestamps for each thread for the entire run. The timestamp for
- * the i-th key that a thread writes is given by the macro below. In a given iteration for each
- * thread, there are three timestamps available. We never use the second and only sometimes use the
- * third. The first is used as the commit and optionally as the prepared timestamp. The third as the
- * durable timestamp ahead of the commit timestamp.
+ * Each worker iteration in predictable replay gets a disjoint timestamp range. The first timestamp
+ * starts the window for sampling prepare, commit, durable and rollback timestamps.
  */
+#define TIMESTAMPS_PER_ITERATION (g.prepare ? PREPARE_TIMESTAMP_WINDOW + 2 : 3)
 #define RESERVED_TIMESTAMPS_FOR_ITERATION(threadcount, td, iter) \
-    (((iter) * (uint64_t)(threadcount) + (uint64_t)((td)->info)) * 3 + 1)
+    (((iter) * (uint64_t)(threadcount) + (uint64_t)((td)->info)) * TIMESTAMPS_PER_ITERATION + 1)
 
 #define PRED_REPLAY_STABLE_PERIOD 100
 
@@ -88,13 +89,14 @@ typedef struct {
     int nworkers;                /* Number workers configured */
     int status;                  /* Exit status */
 
-    bool checkpoint_slow_timing_stress;             /* Checkpoint slow timing stress */
-    bool disagg_stable_dhandle_delay_timing_stress; /* Disagg stable dhandle delay timing stress */
-    bool evict_reposition_timing_stress;            /* Reposition the cursor for read operations */
-    bool hs_checkpoint_timing_stress;               /* History store checkpoint timing stress */
-    bool precise_checkpoint;                        /* Use precise checkpoint */
-    bool prepare_checkpoint_delay_timing_stress;    /* Checkpoint prepare delay timing stress */
-    bool sweep_stress;                              /* Sweep stress test */
+    bool checkpoint_slow_timing_stress;              /* Checkpoint slow timing stress */
+    bool disagg_stable_dhandle_delay_timing_stress;  /* Disagg stable dhandle delay timing stress */
+    bool evict_reposition_timing_stress;             /* Reposition the cursor for read operations */
+    bool hs_checkpoint_timing_stress;                /* History store checkpoint timing stress */
+    bool precise_checkpoint;                         /* Use precise checkpoint */
+    bool prepare_checkpoint_delay_timing_stress;     /* Checkpoint prepare delay timing stress */
+    bool transaction_id_release_delay_timing_stress; /* Snapshot release delay timing stress */
+    bool sweep_stress;                               /* Sweep stress test */
 
     uint64_t ts_oldest;                   /* Current oldest timestamp */
     uint64_t ts_stable;                   /* Current stable timestamp */

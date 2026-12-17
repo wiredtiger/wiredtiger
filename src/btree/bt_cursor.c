@@ -207,6 +207,54 @@ __cursor_size_chk(WT_SESSION_IMPL *session, WT_ITEM *kv)
 }
 
 /*
+ * The most a key and value cell can add to the item itself in a disaggregated page: a descriptor
+ * byte and a packed size for each cell, and a packed time window on the value.
+ */
+#define WT_DISAGG_ITEM_CELL_RESERVE   \
+    (2 * (1 + WT_INTPACK64_MAXSIZE) + \
+      (sizeof(WT_TIME_WINDOW) / sizeof(uint64_t)) * WT_INTPACK64_MAXSIZE)
+
+/*
+ * The most the history store adds to a key and value when it saves an update: the history store key
+ * (WT_HS_KEY_FORMAT, "IuQQ") has four packed integers around the user key (the btree ID, the user
+ * key's length, the start timestamp and a counter) and the history store value (WT_HS_VALUE_FORMAT,
+ * "QQQu") has three around the user value (the stop and durable timestamps and the update type),
+ * since the trailing "u" has no length. The history store is written without going through this
+ * check, so the item has to leave room for its own history store record.
+ */
+#define WT_DISAGG_HS_RECORD_RESERVE (7 * WT_INTPACK64_MAXSIZE)
+
+/*
+ * __cursor_disagg_size_chk --
+ *     Return if a key and value are too large to fit in a single disaggregated page.
+ */
+static WT_INLINE int
+__cursor_disagg_size_chk(WT_SESSION_IMPL *session, const WT_ITEM *key, const WT_ITEM *value)
+{
+    WT_BTREE *btree = S2BT(session);
+    WT_BM *bm = btree->bm;
+    size_t kv_size, size;
+
+    if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED))
+        return (0);
+
+    kv_size = value->size + (btree->type == BTREE_ROW ? key->size : 0);
+
+    /* Add the room for the history store record and the cells, then the page and block headers. */
+    size = kv_size + WT_DISAGG_HS_RECORD_RESERVE + WT_DISAGG_ITEM_CELL_RESERVE;
+    WT_RET(bm->write_size(bm, session, &size));
+
+    if (size > WT_BLOCK_DISAGG_MAX_WRITE_SIZE) {
+        WT_STAT_CONN_DSRC_INCR(session, cursor_write_exceeds_disagg_page_limit);
+        WT_RET_MSG(session, EINVAL,
+          "key and value size of %" WT_SIZET_FMT
+          " bytes exceeds the maximum size of a disaggregated page of %d bytes",
+          kv_size, (int)WT_BLOCK_DISAGG_MAX_WRITE_SIZE);
+    }
+    return (0);
+}
+
+/*
  * __cursor_valid_insert --
  *     Check the insert list for a valid update.
  */
@@ -1155,6 +1203,148 @@ err:
 }
 
 /*
+ * __btcur_seek_retain --
+ *     Keep the cursor on the blocked record a seek landed on, so a retry re-reads it. Only
+ *     iteration normally records how to re-read a record.
+ */
+static int
+__btcur_seek_retain(WT_CURSOR_BTREE *cbt, bool next)
+{
+    __wti_btcur_iterate_setup(cbt);
+    cbt->iter_retry = cbt->ins != NULL ? WT_CBT_RETRY_INSERT : WT_CBT_RETRY_PAGE;
+    F_SET(cbt, next ? WT_CBT_ITERATE_RETRY_NEXT : WT_CBT_ITERATE_RETRY_PREV);
+
+    /* Expose the blocked key, as iteration does on a conflict. */
+    WT_RET(__wt_key_return(cbt));
+    F_CLR(&cbt->iface, WT_CURSTD_KEY_SET);
+    return (0);
+}
+
+/*
+ * __btcur_seek_requested_side --
+ *     Return whether a record that compares to the seek key as given is on the requested side.
+ */
+static WT_INLINE bool
+__btcur_seek_requested_side(int cmp, bool next, bool inclusive)
+{
+    return ((cmp == 0 && inclusive) || (next && cmp > 0) || (!next && cmp < 0));
+}
+
+/*
+ * __btcur_seek --
+ *     Search for the seek key, then read the landed record or step from it.
+ */
+static int
+__btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
+{
+    WT_CURSOR *cursor;
+    WT_DECL_RET;
+    WT_SESSION_IMPL *session;
+    bool key_out_of_bounds, upper, valid;
+
+    cursor = &cbt->iface;
+    session = CUR2S(cbt);
+    key_out_of_bounds = upper = valid = false;
+
+    WT_ASSERT(session, CUR2BT(cbt)->type == BTREE_ROW);
+
+    WT_RET(__wt_txn_search_check(session));
+
+    /* The reset releases the pinned page, so copy a key that points into it. */
+    WT_ERR(__wt_cursor_localkey(cursor));
+    __cursor_novalue(cursor);
+    WT_ERR(__wt_cursor_func_init(cbt, true));
+
+    /* Stepping only checks the bound ahead of it, so a key outside the bounds would escape them. */
+    WT_ERR(__btcur_bounds_contains_key(
+      session, cursor, &cursor->key, WT_RECNO_OOB, &key_out_of_bounds, &upper));
+    WT_ERR_ASSERT(session, WT_DIAGNOSTIC_CURSOR_CHECK, !key_out_of_bounds, EINVAL,
+      "Seek key is outside the cursor's bounds");
+
+    WT_ERR(__cursor_row_search(cbt, false, NULL, NULL));
+    F_CLR(cursor, WT_CURSTD_KEY_SET);
+
+    /* Read the landed record only if it is on the requested side of the key. */
+    if (__btcur_seek_requested_side(cbt->compare, next, inclusive)) {
+        ret = __wti_cursor_valid(cbt, &valid, true);
+        if (ret == WT_PREPARE_CONFLICT) {
+            WT_ERR(__btcur_seek_retain(cbt, next));
+            return (WT_PREPARE_CONFLICT);
+        }
+        WT_ERR(ret);
+    }
+
+    if (valid) {
+        WT_ERR(__wt_key_return(cbt));
+        __wt_value_return(cbt, cbt->upd_value);
+#ifdef HAVE_DIAGNOSTIC
+        WT_ERR(__wt_cursor_key_order_init(cbt));
+#endif
+        return (0);
+    }
+
+    /*
+     * The landed record is excluded or not visible, so step from it. A prepare conflict while
+     * stepping leaves the cursor on the blocked record, so no retry setup is needed here.
+     */
+    return (next ? __wt_btcur_next(cbt, false) : __wt_btcur_prev(cbt, false));
+
+err:
+    WT_TRET(__cursor_reset(cbt));
+    return (ret);
+}
+
+/*
+ * __wt_btcur_seek --
+ *     Position a row-store cursor on the first visible record within the cursor's bounds at or past
+ *     the cursor's key in a direction, never reading records on the other side. The key must be
+ *     within the bounds. On a prepare conflict the cursor stays on the blocked record.
+ */
+int
+__wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
+{
+    WT_CURSOR *cursor;
+    WT_DECL_ITEM(seek_key);
+    WT_DECL_RET;
+    WT_SESSION_IMPL *session;
+    int cmp, pass_ret;
+
+    cursor = &cbt->iface;
+    session = CUR2S(cbt);
+
+    if (session->txn->isolation != WT_ISO_READ_UNCOMMITTED)
+        return (__btcur_seek(cbt, next, inclusive));
+
+    /*
+     * With read-uncommitted isolation, a concurrent insert between the search and the step can be
+     * visible on the other side of the key. Search again: the search lands on the insert or beyond
+     * it, and the step moves past it without reading it.
+     */
+    WT_RET(__wt_scr_alloc(session, cursor->key.size, &seek_key));
+    WT_ERR(__wt_buf_set(session, seek_key, cursor->key.data, cursor->key.size));
+    for (;;) {
+        /* Keep the pass result apart from ret, which the calls below overwrite. */
+        pass_ret = __btcur_seek(cbt, next, inclusive);
+        if (pass_ret != 0 && pass_ret != WT_PREPARE_CONFLICT)
+            break;
+        WT_ERR(__wt_compare(session, CUR2BT(cbt)->collator, &cursor->key, seek_key, &cmp));
+        if (__btcur_seek_requested_side(cmp, next, inclusive))
+            break;
+        F_CLR(cursor, WT_CURSTD_KEY_SET);
+        WT_ERR(__wt_buf_set(session, &cursor->key, seek_key->data, seek_key->size));
+        F_SET(cursor, WT_CURSTD_KEY_EXT);
+    }
+    ret = pass_ret;
+
+    if (0) {
+err:
+        WT_TRET(__cursor_reset(cbt));
+    }
+    __wt_scr_free(session, &seek_key);
+    return (ret);
+}
+
+/*
  * __wt_btcur_insert --
  *     Insert a record into the tree.
  */
@@ -1182,6 +1372,7 @@ __wt_btcur_insert(WT_CURSOR_BTREE *cbt)
     if (btree->type == BTREE_ROW)
         WT_RET(__cursor_size_chk(session, &cursor->key));
     WT_RET(__cursor_size_chk(session, &cursor->value));
+    WT_RET(__cursor_disagg_size_chk(session, &cursor->key, &cursor->value));
 
     /* It's no longer possible to bulk-load into the tree. */
     __wt_btree_disable_bulk(session);
@@ -1764,6 +1955,7 @@ retry:
     WT_ERR(__wt_modify_apply_item(session, cursor->value_format, &cursor->value, modify->data));
     new = cursor->value.size;
     WT_ERR(__cursor_size_chk(session, &cursor->value));
+    WT_ERR(__cursor_disagg_size_chk(session, &cursor->key, &cursor->value));
 
     WT_STAT_CONN_DSRC_INCRV(
       session, cursor_update_bytes_changed, new > orig ? new - orig : orig - new);
@@ -1853,6 +2045,7 @@ __wt_btcur_update(WT_CURSOR_BTREE *cbt)
     if (btree->type == BTREE_ROW)
         WT_RET(__cursor_size_chk(session, &cursor->key));
     WT_RET(__cursor_size_chk(session, &cursor->value));
+    WT_RET(__cursor_disagg_size_chk(session, &cursor->key, &cursor->value));
 
     return (__btcur_update(cbt, &cursor->value, WT_UPDATE_STANDARD));
 }
@@ -2119,20 +2312,38 @@ __wt_btcur_open(WT_CURSOR_BTREE *cbt)
 }
 
 /*
+ * __cursor_batch_items_free --
+ *     Free an array of batch items, and the buffers they own.
+ */
+static void
+__cursor_batch_items_free(WT_SESSION_IMPL *session, WT_ITEM **itemsp, size_t *allocatedp)
+{
+    if (*itemsp != NULL) {
+        WT_ASSERT(session, *allocatedp > 0);
+        for (size_t i = 0; i < *allocatedp / sizeof(WT_ITEM); i++)
+            __wt_buf_free(session, &(*itemsp)[i]);
+        __wt_free(session, *itemsp);
+        *allocatedp = 0;
+    } else
+        WT_ASSERT(session, *allocatedp == 0);
+}
+
+/*
  * __wt_btcur_free_cached_memory --
  *     Discard internal buffers held by this cursor.
  */
 void
 __wt_btcur_free_cached_memory(WT_CURSOR_BTREE *cbt)
 {
-    WT_SESSION_IMPL *session;
-
-    session = CUR2S(cbt);
+    WT_SESSION_IMPL *session = CUR2S(cbt);
 
     __wt_buf_free(session, &cbt->_row_key);
     __wt_buf_free(session, &cbt->_tmp);
     __wt_buf_free(session, &cbt->_modify_update.buf);
     __wt_buf_free(session, &cbt->_upd_value.buf);
+
+    __cursor_batch_items_free(session, &cbt->batch_keys, &cbt->batch_keys_allocated);
+    __cursor_batch_items_free(session, &cbt->batch_values, &cbt->batch_values_allocated);
 }
 
 /*

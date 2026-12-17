@@ -86,18 +86,34 @@ __wt_curhs_get_cached(WT_SESSION_IMPL *session, uint32_t hs_id, WT_BTREE **hs_bt
     uint64_t hash_value;
     const char *uri;
 
+    /* The caller must hold the eviction pass lock to use the returned btree without a reference. */
+    WT_ASSERT_SPINLOCK_OWNED(session, &S2C(session)->evict->evict_pass_lock);
+
     uri = NULL;
     WT_HS_ID_TO_URI(session, hs_id, uri);
 
     __wt_cursor_get_hash(session, uri, NULL, &hash_value);
-    if ((ret = __wt_cursor_cache_get(session, uri, hash_value, NULL, NULL, &cursor)) == 0) {
+    /*
+     * A cache-hit reopen leaves the dhandle on the session, matching normal cursor-open behavior.
+     * This caller only borrows the cursor, so restore the caller's dhandle rather than retaining a
+     * pointer without a reference.
+     *
+     * Don't wait for the dhandle lock: sweep holds it while waiting for the pass lock. A busy
+     * handle is treated as not cached.
+     */
+    WT_ASSERT(session, !FLD_ISSET(session->lock_flags, WT_SESSION_NO_DHANDLE_WAIT));
+    FLD_SET(session->lock_flags, WT_SESSION_NO_DHANDLE_WAIT);
+    WT_WITHOUT_DHANDLE(
+      session, ret = __wt_cursor_cache_get(session, uri, hash_value, NULL, NULL, &cursor));
+    FLD_CLR(session->lock_flags, WT_SESSION_NO_DHANDLE_WAIT);
+    if (ret == 0) {
         *hs_btreep = CUR2BT(cursor);
         /*
          * The pattern of acquiring a cursor, obtaining its dhandle, and then closing the cursor is
          * generally unsafe and can lead to undefined behavior. This is because the sweep server
          * checks for references to dhandles, and closing the cursor may result in the dhandle being
-         * swept while still in use. However, history store dhandles are an exception as they are
-         * not subject to sweeping.
+         * swept while still in use. The shared history store dhandle can be swept once outdated,
+         * but this caller reads the btree under the pass lock, which sweep's close waits for.
          */
         WT_RET(cursor->close(cursor));
     }
@@ -141,7 +157,7 @@ __wt_curhs_cache(WT_SESSION_IMPL *session)
      */
     if (F_ISSET(conn, WT_CONN_IN_MEMORY | WT_CONN_RECOVERING_METADATA) ||
       F_ISSET(session, WT_SESSION_NO_RECONCILE) ||
-      (session->dhandle != NULL && WT_IS_ANY_METADATA(S2BT(session)->dhandle)) ||
+      (session->dhandle != NULL && WT_IS_ANY_METADATA(session->dhandle)) ||
       session == conn->default_session)
         return (0);
 
@@ -1462,6 +1478,7 @@ __wt_curhs_open_ext(WT_SESSION_IMPL *session, uint32_t hs_id, uint32_t btree_id,
       __curhs_compare,                                /* compare */
       __wti_cursor_equals_notsup,                     /* equals */
       __curhs_next,                                   /* next */
+      __wt_cursor_next_raw_kv_batch_notsup,           /* next-raw-kv-batch */
       __curhs_prev,                                   /* prev */
       __curhs_reset,                                  /* reset */
       __wt_cursor_notsup,                             /* search */

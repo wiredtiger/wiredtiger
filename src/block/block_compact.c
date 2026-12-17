@@ -17,14 +17,31 @@ static void __block_dump_file_stat(WT_SESSION_IMPL *, WT_BLOCK *, bool);
 int
 __wt_block_compact_start(WT_SESSION_IMPL *session, WT_BLOCK *block)
 {
-    if (block->compact_session_id != WT_SESSION_ID_INVALID) {
-        bool is_bg_compact =
-          (block->compact_session_id == S2C(session)->background_compact.session->id);
+    uint32_t compact_session_id;
+
+    /*
+     * The block handle is the compaction lock for the file: only the session that claimed it in
+     * this function may compact it, and it releases the claim in the matching end call. Start is
+     * serialized by the schema lock, but the end path is not, so the handover is ordered
+     * explicitly: the end's release store publishes the previous pass's reads of the per-file
+     * compaction counters, and the acquire load here keeps the resets below after it.
+     */
+    compact_session_id = __wt_atomic_load_uint32_acquire(&block->compact_session_id);
+    if (compact_session_id != WT_SESSION_ID_INVALID) {
+        bool is_bg_compact = (compact_session_id == S2C(session)->background_compact.session->id);
 
         WT_RET_MSG(session, EBUSY,
           "%s compaction already happening on data handle %s by session %" PRIu32,
-          is_bg_compact ? "Background" : "Foreground", block->name, block->compact_session_id);
+          is_bg_compact ? "Background" : "Foreground", block->name, compact_session_id);
     }
+
+    /*
+     * Start the background compaction bookkeeping first: it is the only call here that can fail,
+     * and the block is left marked as compacting and in first-fit allocation if it does, making the
+     * file permanently unavailable for compaction.
+     */
+    if (session == S2C(session)->background_compact.session)
+        WT_RET(__wt_background_compact_start(session));
 
     /* Switch to first-fit allocation. */
     __wti_block_configure_first_fit(block, true);
@@ -42,10 +59,13 @@ __wt_block_compact_start(WT_SESSION_IMPL *session, WT_BLOCK *block)
     block->compact_pct_tenths = 0;
     block->compact_prev_pages_rewritten = 0;
     block->compact_prev_size = 0;
-    block->compact_session_id = session->id;
-
-    if (session == S2C(session)->background_compact.session)
-        WT_RET(__wt_background_compact_start(session));
+    /*
+     * Relaxed is sufficient here: a session that observes the claim returns EBUSY without reading
+     * anything written above, and concurrent starts are serialized by the schema lock. The ordering
+     * that matters is in the acquire load above, which keeps these resets below the guard, and in
+     * the release store in the end path, which publishes the pass's counter reads.
+     */
+    __wt_atomic_store_uint32_relaxed(&block->compact_session_id, session->id);
 
     return (0);
 }
@@ -57,12 +77,13 @@ __wt_block_compact_start(WT_SESSION_IMPL *session, WT_BLOCK *block)
 int
 __wt_block_compact_end(WT_SESSION_IMPL *session, WT_BLOCK *block)
 {
+    WT_DECL_RET;
+
     /* Restore the original allocation plan. */
     __wti_block_configure_first_fit(block, false);
 
     /* Ensure this the same session that started compaction. */
     WT_ASSERT(session, block->compact_session_id == session->id);
-    block->compact_session_id = WT_SESSION_ID_INVALID;
 
     /* Dump the results of the compaction pass. */
     if (WT_VERBOSE_LEVEL_ISSET(session, WT_VERB_COMPACT, WT_VERBOSE_DEBUG_1)) {
@@ -71,10 +92,16 @@ __wt_block_compact_end(WT_SESSION_IMPL *session, WT_BLOCK *block)
         __wt_spin_unlock(session, &block->live_lock);
     }
 
+    /*
+     * Finish the background bookkeeping before releasing the claim: it reads the per-file
+     * compaction counters that the next compaction pass resets.
+     */
     if (session == S2C(session)->background_compact.session)
-        WT_RET(__wt_background_compact_end(session));
+        WT_TRET(__wt_background_compact_end(session));
 
-    return (0);
+    __wt_atomic_store_uint32_release(&block->compact_session_id, WT_SESSION_ID_INVALID);
+
+    return (ret);
 }
 
 /*
@@ -552,8 +579,6 @@ __compact_page_skip(
   WT_SESSION_IMPL *session, WT_BLOCK *block, wt_off_t offset, uint32_t size, bool *skipp)
 {
     WT_DECL_RET;
-    WT_EXT *ext;
-    WT_EXTLIST *el;
     wt_off_t limit;
 
     *skipp = true; /* Return a default skip. */
@@ -563,19 +588,17 @@ __compact_page_skip(
      * list that appears before that percentage of the file, rewrite the block. Checking the
      * available list is necessary (otherwise writing the block would extend the file), but there's
      * an obvious race if the file is sufficiently busy.
+     *
+     * We only need to know whether such an extent exists, so query the by-size buckets rather than
+     * walking the by-offset list up to the limit on every reviewed page. That trades a walk of the
+     * extents in front of the limit for a walk of the buckets large enough to hold the block.
      */
     __wt_spin_lock(session, &block->live_lock);
     limit = block->size - ((block->size / 10) * block->compact_pct_tenths);
     if (offset > limit && !session->compact->dryrun) {
-        el = &block->live.avail;
-        WT_EXT_FOREACH (ext, el->off) {
-            if (ext->off >= limit)
-                break;
-            if (ext->size >= size) {
-                *skipp = false;
-                break;
-            }
-        }
+        if (__wti_block_avail_front_extent(
+              session, block, &block->live.avail, (wt_off_t)size, limit))
+            *skipp = false;
     }
     __wt_spin_unlock(session, &block->live_lock);
 

@@ -36,8 +36,11 @@ const WT_NAME_FLAG __wt_stress_types[] = {
   {"commit_transaction_slow", WT_TIMING_STRESS_COMMIT_TRANSACTION_SLOW},
   {"compact_slow", WT_TIMING_STRESS_COMPACT_SLOW},
   {"conn_close_stress_log_printf", WT_TIMING_STRESS_CLOSE_STRESS_LOG},
+  {"disagg_pickup_skip_signal", WT_TIMING_STRESS_DISAGG_PICKUP_SKIP_SIGNAL},
   {"disagg_stable_dhandle_delay", WT_TIMING_STRESS_DISAGG_STABLE_DHANDLE_DELAY},
   {"disagg_role_transition", WT_TIMING_STRESS_DISAGG_ROLE_TRANSITION},
+  {"disagg_truncate_entry_insert", WT_TIMING_STRESS_DISAGG_TRUNCATE_ENTRY_INSERT},
+  {"drop_deferred_hold", WT_TIMING_STRESS_DROP_DEFERRED_HOLD},
   {"evict_reposition", WT_TIMING_STRESS_EVICT_REPOSITION},
   {"failpoint_disagg_checkpoint_apply", WT_TIMING_STRESS_FAILPOINT_DISAGG_CHECKPOINT_APPLY},
   {"failpoint_disagg_checkpoint_queue_drain",
@@ -48,10 +51,12 @@ const WT_NAME_FLAG __wt_stress_types[] = {
   {"failpoint_page_log_handle_put", WT_TIMING_STRESS_FAILPOINT_PAGE_LOG_HANDLE_PUT},
   {"failpoint_rec_before_wrapup", WT_TIMING_STRESS_FAILPOINT_REC_BEFORE_WRAPUP},
   {"failpoint_rec_split_write", WT_TIMING_STRESS_FAILPOINT_REC_SPLIT_WRITE},
+  {"failpoint_reverse_split_alloc", WT_TIMING_STRESS_FAILPOINT_REVERSE_SPLIT_ALLOC},
   {"history_store_checkpoint_delay", WT_TIMING_STRESS_HS_CHECKPOINT_DELAY},
   {"history_store_search", WT_TIMING_STRESS_HS_SEARCH},
   {"history_store_sweep_race", WT_TIMING_STRESS_HS_SWEEP},
   {"live_restore_clean_up", WT_TIMING_STRESS_LIVE_RESTORE_CLEAN_UP},
+  {"log_newfile_slow", WT_TIMING_STRESS_LOG_NEWFILE_SLOW},
   {"open_index_slow", WT_TIMING_STRESS_OPEN_INDEX_SLOW},
   {"prefetch_1", WT_TIMING_STRESS_PREFETCH_1}, {"prefetch_2", WT_TIMING_STRESS_PREFETCH_2},
   {"prefetch_3", WT_TIMING_STRESS_PREFETCH_3}, {"prefix_compare", WT_TIMING_STRESS_PREFIX_COMPARE},
@@ -63,7 +68,8 @@ const WT_NAME_FLAG __wt_stress_types[] = {
   {"split_1", WT_TIMING_STRESS_SPLIT_1}, {"split_2", WT_TIMING_STRESS_SPLIT_2},
   {"split_3", WT_TIMING_STRESS_SPLIT_3}, {"split_4", WT_TIMING_STRESS_SPLIT_4},
   {"split_5", WT_TIMING_STRESS_SPLIT_5}, {"split_6", WT_TIMING_STRESS_SPLIT_6},
-  {"split_7", WT_TIMING_STRESS_SPLIT_7}, {"split_8", WT_TIMING_STRESS_SPLIT_8}, {NULL, 0}};
+  {"split_7", WT_TIMING_STRESS_SPLIT_7}, {"split_8", WT_TIMING_STRESS_SPLIT_8},
+  {"transaction_id_release_delay", WT_TIMING_STRESS_TRANSACTION_ID_RELEASE_DELAY}, {NULL, 0}};
 
 /*
  * __endian_check --

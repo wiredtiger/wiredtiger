@@ -77,12 +77,6 @@ struct __wt_background_compact_stat;
 typedef struct __wt_background_compact_stat WT_BACKGROUND_COMPACT_STAT;
 struct __wt_backup_target;
 typedef struct __wt_backup_target WT_BACKUP_TARGET;
-struct __wt_blkcache;
-typedef struct __wt_blkcache WT_BLKCACHE;
-struct __wt_blkcache_delta;
-typedef struct __wt_blkcache_delta WT_BLKCACHE_DELTA;
-struct __wt_blkcache_item;
-typedef struct __wt_blkcache_item WT_BLKCACHE_ITEM;
 struct __wt_blkincr;
 typedef struct __wt_blkincr WT_BLKINCR;
 struct __wt_block;
@@ -249,6 +243,8 @@ struct __wt_disaggregated_storage;
 typedef struct __wt_disaggregated_storage WT_DISAGGREGATED_STORAGE;
 struct __wt_dlh;
 typedef struct __wt_dlh WT_DLH;
+struct __wt_drop_pending;
+typedef struct __wt_drop_pending WT_DROP_PENDING;
 struct __wt_dsrc_stats;
 typedef struct __wt_dsrc_stats WT_DSRC_STATS;
 struct __wt_error_info;
@@ -313,8 +309,6 @@ struct __wt_layered_table;
 typedef struct __wt_layered_table WT_LAYERED_TABLE;
 struct __wt_layered_table_manager;
 typedef struct __wt_layered_table_manager WT_LAYERED_TABLE_MANAGER;
-struct __wt_layered_table_manager_entry;
-typedef struct __wt_layered_table_manager_entry WT_LAYERED_TABLE_MANAGER_ENTRY;
 struct __wt_live_restore_fh_meta;
 typedef struct __wt_live_restore_fh_meta WT_LIVE_RESTORE_FH_META;
 struct __wt_log_manager;
@@ -619,7 +613,6 @@ typedef uint64_t wt_timestamp_t;
 #include "api.h"
 #include "bitstring.h"
 #include "block.h"
-#include "block_cache.h"
 #include "btmem.h"
 #include "cache_top.h" /* required by btree.h */
 #include "btree.h"
