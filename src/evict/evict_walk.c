@@ -915,10 +915,10 @@ __evict_walk_target(WT_SESSION_IMPL *session)
 
 /*
  * __evict_ahead_of_checkpoint --
- *     Return true if eviction can reconcile a page in the tree on behalf of the running checkpoint:
- *     the checkpoint has published its snapshot but has not yet reached the tree. Eviction
- *     reconciles under that snapshot, so the checkpoint adopts the resulting image instead of
- *     reconciling the page itself.
+ *     Return true if eviction can reconcile a page in the tree despite updates newer than the
+ *     running checkpoint: the checkpoint has published its snapshot but has not yet reached the
+ *     tree. Eviction reconciles under that snapshot, so if the checkpoint would write the page, it
+ *     adopts the resulting image instead of reconciling the page itself.
  */
 static WT_INLINE bool
 __evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)

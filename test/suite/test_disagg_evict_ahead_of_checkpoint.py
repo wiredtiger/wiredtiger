@@ -81,7 +81,8 @@ class test_disagg_evict_ahead_of_checkpoint(wttest.WiredTigerTestCase):
         self.session.checkpoint()
 
         # From here on, change one key per table, so each dirty page has few changes. This first
-        # change is one the coming checkpoint can see.
+        # change is one the coming checkpoint can see, so the pages queued ahead of it are ones it
+        # would write.
         self.write("b" * self.value_size, 150, 1)
         self.conn.set_timestamp(f'stable_timestamp={self.timestamp_str(150)}')
 
@@ -101,7 +102,8 @@ class test_disagg_evict_ahead_of_checkpoint(wttest.WiredTigerTestCase):
                     'timed out waiting for the checkpoint to acquire its snapshot')
                 time.sleep(0.1)
 
-            # A change the running checkpoint cannot see.
+            # Change each table in a way the running checkpoint cannot see. Check that eviction
+            # queues a changed page, since the checkpoint has not reached its table yet.
             self.write("c" * self.value_size, 200, 1)
 
             # Pages can only be queued ahead of the checkpoint while it runs. Check whether it is
