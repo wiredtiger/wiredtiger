@@ -925,9 +925,12 @@ __evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)
 {
     bool published;
 
-    /* The checkpoint always reconciles history store and metadata pages itself. */
+    /*
+     * The checkpoint keeps writing history store and metadata pages as it checkpoints other trees,
+     * so reconciling them ahead of it is wasted work.
+     */
     if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED) || WT_IS_HS(btree->dhandle) ||
-      WT_IS_DISAGG_META(btree->dhandle))
+      WT_IS_ANY_METADATA(btree->dhandle))
         return (false);
 
     /* Once the checkpoint reaches the tree, its dirty pages belong to the next checkpoint. */
