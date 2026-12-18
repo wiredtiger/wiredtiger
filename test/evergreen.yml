@@ -351,7 +351,7 @@ functions:
             --config=opt_profiled \
             --release=True \
             install-mongod
-  "checkout develop": &checkout_develop
+  "checkout develop":
     command: shell.exec
     type: setup
     params:
@@ -560,13 +560,6 @@ functions:
       params:
         <<: *vcpkg_checkout_cache
         paths: [wiredtiger/.vcpkg]
-    - *make_wiredtiger
-  "compile wiredtiger develop":
-    - *gen_github_token
-    - *get_automation_scripts
-    - *checkout_develop
-    - *restore_vcpkg_checkout
-    - *configure_wiredtiger
     - *make_wiredtiger
   "dump stacktraces": &dump_stacktraces
     command: shell.exec
@@ -2046,7 +2039,8 @@ tasks:
     depends_on: *s-all-dep
     commands:
       - func: "get project"
-      - func: "compile wiredtiger develop"
+      - func: "checkout develop"
+      - func: "compile wiredtiger"
       - func: "upload artifact"
       - func: "cleanup"
 
