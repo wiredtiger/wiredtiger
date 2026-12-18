@@ -408,10 +408,10 @@ disagg_stepdown_drain_dump_stragglers(wt_timestamp_t step_down_ts)
  *        except prepares held open across the step-down.
  *     4. Let the workers keep writing above the boundary for a window, exercising post-step-down
  *        leader writes.
- *     5. Pin stable at step_down_ts and take the step-down checkpoint with writers active.
- *     6. Pause worker writes and wait for every worker to acknowledge or park while prepared.
- *     7. Reconfigure to follower, release the held prepares and the writers, and read the latest
- *        checkpoint.
+ *     5. Pause worker writes and wait for every worker to acknowledge or park while prepared.
+ *     6. Pin stable at step_down_ts and take the step-down checkpoint.
+ *     7. Reconfigure to follower, read the latest checkpoint, then release the held prepares and
+ *        the writers.
  */
 void
 disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
@@ -511,8 +511,24 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     __wt_sleep(DISAGG_STEPDOWN_INGEST_WINDOW_SEC, 0);
 
     /*
-     * The drain completed every write that belongs in this checkpoint. Writers may continue above
-     * the boundary while the checkpoint runs.
+     * Pause worker writes and wait until every worker acknowledges with no transaction in flight or
+     * is holding a prepare, guaranteeing no writer is dirtying the cache during the checkpoint or
+     * active across the reconfiguration.
+     */
+    track_msg("[stepdown] pausing worker writes");
+    stepdown_pause_worker_writes();
+    for (drain_polls = 60 * WT_THOUSAND / 250; drain_polls > 0; --drain_polls) {
+        if (stepdown_writers_paused())
+            break;
+        __wt_sleep(0, 250 * WT_THOUSAND);
+    }
+    testutil_assertfmt(
+      drain_polls > 0, "step-down write pause timed out at step_down_ts=%" PRIu64, step_down_ts);
+    track_msg(
+      "[stepdown] writes paused after %" PRIu64 "ms", (60 * WT_THOUSAND / 250 - drain_polls) * 250);
+
+    /*
+     * Pin stable at exactly step_down_ts. The subsequent checkpoint captures exactly this boundary.
      */
     testutil_snprintf(config, sizeof(config), "stable_timestamp=%" PRIx64, step_down_ts);
     testutil_check(g.wts_conn->set_timestamp(g.wts_conn, config));
@@ -528,22 +544,6 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     track_msg("[stepdown] checkpoint verified");
 
     /*
-     * Pause worker writes and wait until every worker acknowledges with no transaction in flight or
-     * is holding a prepare, guaranteeing no writer is active across the reconfiguration.
-     */
-    track_msg("[stepdown] pausing worker writes");
-    stepdown_pause_worker_writes();
-    for (drain_polls = 60 * WT_THOUSAND / 250; drain_polls > 0; --drain_polls) {
-        if (stepdown_writers_paused())
-            break;
-        __wt_sleep(0, 250 * WT_THOUSAND);
-    }
-    testutil_assertfmt(
-      drain_polls > 0, "step-down write pause timed out at step_down_ts=%" PRIu64, step_down_ts);
-    track_msg(
-      "[stepdown] writes paused after %" PRIu64 "ms", (60 * WT_THOUSAND / 250 - drain_polls) * 250);
-
-    /*
      * Reset the leader-side KEK push history. This races with disagg_key_rotation() appending to or
      * reading the same history on its own thread; both sides serialize on key_push_lock.
      */
@@ -554,6 +554,11 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
     __wt_atomic_store_bool_v_release(&g.disagg_leader, false);
     testutil_check(g.wts_conn->reconfigure(g.wts_conn, "disaggregated=(role=follower)"));
 
+    /*
+     * Pick up the latest checkpoint while workers are still paused; it reconfigures the connection.
+     */
+    follower_read_latest_checkpoint();
+
     /* Release the held prepares and the writers; they now run as follower writes into ingest. */
     if (g.stepdown_prepare_enabled) {
         testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
@@ -561,8 +566,6 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
         testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
     }
     __wt_atomic_store_bool_v_release(&g.stepdown_pause_writes, false);
-
-    follower_read_latest_checkpoint();
 
     /* Reset the quit flags now that the threads are joined. */
     __wt_atomic_store_bool_v_relaxed(&g.checkpoint_quit, false);
