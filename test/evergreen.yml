@@ -378,9 +378,15 @@ functions:
         ${PREPARE_PATH}
         # Not setting verbose mode as we have sensitive keys that could be logged.
 
+        cmake_build_type="${CMAKE_BUILD_TYPE|}"
+        # FIXME-WT-19454: The RHEL 8 PPC Clang toolchain is missing the ASan runtime.
+        if [[ "${build_variant|}" == "rhel8-ppc" && "$cmake_build_type" == "-DCMAKE_BUILD_TYPE=ASan" ]]; then
+          cmake_build_type="-DCMAKE_BUILD_TYPE=Release"
+        fi
+
         # Define common config flags for the tasks to make it cleaner when configuring the tasks.
         # Note that the config flags are resolved prior to changing to cmake_build directory.
-        DEFINED_EVERGREEN_CONFIG_FLAGS="${CMAKE_BUILD_TYPE|} \
+        DEFINED_EVERGREEN_CONFIG_FLAGS="$cmake_build_type \
           ${CMAKE_INSTALL_PREFIX|-DCMAKE_INSTALL_PREFIX=$(pwd)/cmake_build/LOCAL_INSTALL} \
           ${ENABLE_LAZYFS|} \
           ${ENABLE_ZSTD|} \
