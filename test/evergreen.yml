@@ -546,6 +546,9 @@ functions:
       params:
         shell: bash
         script: |
+          # Windows uses the vcpkg bundled with Visual Studio, so it does not
+          # need to bootstrap wiredtiger/.vcpkg. Do not try to publish the
+          # non-existent .vcpkg folder to the cache, as that would cause an error.
           if [ ! -d wiredtiger/.vcpkg ]; then
             echo "No vcpkg checkout to cache; skipping save."
             echo 'vcpkg_checkout_cache_hit: "true"' > skip_vcpkg_cache_save.yml
