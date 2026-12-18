@@ -393,6 +393,10 @@ __wt_session_close_internal(WT_SESSION_IMPL *session)
     /* Discard cached handles. */
     __wt_session_close_cache(session);
 
+    /* A grown hash array is not kept for the next session in this slot. */
+    if (session->dhhash_size != conn->dh_hash_size)
+        __wt_free(session, session->dhhash);
+
     /* Confirm we're not holding any hazard pointers. */
     __wt_hazard_close(session);
 
@@ -2860,11 +2864,14 @@ __open_session(WT_CONNECTION_IMPL *conn, WT_EVENT_HANDLER *event_handler, const 
      */
     if (session_ret->cursor_cache == NULL)
         WT_ERR(__wt_calloc_def(session, conn->hash_size, &session_ret->cursor_cache));
-    if (session_ret->dhhash == NULL)
-        WT_ERR(__wt_calloc_def(session, conn->dh_hash_size, &session_ret->dhhash));
+    if (session_ret->dhhash == NULL) {
+        session_ret->dhhash_size = conn->dh_hash_size;
+        WT_ERR(__wt_calloc_def(session, session_ret->dhhash_size, &session_ret->dhhash));
+    }
 
     /* Initialize the dhandle hash array. */
-    for (i = 0; i < (uint32_t)conn->dh_hash_size; i++)
+    session_ret->dhhash_count = 0;
+    for (i = 0; i < (uint32_t)session_ret->dhhash_size; i++)
         TAILQ_INIT(&session_ret->dhhash[i]);
 
     /* Initialize the cursor cache hash buckets and sweep trigger. */
