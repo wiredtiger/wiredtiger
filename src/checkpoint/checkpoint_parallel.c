@@ -238,9 +238,10 @@ __checkpoint_parallel_thread_run(WT_SESSION_IMPL *session, WT_THREAD *thread)
          * while holding the page lock, and taking the handle list lock for that open can deadlock
          * with a thread waiting for exclusive access to a handle (that thread holds the handle list
          * write lock and waits on eviction to drain). Eviction threads do the same before starting
-         * work. Once is enough: the session keeps the cached dhandle referenced until the sweep
-         * server discards it, which it cannot do while in use. Cache on the first entry rather than
-         * at thread start: the history store may not exist yet when the connection opens.
+         * work. Once is enough: the history store dhandle is never closed by the sweep server, so
+         * the session's cached dhandle stays valid for the whole pass. Cache on the first entry
+         * rather than at thread start: the history store may not exist yet when the connection
+         * opens.
          */
         if (!hs_cached) {
             WT_ERR(__wt_curhs_cache(session));
