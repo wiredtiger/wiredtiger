@@ -1077,9 +1077,17 @@ conn_stats = [
     ##########################################
     # Verify statistics
     ##########################################
+    VerifyStat('verify_block_addresses', 'block addresses verified', otel_type='otel_counter'),
+    VerifyStat('verify_btrees', 'btrees verified', otel_type='otel_counter'),
+    VerifyStat('verify_bytes', 'bytes verified', otel_type='otel_counter'),
     VerifyStat('verify_disagg_bm_time', 'disaggregated storage block manager time (usecs)', otel_type='otel_counter'),
     VerifyStat('verify_dsk_image_time', 'disk image time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_dsk_images', 'disk images verified', otel_type='otel_counter'),
+    VerifyStat('verify_hs_keys', 'history store keys verified', otel_type='otel_counter'),
     VerifyStat('verify_hs_time', 'history store time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_keys', 'keys verified', otel_type='otel_counter'),
+    VerifyStat('verify_overflow', 'overflow items verified', otel_type='otel_counter'),
+    VerifyStat('verify_pages', 'pages verified', otel_type='otel_counter'),
     VerifyStat('verify_row_key_order_time', 'row key order time (usecs)', otel_type='otel_counter'),
     VerifyStat('verify_state', 'progress state', 'no_clear,no_scale', otel_type='otel_gauge'),
 

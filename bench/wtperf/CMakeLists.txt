@@ -1,6 +1,6 @@
 set(wt_perf_flags)
-if(ENABLE_SNAPPY)
-    list(APPEND wt_perf_flags "-DSNAPPY_PATH=\"snappy/libwiredtiger_snappy.so\"")
+if(ENABLE_SNAPPY AND NOT HAVE_BUILTIN_EXTENSION_SNAPPY)
+    list(APPEND wt_perf_flags "-DSNAPPY_PATH=\"$<TARGET_FILE:wiredtiger_snappy>\"")
 endif()
 if(ENABLE_LZ4)
     list(APPEND wt_perf_flags "-DLZ4_PATH=\"lz4/libwiredtiger_lz4.so\"")

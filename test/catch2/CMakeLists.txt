@@ -41,6 +41,7 @@ else()
         misc_tests/test_evict_disagg_cache_eligible.cpp
         misc_tests/test_evict_disagg_cache_source.cpp
         misc_tests/test_evict_needed_pct_full.cpp
+        misc_tests/test_evict_read_gen.cpp
         misc_tests/test_evict_walk_budget.cpp
         misc_tests/test_evict_updates_trigger_reconfigure.cpp
         misc_tests/test_file_id.cpp
@@ -152,6 +153,7 @@ endif()
 if(TARGET wiredtiger_palite)
     set(palite_test_sources
         misc_tests/layered_disagg_utils.cpp
+        misc_tests/test_layered_ingest_lazy_open.cpp
         misc_tests/test_layered_ingest_prune_walk.cpp
         misc_tests/test_layered_prepare_stepdown.cpp
         misc_tests/test_layered_snapshot_pickup.cpp
@@ -229,7 +231,7 @@ target_compile_definitions(catch2-unittests
 )
 add_dependencies(catch2-unittests wiredtiger_nop_compress)
 
-if(ENABLE_SNAPPY)
+if(ENABLE_SNAPPY AND NOT HAVE_BUILTIN_EXTENSION_SNAPPY)
     target_compile_definitions(catch2-unittests
         PRIVATE
             SNAPPY_EXTENSION="$<TARGET_FILE:wiredtiger_snappy>"

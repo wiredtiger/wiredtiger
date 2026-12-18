@@ -468,6 +468,18 @@ config_table(TABLE *table, void *arg)
 }
 
 /*
+ * config_stepdown_prepare_table --
+ *     Reject prepares spanning the step-down if any workload table cannot participate.
+ */
+static void
+config_stepdown_prepare_table(TABLE *table, void *arg)
+{
+    (void)arg;
+    if (table->type != ROW || !DATASOURCE(table, "layered"))
+        g.stepdown_prepare_enabled = false;
+}
+
+/*
  * config_run --
  *     Run initialization.
  */
@@ -540,6 +552,15 @@ config_run(void)
 
     /* Adjust run length if needed. */
     config_run_length();
+
+    /*
+     * Only prepared writes to row-store layered tables may span the step-down. Async step-down has
+     * already turned truncate off for every table.
+     */
+    g.stepdown_prepare_enabled =
+      GV(OPS_PREPARE) && GV(DISAGG_STEPDOWN_ASYNC) && disagg_is_mode_switch();
+    if (g.stepdown_prepare_enabled)
+        tables_apply(config_stepdown_prepare_table, NULL);
 
     config_random_generators_before_run();
 }
