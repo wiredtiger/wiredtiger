@@ -147,6 +147,10 @@ struct __wt_evict {
      */
     uint32_t evict_empty_score;
 
+    /* Follower walk state, protected by the eviction pass lock. */
+    uint32_t empty_walks;
+    uint64_t walk_progress_check; /* Preserve the aggressive score timer across empty passes */
+
 /*
  * Flags.
  */

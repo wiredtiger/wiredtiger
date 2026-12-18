@@ -2185,8 +2185,12 @@ err:
 
     if (ret == 0) {
         WT_STAT_CONN_INCR(session, layered_table_manager_checkpoints_disagg_pick_up_succeed);
-        if (!__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader))
+        if (!__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader)) {
             WT_STAT_CONN_INCR(session, layered_table_manager_checkpoints_disagg_pick_up_follower);
+            /* Newly adopted prune timestamps may make ingest pages eligible for eviction. */
+            if (ckpt_meta->metadata_lsn > current_meta_lsn)
+                __wt_evict_server_wake(session);
+        }
     } else {
         WT_STAT_CONN_INCR(session, layered_table_manager_checkpoints_disagg_pick_up_failed);
         __wt_verbose_level(session, WT_VERB_LAYERED, WT_VERBOSE_ERROR,
