@@ -204,6 +204,9 @@ __wti_evict_read_gen_new(WT_SESSION_IMPL *session, WT_PAGE *page)
      * The oldest value is taken from an eviction score, which can include a dirty eviction size
      * bonus or a transaction ID, so it is not necessarily a real read generation. Never let it put
      * a new page ahead of the current global generation.
+     *
+     * FIXME-WT-19469: Reassess the eviction scoring heuristics and track the oldest read generation
+     * independently of the eviction score.
      */
     oldest = WT_MIN(oldest, read_gen);
 
