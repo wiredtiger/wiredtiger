@@ -152,6 +152,7 @@ endif()
 if(TARGET wiredtiger_palite)
     set(palite_test_sources
         misc_tests/layered_disagg_utils.cpp
+        misc_tests/test_layered_ingest_lazy_open.cpp
         misc_tests/test_layered_ingest_prune_walk.cpp
         misc_tests/test_layered_prepare_stepdown.cpp
         misc_tests/test_layered_snapshot_pickup.cpp
