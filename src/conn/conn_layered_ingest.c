@@ -1353,6 +1353,7 @@ __layered_get_open_ingest_dhandle(WT_SESSION_IMPL *session, const char *ingest_u
 {
     WT_DECL_RET;
 
+    /* Racing with a concurrent open is fine, the next pickup will update the prune timestamp. */
     WT_RET(__layered_ingest_is_open(session, ingest_uri, is_openp));
     if (*is_openp) {
         WT_RET_ERROR_OK(
@@ -1481,9 +1482,9 @@ __layered_update_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const ch
     }
 
     /*
-     * Set the prune timestamp in the btree if it is open. If it isn't, skip updating its timestamp
-     * for pruning, and we'll get another chance to update the prune timestamp at the next
-     * checkpoint.
+     * Set the prune timestamp in the btree if it is open. If an ingest is not open, there is no
+     * need to update the prune timestamp. The prune timestamp will be assigned to the latest
+     * checkpoint timestamp when it is opened.
      */
     WT_ERR(__layered_get_open_ingest_dhandle(session, layered_table->ingest_uri, &ingest_is_open));
     if (!ingest_is_open) {
