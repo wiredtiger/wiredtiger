@@ -1414,12 +1414,10 @@ __evict_try_queue_page(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, WT_REF 
       (__wt_atomic_load_uint64_relaxed(&page->read_gen) == WT_READGEN_EVICT_SOON ||
         __wt_atomic_load_size_relaxed(&page->memory_footprint) >= btree->splitmempage)) {
         /*
-         * Eviction refuses to reconcile such a leaf and a failed eviction leaves it marked for
-         * forcible eviction, so every walk would queue it again ahead of pages that can be evicted.
-         * It can still be split in memory.
+         * Eviction refuses such a leaf and a failed eviction leaves it marked for forcible
+         * eviction, so every walk would queue it again ahead of pages that can be evicted.
          */
-        if (F_ISSET(ref, WT_REF_FLAG_LEAF) && !__wt_leaf_page_can_split(session, page) &&
-          __wt_evict_multiblock_has_prepare(session, page)) {
+        if (F_ISSET(ref, WT_REF_FLAG_LEAF) && __wt_evict_multiblock_has_prepare(session, page)) {
             WT_STAT_CONN_INCR(session, eviction_server_skip_pages_multiblock_prepare);
             return;
         }
@@ -1512,7 +1510,7 @@ __evict_try_queue_page(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, WT_REF 
         return;
     }
 
-    /* Eviction refuses to reconcile such a leaf, so queuing it only takes a slot. */
+    /* Eviction refuses such a leaf, so queuing it only takes a slot. */
     if (modified && F_ISSET(ref, WT_REF_FLAG_LEAF) &&
       __wt_evict_multiblock_has_prepare(session, page)) {
         WT_STAT_CONN_INCR(session, eviction_server_skip_pages_multiblock_prepare);

@@ -62,8 +62,10 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
     old_value = 'old-value'
     new_value = 'new-value'
     pad_value = 'x' * 500
+    # Large enough on its own for the page holding it to be split in memory.
+    big_value = 'n' * 150000
     nkeys = 5
-    npads = 200
+    npads = 100
     # The filler table is several times the size of the cache.
     filler_batches = 300
     filler_batch_rows = 100
@@ -144,17 +146,6 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
         original_rows = sorted([[key, self.old_value] for key in keys] +
             [[pad, self.pad_value] for pad in pads])
 
-        # Prepare updates throughout the page.
-        prepared_keys = keys[::2] + pads[::4]
-        prepared = self.conn.open_session()
-        cursor = prepared.open_cursor(self.uri)
-        prepared.begin_transaction()
-        for key in prepared_keys:
-            cursor[key] = self.new_value
-        cursor.close()
-        prepared.prepare_transaction('prepare_timestamp=' + self.timestamp_str(self.prepare_ts) +
-            ',prepared_id=' + self.prepared_id_str(1))
-
         if self.with_reader:
             # Open the live constituent before demotion so reads cannot switch to a checkpoint.
             reader_session = self.conn.open_session('debug=(allow_internal_access=true)')
@@ -163,12 +154,28 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
             self.assertEqual(list(reader), original_rows)
             reader.reset()
 
+        # Prepare updates throughout the page. The last one, to the table's last key, makes the
+        # page large enough to be split in memory, and nothing reads the page again before the
+        # step-down checkpoint.
+        prepared_keys = keys[::2] + pads[::4]
+        prepared = self.conn.open_session()
+        cursor = prepared.open_cursor(self.uri)
+        prepared.begin_transaction()
+        for key in prepared_keys:
+            cursor[key] = self.new_value
+        cursor[pads[-1]] = self.big_value
+        cursor.close()
+        prepared.prepare_transaction('prepare_timestamp=' + self.timestamp_str(self.prepare_ts) +
+            ',prepared_id=' + self.prepared_id_str(1))
+
         # The step-down checkpoint writes the prepared updates.
         if self.planned:
             self.set_step_down_ts(self.step_down_ts)
         self.set_global_ts(1, self.step_down_ts)
         self.session.checkpoint()
         (meta, lsn) = self.disagg_get_checkpoint_install(self.conn)
+        split_stat = wiredtiger.stat.conn.cache_inmem_split
+        splits = self.get_stat(split_stat)
 
         # Put the cache under pressure before the role changes. The checkpoint already wrote the
         # page, so eviction keeps passing over it. Only an attempt to evict it that was queued
@@ -182,18 +189,20 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
             self.scan_filler()
             self.assertLessEqual(self.get_stat(blocked_stat), 1)
 
-        # Ask for the page to be evicted. It stays in the cache.
-        blocked = self.get_stat(blocked_stat)
+        # Ask for the page to be evicted, from either end. It stays in the cache and is not split.
         evictor = self.conn.open_session('debug=(release_evict_page)')
         evict_cursor = evictor.open_cursor(self.uri)
-        evictor.begin_transaction('read_timestamp=' + self.timestamp_str(self.load_ts))
-        evict_cursor.set_key(keys[1])
-        self.assertEqual(evict_cursor.search(), 0)
-        evictor.rollback_transaction()
+        for key in (keys[1], pads[-1]):
+            blocked = self.get_stat(blocked_stat)
+            evictor.begin_transaction('read_timestamp=' + self.timestamp_str(self.load_ts))
+            evict_cursor.set_key(key)
+            self.assertEqual(evict_cursor.search(), 0)
+            evict_cursor.reset()
+            evictor.rollback_transaction()
+            self.assertGreater(self.get_stat(blocked_stat), blocked)
         evict_cursor.close()
         evictor.close()
-
-        self.assertGreater(self.get_stat(blocked_stat), blocked)
+        self.assertEqual(self.get_stat(split_stat), splits)
 
         self.conn.reconfigure('disaggregated=(role="follower")')
 
@@ -224,6 +233,9 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
             self.assertEqual(self.read_key(key, self.resolve_ts - 1), self.old_value)
         self.assertEqual(self.read_key(keys[0], self.resolve_ts + 1), resolved_value)
         self.assertEqual(self.read_key(keys[1], self.resolve_ts + 1), self.old_value)
+        self.assertEqual(self.read_key(pads[-1], self.resolve_ts - 1), self.pad_value)
+        self.assertEqual(self.read_key(pads[-1], self.resolve_ts + 1),
+            self.big_value if self.commit else self.pad_value)
 
         if self.with_reader:
             self.assertEqual(list(reader), original_rows)

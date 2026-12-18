@@ -1350,6 +1350,18 @@ __evict_review(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_flags, bool
     /* Check if the page can be evicted. */
     if (!closing) {
         /*
+         * A checkpoint leaves a leaf dirty when it writes a prepared update. Reconciling the leaf
+         * again, or splitting it in memory and reconciling the new page, would move its data to
+         * blocks outside that checkpoint, which a step-up abandons while a tree made outdated by a
+         * step-down in between still reads through them.
+         */
+        if (modified && F_ISSET(ref, WT_REF_FLAG_LEAF) &&
+          __wt_evict_multiblock_has_prepare(session, page)) {
+            WT_STAT_CONN_INCR(session, cache_eviction_blocked_multiblock_prepare);
+            return (__wt_set_return(session, EBUSY));
+        }
+
+        /*
          * Update the oldest ID to avoid wasted effort should it have fallen behind current.
          */
         if (modified)
@@ -1404,17 +1416,6 @@ __evict_review(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_flags, bool
                 return (__wt_set_return(session, EBUSY));
             }
         }
-    }
-
-    /*
-     * A checkpoint leaves a leaf dirty when it writes a prepared update. Reconciling the leaf again
-     * would move it to blocks outside that checkpoint, which a step-up abandons while a tree made
-     * outdated by a step-down in between still reads through them.
-     */
-    if (!closing && F_ISSET(ref, WT_REF_FLAG_LEAF) &&
-      __wt_evict_multiblock_has_prepare(session, page)) {
-        WT_STAT_CONN_INCR(session, cache_eviction_blocked_multiblock_prepare);
-        return (__wt_set_return(session, EBUSY));
     }
 
     /*

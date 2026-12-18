@@ -114,9 +114,8 @@ __wt_evict_page_soon_check(WT_SESSION_IMPL *session, WT_REF *ref, bool *inmem_sp
       __wt_page_can_evict(session, ref, inmem_split) &&
       (!WT_SESSION_IS_CHECKPOINT(session) || __wt_page_evict_clean(page) ||
         __wt_page_evict_swap(page))) {
-        /* Eviction refuses to reconcile such a leaf, but can still split it in memory. */
+        /* Eviction refuses such a leaf. */
         if (F_ISSET(ref, WT_REF_FLAG_LEAF) && __wt_page_is_modified(page) &&
-          !__wt_leaf_page_can_split(session, page) &&
           __wt_evict_multiblock_has_prepare(session, page))
             return (false);
         return (true);
