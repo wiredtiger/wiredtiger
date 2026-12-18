@@ -31,10 +31,10 @@ from helper_disagg import disagg_test_class, gen_disagg_storages
 from helper_layered_stepdown import LayeredStepdownMixin
 from wtscenario import make_scenarios
 
-# A prepared transaction is still open when its node steps down. Eviction is asked for the page
-# holding its updates between the step-down checkpoint and the role change, and the cache is put
-# under pressure afterwards. A node then steps up, either the same one or another one, and the
-# transaction resolves on the node that prepared it.
+# A prepared transaction is still open when its node steps down. Between the step-down checkpoint
+# and the role change the cache is put under pressure and eviction is asked for the page holding the
+# transaction's updates, and the cache is put under pressure again afterwards. A node then steps up,
+# either the same one or another one, and the transaction resolves on the node that prepared it.
 @disagg_test_class
 class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     disagg_storages = gen_disagg_storages(disagg_only=True)
@@ -69,6 +69,7 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
     filler_batch_rows = 100
     filler_value = 'f' * 1000
     filler_scans = 5
+    pressure_skips = 20
     timeout = 60
     load_ts = 400
     prepare_ts = 500
@@ -116,10 +117,12 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
     def scan_filler(self):
         session = self.conn.open_session()
         cursor = session.open_cursor(self.filler_uri)
+        session.begin_transaction('read_timestamp=' + self.timestamp_str(self.load_ts))
         rows = 0
         while cursor.next() == 0:
             rows += 1
         self.assertEqual(rows, self.filler_batches * self.filler_batch_rows)
+        session.rollback_transaction()
         session.close()
 
     def test_resolve_after_step_up(self):
@@ -167,7 +170,20 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
         self.session.checkpoint()
         (meta, lsn) = self.disagg_get_checkpoint_install(self.conn)
 
-        # Ask for the page to be evicted before the role changes.
+        # Put the cache under pressure before the role changes. The checkpoint already wrote the
+        # page, so eviction keeps passing over it. Only an attempt to evict it that was queued
+        # before the checkpoint can still run.
+        blocked_stat = wiredtiger.stat.conn.cache_eviction_blocked_multiblock_prepare
+        skipped_stat = wiredtiger.stat.conn.eviction_server_skip_pages_multiblock_prepare
+        skipped = self.get_stat(skipped_stat)
+        deadline = time.time() + self.timeout
+        while self.get_stat(skipped_stat) < skipped + self.pressure_skips:
+            self.assertLess(time.time(), deadline, 'eviction did not pass over the page')
+            self.scan_filler()
+            self.assertLessEqual(self.get_stat(blocked_stat), 1)
+
+        # Ask for the page to be evicted. It stays in the cache.
+        blocked = self.get_stat(blocked_stat)
         evictor = self.conn.open_session('debug=(release_evict_page)')
         evict_cursor = evictor.open_cursor(self.uri)
         evictor.begin_transaction('read_timestamp=' + self.timestamp_str(self.load_ts))
@@ -177,9 +193,7 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
         evict_cursor.close()
         evictor.close()
 
-        # The checkpoint already wrote the page, so it stays in the cache.
-        self.assertGreater(
-            self.get_stat(wiredtiger.stat.conn.cache_eviction_blocked_multiblock_prepare), 0)
+        self.assertGreater(self.get_stat(blocked_stat), blocked)
 
         self.conn.reconfigure('disaggregated=(role="follower")')
 

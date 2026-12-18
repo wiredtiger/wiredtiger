@@ -1116,12 +1116,12 @@ __wti_evict_ckpt_ts_unmoved(WT_SESSION_IMPL *session, WT_PAGE *page)
 }
 
 /*
- * __wti_evict_multiblock_has_prepare --
+ * __wt_evict_multiblock_has_prepare --
  *     Return whether the page's last reconciliation wrote it to shared storage as multiple blocks
  *     holding a prepared update. A page whose result cannot be read counts as one.
  */
 static WT_INLINE bool
-__wti_evict_multiblock_has_prepare(WT_SESSION_IMPL *session, WT_PAGE *page)
+__wt_evict_multiblock_has_prepare(WT_SESSION_IMPL *session, WT_PAGE *page)
 {
     WT_PAGE_MODIFY *mod;
     uint32_t i;
