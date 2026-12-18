@@ -1407,6 +1407,17 @@ __evict_review(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_flags, bool
     }
 
     /*
+     * A checkpoint leaves a leaf dirty when it writes a prepared update. Reconciling the leaf again
+     * would move it to blocks outside that checkpoint, which a step-up abandons while a tree made
+     * outdated by a step-down in between still reads through them.
+     */
+    if (!closing && F_ISSET(ref, WT_REF_FLAG_LEAF) &&
+      __wti_evict_multiblock_has_prepare(session, page)) {
+        WT_STAT_CONN_INCR(session, cache_eviction_blocked_multiblock_prepare);
+        return (__wt_set_return(session, EBUSY));
+    }
+
+    /*
      * If reconciliation is disabled for this thread (e.g., during an eviction that writes to the
      * history store or reading a checkpoint), give up.
      */

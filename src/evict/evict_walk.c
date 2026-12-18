@@ -1502,6 +1502,13 @@ __evict_try_queue_page(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, WT_REF 
         return;
     }
 
+    /* Eviction refuses to reconcile such a leaf, so queuing it only takes a slot. */
+    if (modified && F_ISSET(ref, WT_REF_FLAG_LEAF) &&
+      __wti_evict_multiblock_has_prepare(session, page)) {
+        WT_STAT_CONN_INCR(session, eviction_server_skip_pages_multiblock_prepare);
+        return;
+    }
+
     /* Evaluate dirty page candidacy, when eviction is not aggressive. */
     if (!__wt_evict_aggressive(session) && modified && __evict_skip_dirty_candidate(session, page))
         return;
