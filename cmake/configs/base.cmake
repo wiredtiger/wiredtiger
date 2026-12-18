@@ -6,7 +6,6 @@ set(default_have_diagnostics ON)
 set(default_have_error_log ON)
 set(default_enable_python OFF)
 set(default_enable_lz4 OFF)
-set(default_enable_snappy OFF)
 set(default_enable_zlib OFF)
 set(default_enable_zstd OFF)
 set(default_enable_iaa OFF)
@@ -34,9 +33,6 @@ endif()
 
 if(NOT HAVE_BUILTIN_EXTENSION_LZ4)
     set(default_enable_lz4 ${HAVE_LIBLZ4})
-endif()
-if(NOT HAVE_BUILTIN_EXTENSION_SNAPPY)
-    set(default_enable_snappy ${HAVE_LIBSNAPPY})
 endif()
 if(NOT HAVE_BUILTIN_EXTENSION_ZSTD)
     set(default_enable_zstd ${HAVE_LIBZSTD})
@@ -240,16 +236,6 @@ config_bool(
     # Specifically throw a fatal error if a user tries to enable the lz4 compressor without
     # actually having the library available (as opposed to silently defaulting to OFF).
     DEPENDS_ERROR ON "Failed to find lz4 library"
-)
-
-config_bool(
-    ENABLE_SNAPPY
-    "Build the snappy compressor extension"
-    DEFAULT ${default_enable_snappy}
-    DEPENDS "HAVE_LIBSNAPPY"
-    # Specifically throw a fatal error if a user tries to enable the snappy compressor without
-    # actually having the library available (as opposed to silently defaulting to OFF).
-    DEPENDS_ERROR ON "Failed to find snappy library"
 )
 
 config_bool(
