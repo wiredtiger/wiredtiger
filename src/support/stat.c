@@ -4043,9 +4043,17 @@ static const char *const __stats_connection_desc[] = {
   "transaction: update conflicts",
   "transaction: write transactions rolled back for straddling the step-down timestamp setting "
   "boundary",
+  "verify: block addresses verified",
+  "verify: btrees verified",
+  "verify: bytes verified",
   "verify: disaggregated storage block manager time (usecs)",
   "verify: disk image time (usecs)",
+  "verify: disk images verified",
+  "verify: history store keys verified",
   "verify: history store time (usecs)",
+  "verify: keys verified",
+  "verify: overflow items verified",
+  "verify: pages verified",
   "verify: progress state",
   "verify: row key order time (usecs)",
 };
@@ -4072,9 +4080,17 @@ static const int __stats_connection_otel_counters[] = {
   WT_STAT_CONN_DISAGG_STEP_UP_INGEST_DRAIN_ORPHAN_REMOVE,
   WT_STAT_CONN_LAYERED_CURS_BLIND_REMOVE_FOLLOWER,
   WT_STAT_CONN_LAYERED_CURS_BLIND_REMOVE_INGEST_DELETED,
+  WT_STAT_CONN_VERIFY_BLOCK_ADDRESSES,
+  WT_STAT_CONN_VERIFY_BTREES,
+  WT_STAT_CONN_VERIFY_BYTES,
   WT_STAT_CONN_VERIFY_DISAGG_BM_TIME,
   WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME,
+  WT_STAT_CONN_VERIFY_DSK_IMAGES,
+  WT_STAT_CONN_VERIFY_HS_KEYS,
   WT_STAT_CONN_VERIFY_HS_TIME,
+  WT_STAT_CONN_VERIFY_KEYS,
+  WT_STAT_CONN_VERIFY_OVERFLOW,
+  WT_STAT_CONN_VERIFY_PAGES,
   WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME,
 };
 
@@ -5284,9 +5300,17 @@ __stat_connection_clear_counters(WT_CONNECTION_STATS *stats)
     stats->disagg_step_up_ingest_drain_orphan_remove = 0;
     stats->layered_curs_blind_remove_follower = 0;
     stats->layered_curs_blind_remove_ingest_deleted = 0;
+    stats->verify_block_addresses = 0;
+    stats->verify_btrees = 0;
+    stats->verify_bytes = 0;
     stats->verify_disagg_bm_time = 0;
     stats->verify_dsk_image_time = 0;
+    stats->verify_dsk_images = 0;
+    stats->verify_hs_keys = 0;
     stats->verify_hs_time = 0;
+    stats->verify_keys = 0;
+    stats->verify_overflow = 0;
+    stats->verify_pages = 0;
     stats->verify_row_key_order_time = 0;
 }
 
@@ -7987,9 +8011,17 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
       WT_STAT_CONN_READ(from, txn_truncate_dirty_cache_rollback);
     to->txn_update_conflict += WT_STAT_CONN_READ(from, txn_update_conflict);
     to->txn_rollback_stepdown += WT_STAT_CONN_READ(from, txn_rollback_stepdown);
+    to->verify_block_addresses += WT_STAT_CONN_READ(from, verify_block_addresses);
+    to->verify_btrees += WT_STAT_CONN_READ(from, verify_btrees);
+    to->verify_bytes += WT_STAT_CONN_READ(from, verify_bytes);
     to->verify_disagg_bm_time += WT_STAT_CONN_READ(from, verify_disagg_bm_time);
     to->verify_dsk_image_time += WT_STAT_CONN_READ(from, verify_dsk_image_time);
+    to->verify_dsk_images += WT_STAT_CONN_READ(from, verify_dsk_images);
+    to->verify_hs_keys += WT_STAT_CONN_READ(from, verify_hs_keys);
     to->verify_hs_time += WT_STAT_CONN_READ(from, verify_hs_time);
+    to->verify_keys += WT_STAT_CONN_READ(from, verify_keys);
+    to->verify_overflow += WT_STAT_CONN_READ(from, verify_overflow);
+    to->verify_pages += WT_STAT_CONN_READ(from, verify_pages);
     to->verify_state += WT_STAT_CONN_READ(from, verify_state);
     to->verify_row_key_order_time += WT_STAT_CONN_READ(from, verify_row_key_order_time);
 }
