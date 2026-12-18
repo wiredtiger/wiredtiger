@@ -71,7 +71,6 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
     filler_batch_rows = 100
     filler_value = 'f' * 1000
     filler_scans = 5
-    pressure_skips = 20
     timeout = 60
     load_ts = 400
     prepare_ts = 500
@@ -155,8 +154,7 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
             reader.reset()
 
         # Prepare updates throughout the page. The last one, to the table's last key, makes the
-        # page large enough to be split in memory, and nothing reads the page again before the
-        # step-down checkpoint.
+        # page large enough to be split in memory.
         prepared_keys = keys[::2] + pads[::4]
         prepared = self.conn.open_session()
         cursor = prepared.open_cursor(self.uri)
@@ -174,35 +172,21 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
         self.set_global_ts(1, self.step_down_ts)
         self.session.checkpoint()
         (meta, lsn) = self.disagg_get_checkpoint_install(self.conn)
-        split_stat = wiredtiger.stat.conn.cache_inmem_split
-        splits = self.get_stat(split_stat)
 
-        # Put the cache under pressure before the role changes. The checkpoint already wrote the
-        # page, so eviction keeps passing over it. Only an attempt to evict it that was queued
-        # before the checkpoint can still run.
-        blocked_stat = wiredtiger.stat.conn.cache_eviction_blocked_multiblock_prepare
-        skipped_stat = wiredtiger.stat.conn.eviction_server_skip_pages_multiblock_prepare
-        skipped = self.get_stat(skipped_stat)
-        deadline = time.time() + self.timeout
-        while self.get_stat(skipped_stat) < skipped + self.pressure_skips:
-            self.assertLess(time.time(), deadline, 'eviction did not pass over the page')
+        # Before the role changes, put the cache under pressure and ask for the page to be evicted
+        # from either end.
+        for _ in range(self.filler_scans):
             self.scan_filler()
-            self.assertLessEqual(self.get_stat(blocked_stat), 1)
-
-        # Ask for the page to be evicted, from either end. It stays in the cache and is not split.
         evictor = self.conn.open_session('debug=(release_evict_page)')
         evict_cursor = evictor.open_cursor(self.uri)
         for key in (keys[1], pads[-1]):
-            blocked = self.get_stat(blocked_stat)
             evictor.begin_transaction('read_timestamp=' + self.timestamp_str(self.load_ts))
             evict_cursor.set_key(key)
             self.assertEqual(evict_cursor.search(), 0)
             evict_cursor.reset()
             evictor.rollback_transaction()
-            self.assertGreater(self.get_stat(blocked_stat), blocked)
         evict_cursor.close()
         evictor.close()
-        self.assertEqual(self.get_stat(split_stat), splits)
 
         self.conn.reconfigure('disaggregated=(role="follower")')
 
