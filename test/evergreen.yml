@@ -378,11 +378,18 @@ functions:
         ${PREPARE_PATH}
         # Not setting verbose mode as we have sensitive keys that could be logged.
 
+        cmake_build_type="${CMAKE_BUILD_TYPE|}"
+        # FIXME-WT-19454: The RHEL 8 PPC Clang toolchain is missing the ASan runtime.
+        if [[ "${build_variant|}" == "rhel8-ppc" && "$cmake_build_type" == "-DCMAKE_BUILD_TYPE=ASan" ]]; then
+          cmake_build_type="-DCMAKE_BUILD_TYPE=Release"
+        fi
+
         # Define common config flags for the tasks to make it cleaner when configuring the tasks.
         # Note that the config flags are resolved prior to changing to cmake_build directory.
-        DEFINED_EVERGREEN_CONFIG_FLAGS="${CMAKE_BUILD_TYPE|} \
+        DEFINED_EVERGREEN_CONFIG_FLAGS="$cmake_build_type \
           ${CMAKE_INSTALL_PREFIX|-DCMAKE_INSTALL_PREFIX=$(pwd)/cmake_build/LOCAL_INSTALL} \
           ${ENABLE_LAZYFS|} \
+          ${ENABLE_ZSTD|} \
           ${NONSTANDALONE|} \
           ${ENABLE_SHARED|} \
           ${ENABLE_STATIC|} \
@@ -400,11 +407,6 @@ functions:
           ${READ_WRITE_LOCK_TYPE|-DREAD_WRITE_LOCK_TYPE=wiredtiger} \
           ${ENABLE_COLORIZE_OUTPUT|-DENABLE_COLORIZE_OUTPUT=0} \
           ${CC_OPTIMIZE_LEVEL|}"
-
-        # The RHEL PPC platform does not have ZSTD. Strip it out.
-        if [ "${build_variant|}" = "rhel8-ppc" ] && [[ "$DEFINED_EVERGREEN_CONFIG_FLAGS" =~ (\-DHAVE_BUILTIN_EXTENSION_ZSTD=1) ]]; then
-          DEFINED_EVERGREEN_CONFIG_FLAGS=${DEFINED_EVERGREEN_CONFIG_FLAGS/\-DHAVE_BUILTIN_EXTENSION_ZSTD=1/}
-        fi
 
         if [[ "${build_variant|}" =~ "macos-15" ]]; then
           # For mac builds, we want explicitly tell cmake which python to use, as
@@ -5512,7 +5514,7 @@ tasks:
         vars:
           <<: *configure_flags_with_builtins
           # FIXME-WT-13690: Enable ZSTD compression once failure has been resolved.
-          HAVE_BUILTIN_EXTENSION_ZSTD: -DHAVE_BUILTIN_EXTENSION_ZSTD=0
+          ENABLE_ZSTD: -DENABLE_ZSTD=0
       - func: "format test script"
         vars:
           #run for 2 hours ( 2 * 60 = 120 minutes), use default config
@@ -7804,8 +7806,6 @@ buildvariants:
   expansions:
     REQUIRE_MDB_TOOLCHAIN: "1"
     ENABLE_TCMALLOC: 0
-    # Must disable ZSTD as its not available on the big endian platform (we generate the data files used for those tests here).
-    posix_configure_flags: -DENABLE_ZSTD=0
     num_jobs: $(echo "`grep -c ^processor /proc/cpuinfo`" | bc)
   tasks:
     - name: compile
@@ -7826,7 +7826,6 @@ buildvariants:
     additional_env_vars: |
       export VCPKG_FORCE_SYSTEM_BINARIES=1
       export LDFLAGS="$LDFLAGS -ldl"
-    posix_configure_flags: -DENABLE_ZSTD=0
     num_jobs: $(echo "`grep -c ^processor /proc/cpuinfo`" | bc)
   tasks:
     - name: compile

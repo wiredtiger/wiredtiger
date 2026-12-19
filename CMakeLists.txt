@@ -19,6 +19,11 @@ if(ENABLE_ZLIB)
     list(APPEND VCPKG_MANIFEST_FEATURES zlib)
 endif()
 
+option(ENABLE_ZSTD "Build the zstd compressor" ON)
+if(ENABLE_ZSTD)
+    list(APPEND VCPKG_MANIFEST_FEATURES zstd)
+endif()
+
 project(WiredTiger C CXX)
 
 # Generate a compile_commands.json file containing the exact compiler calls for
@@ -95,7 +100,6 @@ endif()
 # Must run before base.cmake, which derives ENABLE_<lib> defaults from HAVE_LIB<lib>.
 include(cmake/third_party/pthread.cmake)
 include(cmake/third_party/lz4.cmake)
-include(cmake/third_party/zstd.cmake)
 include(cmake/third_party/sodium.cmake)
 include(cmake/third_party/iaa.cmake)
 
@@ -177,6 +181,10 @@ if(ENABLE_ZLIB)
     endif()
 endif()
 
+if(ENABLE_ZSTD)
+    find_package(zstd CONFIG REQUIRED)
+endif()
+
 # Include the extensions to the build.
 add_subdirectory(ext)
 
@@ -205,7 +213,7 @@ if(ENABLE_ZLIB AND HAVE_BUILTIN_EXTENSION_ZLIB)
     list(APPEND builtin_objs $<TARGET_OBJECTS:wiredtiger_zlib>)
 endif()
 
-if(HAVE_BUILTIN_EXTENSION_ZSTD)
+if(ENABLE_ZSTD AND HAVE_BUILTIN_EXTENSION_ZSTD)
     list(APPEND builtin_objs $<TARGET_OBJECTS:wiredtiger_zstd>)
 endif()
 

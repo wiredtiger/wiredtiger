@@ -19,6 +19,12 @@
       "dependencies": [
         "zlib"
       ]
+    },
+    "zstd": {
+      "description": "Zstandard block compression",
+      "dependencies": [
+        "zstd"
+      ]
     }
   },
   "overrides": [
