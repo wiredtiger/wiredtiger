@@ -161,6 +161,7 @@ protected:
 
         /* Top-level configuration specified by the workload (protected by the connection lock). */
         char database_config[256];
+        kv_database_role role; /* Retained across crashes. */
 
         /* WiredTiger configuration specified by the workload (protected by the connection lock). */
         char connection_config[256];
@@ -240,10 +241,10 @@ protected:
      *     Close WiredTiger.
      */
     inline void
-    wiredtiger_close()
+    wiredtiger_close(bool for_verification = false)
     {
         std::unique_lock lock(_connection_lock);
-        wiredtiger_close_nolock();
+        wiredtiger_close_nolock(for_verification);
     }
 
     /*
@@ -346,6 +347,12 @@ protected:
      * kv_workload_runner_wt::do_operation --
      *     Execute the given workload operation in WiredTiger.
      */
+    int do_operation(const operation::restart_switch_role &op);
+
+    /*
+     * kv_workload_runner_wt::do_operation --
+     *     Execute the given workload operation in WiredTiger.
+     */
     int do_operation(const operation::rollback_to_stable &op);
 
     /*
@@ -394,7 +401,19 @@ protected:
      * kv_workload_runner_wt::wiredtiger_close_nolock --
      *     Close WiredTiger, assume the right locks are held.
      */
-    void wiredtiger_close_nolock();
+    void wiredtiger_close_nolock(bool for_verification = false);
+
+    /*
+     * kv_workload_runner_wt::wiredtiger_restart --
+     *     Restart WiredTiger, optionally reopening in a different role.
+     */
+    void wiredtiger_restart(std::optional<kv_database_role> role = std::nullopt);
+
+    /*
+     * kv_workload_runner_wt::wiredtiger_step_up_nolock --
+     *     Promote the open connection with the connection lock held.
+     */
+    void wiredtiger_step_up_nolock();
 
     /*
      * kv_workload_runner_wt::remove_local_files --

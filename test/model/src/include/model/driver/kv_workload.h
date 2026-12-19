@@ -997,6 +997,51 @@ operator<<(std::ostream &out, const restart &op)
 }
 
 /*
+ * restart_switch_role --
+ *     Close in the current role and reopen in the specified role.
+ */
+struct restart_switch_role : public without_txn_id, public without_table_id {
+    kv_database_role role;
+
+    /*
+     * restart_switch_role::restart_switch_role --
+     *     Create the operation.
+     */
+    explicit restart_switch_role(kv_database_role role) : role(role) {}
+
+    /*
+     * restart_switch_role::operator== --
+     *     Compare for equality.
+     */
+    bool
+    operator==(const restart_switch_role &other) const noexcept
+    {
+        return role == other.role;
+    }
+
+    /*
+     * restart_switch_role::operator!= --
+     *     Compare for inequality.
+     */
+    bool
+    operator!=(const restart_switch_role &other) const noexcept
+    {
+        return !(*this == other);
+    }
+};
+
+/*
+ * operator<< --
+ *     Human-readable output.
+ */
+inline std::ostream &
+operator<<(std::ostream &out, const restart_switch_role &op)
+{
+    return out << "restart_switch_role(\""
+               << (op.role == kv_database_role::leader ? "leader" : "follower") << "\")";
+}
+
+/*
  * rollback_to_stable --
  *     A representation of this workload operation.
  */
@@ -1336,8 +1381,19 @@ operator<<(std::ostream &out, const wt_config &op)
  */
 using any = std::variant<begin_transaction, breakpoint, checkpoint, checkpoint_crash,
   checkpoint_crash_trigger, commit_transaction, config, crash, create_table, evict, get, insert,
-  nop, prepare_transaction, remove, restart, rollback_to_stable, rollback_transaction,
-  set_commit_timestamp, set_oldest_timestamp, set_stable_timestamp, truncate, wt_config>;
+  nop, prepare_transaction, remove, restart, restart_switch_role, rollback_to_stable,
+  rollback_transaction, set_commit_timestamp, set_oldest_timestamp, set_stable_timestamp, truncate,
+  wt_config>;
+
+/*
+ * is_restart --
+ *     Check whether the operation closes and reopens the database.
+ */
+inline bool
+is_restart(const any &op)
+{
+    return std::holds_alternative<restart>(op) || std::holds_alternative<restart_switch_role>(op);
+}
 
 /*
  * operator<< --
@@ -1604,8 +1660,7 @@ protected:
      *     Assert that the timestamps are assigned correctly. Call this function one sequence at a
      *     time.
      */
-    void assert_timestamps(const kv_database_config &database_config, const operation::any &op,
-      timestamp_t &oldest, timestamp_t &stable);
+    void assert_timestamps(const operation::any &op, timestamp_t &oldest, timestamp_t &stable);
 
 private:
     std::deque<kv_workload_operation> _operations;

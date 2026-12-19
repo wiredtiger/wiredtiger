@@ -212,6 +212,14 @@ parse(const char *str)
         CHECK_NUM_ARGS(0);
         return restart();
     }
+    if (name == "restart_switch_role") {
+        CHECK_NUM_ARGS(1);
+        if (args[0] == "leader")
+            return restart_switch_role(kv_database_role::leader);
+        if (args[0] == "follower")
+            return restart_switch_role(kv_database_role::follower);
+        throw model_exception("Unknown database role: " + args[0]);
+    }
     if (name == "rollback_to_stable") {
         CHECK_NUM_ARGS(0);
         return rollback_to_stable();
@@ -252,12 +260,11 @@ parse(const char *str)
 } /* namespace operation */
 
 /*
- * kv_workload_generator::assert_timestamps --
+ * kv_workload::assert_timestamps --
  *     Assert that the timestamps are assigned correctly. Call this function one sequence at a time.
  */
 void
-kv_workload::assert_timestamps(const kv_database_config &database_config, const operation::any &op,
-  timestamp_t &oldest, timestamp_t &stable)
+kv_workload::assert_timestamps(const operation::any &op, timestamp_t &oldest, timestamp_t &stable)
 {
     if (std::holds_alternative<operation::set_stable_timestamp>(op)) {
         timestamp_t t = std::get<operation::set_stable_timestamp>(op).stable_timestamp;
@@ -323,26 +330,6 @@ kv_workload::assert_timestamps(const kv_database_config &database_config, const 
             throw model_exception(err.str());
         }
     }
-
-    if (database_config.disaggregated) {
-        if (std::holds_alternative<operation::checkpoint>(op) ||
-          std::holds_alternative<operation::checkpoint_crash>(op) ||
-          std::holds_alternative<operation::checkpoint_crash_trigger>(op)) {
-            if (stable == k_timestamp_none) {
-                std::ostringstream err;
-                err << "Checkpoint operation without a stable timestamp";
-                throw model_exception(err.str());
-            }
-        }
-
-        if (std::holds_alternative<operation::restart>(op)) {
-            if (stable == k_timestamp_none) {
-                std::ostringstream err;
-                err << "Closing a connection without a stable timestamp";
-                throw model_exception(err.str());
-            }
-        }
-    }
 }
 
 /*
@@ -353,6 +340,7 @@ void
 kv_workload::verify()
 {
     kv_database_config database_config{};
+    kv_database_role role = database_config.initial_role();
     std::map<model::table_id_t, std::string> tables;
     std::map<model::table_id_t, std::string> tables_as_of_last_checkpoint;
 
@@ -366,13 +354,22 @@ kv_workload::verify()
         if (std::holds_alternative<operation::config>(op)) {
             const operation::config &c = std::get<operation::config>(op);
             database_config = kv_database_config::from_string(c.value);
+            role = database_config.initial_role();
         }
+
+        bool leader = role == kv_database_role::leader;
+        bool restart = operation::is_restart(op);
+        bool checkpoint = std::holds_alternative<operation::checkpoint>(op);
+        bool checkpoint_crash = leader &&
+          (std::holds_alternative<operation::checkpoint_crash>(op) ||
+            std::holds_alternative<operation::checkpoint_crash_trigger>(op));
+        bool recovers = restart || checkpoint_crash || std::holds_alternative<operation::crash>(op);
 
         /*
          * A checkpoint crash that WiredTiger can recover from behaves as a checkpoint immediately
          * followed by a crash.
          */
-        bool recoverable_checkpoint_crash =
+        bool recoverable_checkpoint_crash = checkpoint_crash &&
           std::holds_alternative<operation::checkpoint_crash_trigger>(op) &&
           database_config.logging &&
           operation::checkpoint_committed_at(
@@ -389,17 +386,6 @@ kv_workload::verify()
             tables[c.table_id] = c.name;
         }
 
-        if (std::holds_alternative<operation::checkpoint>(op) ||
-          std::holds_alternative<operation::restart>(op) || recoverable_checkpoint_crash)
-            tables_as_of_last_checkpoint = tables;
-
-        if (database_config.disaggregated) {
-            if (std::holds_alternative<operation::crash>(op) ||
-              std::holds_alternative<operation::checkpoint_crash>(op) ||
-              std::holds_alternative<operation::checkpoint_crash_trigger>(op))
-                tables = tables_as_of_last_checkpoint;
-        }
-
         if (operation::table_op(op)) {
             model::table_id_t table_id = operation::table_id(op);
             if (tables.find(table_id) == tables.end())
@@ -410,30 +396,38 @@ kv_workload::verify()
         /*
          * Verify that the timestamps are correct.
          */
-        assert_timestamps(database_config, op, oldest, stable);
+        assert_timestamps(op, oldest, stable);
 
-        if (std::holds_alternative<operation::checkpoint>(op) ||
-          std::holds_alternative<operation::restart>(op) ||
-          std::holds_alternative<operation::rollback_to_stable>(op) ||
-          recoverable_checkpoint_crash) {
+        if (database_config.disaggregated && leader &&
+          (checkpoint || checkpoint_crash || restart) && stable == k_timestamp_none)
+            throw model_exception(restart ? "Closing a connection without a stable timestamp" :
+                                            "Checkpoint operation without a stable timestamp");
+
+        if (leader &&
+          (checkpoint || restart || recoverable_checkpoint_crash ||
+            std::holds_alternative<operation::rollback_to_stable>(op))) {
+            tables_as_of_last_checkpoint = tables;
             ckpt_oldest = oldest;
             ckpt_stable = stable;
             if (ckpt_stable == k_timestamp_none)
                 ckpt_oldest = k_timestamp_none;
         }
-        if (std::holds_alternative<operation::crash>(op) ||
-          std::holds_alternative<operation::checkpoint_crash>(op) ||
-          std::holds_alternative<operation::checkpoint_crash_trigger>(op) ||
-          std::holds_alternative<operation::restart>(op)) {
+        if (recovers) {
+            if (database_config.disaggregated)
+                tables = tables_as_of_last_checkpoint;
             oldest = ckpt_oldest;
             stable = ckpt_stable;
+        }
+        if (const auto *change = std::get_if<operation::restart_switch_role>(&op)) {
+            if (!database_config.disaggregated)
+                throw model_exception("Role changes require disaggregated storage");
+            role = change->role;
         }
     }
 
     if (database_config.disaggregated) {
         /*
-         * Disaggregated storage with precise checkpoints requires a stable timestamp to be set
-         * before the connection closes, as it includes creating a checkpoint.
+         * Verification requires a closing checkpoint even when the workload ends as a follower.
          */
         if (stable == k_timestamp_none) {
             std::ostringstream err;

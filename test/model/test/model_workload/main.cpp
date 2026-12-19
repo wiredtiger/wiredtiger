@@ -366,6 +366,97 @@ test_workload_logging_mismatch(void)
     testutil_assert(caught);
 }
 
+#ifdef HAVE_PALITE
+/*
+ * test_workload_follower --
+ *     Check that follower recovery uses the leader's checkpoint and final verification keeps
+ *     writes.
+ */
+static void
+test_workload_follower(void)
+{
+    using namespace model::operation;
+
+    for (bool use_crash : {false, true}) {
+        model::kv_workload workload;
+        workload << config("database", "disaggregated=true")
+                 << create_table(k_table1_id, "table1", "S", "S") << begin_transaction(1)
+                 << insert(k_table1_id, 1, key1, value1) << commit_transaction(1, 10)
+                 << set_stable_timestamp(10)
+                 << restart_switch_role(model::kv_database_role::follower) << begin_transaction(2)
+                 << insert(k_table1_id, 2, key2, value2) << commit_transaction(2, 20)
+                 << set_stable_timestamp(20) << checkpoint();
+        workload << (use_crash ? any(crash()) : any(restart())) << begin_transaction(3);
+
+        size_t read_index = workload.size();
+        workload << get(k_table1_id, 3, key1) << get(k_table1_id, 3, key2)
+                 << insert(k_table1_id, 3, key3, value3) << commit_transaction(3, 15)
+                 << set_stable_timestamp(15);
+        workload.verify();
+
+        model::kv_database database;
+        std::vector<int> results = workload.run(database);
+        testutil_assert(results[read_index] == 0);
+        testutil_assert(results[read_index + 1] == WT_NOTFOUND);
+        testutil_assert(database.role() == model::kv_database_role::follower);
+        std::string test_home =
+          std::string(home) + DIR_DELIM_STR + (use_crash ? "follower_crash" : "follower_restart");
+        verify_workload(workload, opts, test_home, nullptr);
+    }
+}
+
+/*
+ * test_workload_cold_follower --
+ *     Verify that a workload can run from an empty follower without publishing a checkpoint.
+ */
+static void
+test_workload_cold_follower(void)
+{
+    using namespace model::operation;
+
+    model::kv_workload workload;
+    workload << config("database", "disaggregated=true,leader=false")
+             << create_table(k_table1_id, "table1", "S", "S") << checkpoint()
+             << begin_transaction(1) << insert(k_table1_id, 1, key1, value1)
+             << commit_transaction(1, 10) << set_stable_timestamp(10);
+    workload.verify();
+    verify_workload(workload, opts, std::string(home) + DIR_DELIM_STR + "cold_follower", nullptr);
+}
+
+/*
+ * test_workload_follower_generator --
+ *     Verify seeded follower workloads, including replay with the setup restart removed.
+ */
+static void
+test_workload_follower_generator(void)
+{
+    model::kv_workload_generator_spec spec;
+    spec.disaggregated = spec.follower = 1;
+    spec.min_sequences = spec.max_sequences = 50;
+
+    for (uint64_t seed : {1, 2, 3}) {
+        std::string test_home = std::string(home) + DIR_DELIM_STR + "follower_generator";
+        std::cout << "Testing follower workload with seed " << seed << std::endl;
+        try {
+            auto workload = model::kv_workload_generator::generate(spec, seed);
+            verify_workload(*workload, opts, test_home, nullptr);
+
+            model::kv_workload reduced;
+            for (size_t i = 0; i < workload->size(); ++i)
+                if (!std::holds_alternative<model::operation::restart_switch_role>(
+                      (*workload)[i].operation))
+                    reduced << (*workload)[i];
+            testutil_assert(reduced.size() + 1 == workload->size());
+            reduced.verify();
+            verify_workload(reduced, opts, test_home, nullptr);
+        } catch (const std::exception &e) {
+            throw model::model_exception(
+              "Follower workload seed " + std::to_string(seed) + ": " + e.what());
+        }
+    }
+}
+#endif
+
 /*
  * test_workload_generator --
  *     Test the workload generator.
@@ -439,7 +530,9 @@ test_workload_parse(void)
              << model::operation::prepare_transaction(1, 23)
              << model::operation::commit_transaction(1, 24, 25)
              << model::operation::set_stable_timestamp(25) << model::operation::rollback_to_stable()
-             << model::operation::restart();
+             << model::operation::restart()
+             << model::operation::restart_switch_role(model::kv_database_role::follower)
+             << model::operation::restart_switch_role(model::kv_database_role::leader);
 
     /* Convert to string, parse, and compare each operation. */
     for (size_t i = 0; i < workload.size(); i++) {
@@ -551,6 +644,11 @@ main(int argc, char *argv[])
         test_workload_crash();
         test_workload_checkpoint_crash_phase();
         test_workload_logging_mismatch();
+#ifdef HAVE_PALITE
+        test_workload_follower();
+        test_workload_cold_follower();
+        test_workload_follower_generator();
+#endif
         test_workload_generator();
         test_workload_parse();
     } catch (std::exception &e) {

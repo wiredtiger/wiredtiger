@@ -102,7 +102,7 @@ kv_database::create_table(const char *name, const kv_table_config &config)
 
 /*
  * kv_database::create_checkpoint --
- *     Create a checkpoint. Throw an exception if the name is not unique.
+ *     Create a checkpoint, or return nullptr on a follower. Throw if the name is not unique.
  */
 kv_checkpoint_ptr
 kv_database::create_checkpoint(const char *name)
@@ -134,6 +134,8 @@ kv_database::create_checkpoint_nolock(const char *name, kv_transaction_snapshot_
   timestamp_t oldest_timestamp, timestamp_t stable_timestamp)
 {
     /* Requires the table and the checkpoint lock. */
+    if (_role == kv_database_role::follower)
+        return nullptr;
 
     /* Use the default checkpoint name, if it is not specified. */
     if (name == nullptr)
@@ -295,25 +297,67 @@ kv_database::rollback_all_nolock()
 }
 
 /*
- * kv_database::restart --
- *     Simulate restarting the database - either a clean restart or crash and recovery.
+ * kv_database::switch_role --
+ *     Simulate changing role with no active transactions.
  */
 void
-kv_database::restart(bool crash)
+kv_database::switch_role(kv_database_role role)
+{
+    std::lock_guard lock_guard1(_tables_lock);
+    std::lock_guard lock_guard2(_transactions_lock);
+    if (!is_disaggregated())
+        throw model_exception("Role changes require disaggregated storage");
+    if (!_active_transactions.empty())
+        throw model_exception("Cannot change role with active transactions");
+    _role = role;
+}
+
+/*
+ * kv_database::restart --
+ *     Simulate a clean restart or crash recovery, optionally reopening in a different role.
+ */
+void
+kv_database::restart(bool crash, std::optional<kv_database_role> role)
 {
     std::lock_guard lock_guard1(_tables_lock);
     std::lock_guard lock_guard2(_transactions_lock);
 
+    if (role && !is_disaggregated())
+        throw model_exception("Role changes require disaggregated storage");
+
     /* Fail all active transactions. */
     rollback_all_nolock();
 
-    /* If we are not crashing, create a checkpoint. */
-    if (!crash)
+    /* A clean close only publishes a checkpoint when closing a leader. */
+    if (!crash && _role == kv_database_role::leader)
         create_checkpoint();
 
     /* Start WiredTiger. */
+    if (role)
+        _role = *role;
     std::lock_guard lock_guard3(_checkpoints_lock);
     start_nolock();
+}
+
+/*
+ * kv_database::restart_for_verification --
+ *     Simulate the final close and the reopen used to verify a workload.
+ */
+void
+kv_database::restart_for_verification()
+{
+    std::lock_guard lock_guard1(_tables_lock);
+    std::lock_guard lock_guard2(_transactions_lock);
+
+    if (is_disaggregated()) {
+        /* Verification reads the checkpoint, so close as leader even if the workload did not. */
+        if (_role == kv_database_role::follower) {
+            rollback_all_nolock();
+            switch_role(kv_database_role::leader);
+        }
+        restart(false, kv_database_role::follower);
+    } else
+        restart();
 }
 
 /*
