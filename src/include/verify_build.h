@@ -34,9 +34,9 @@ static_assert(
 /*
  * WT_BLOCK_DISAGG shares its leading prefix with WT_BLOCK because instances of both are inserted
  * into conn->blockhash / conn->blockqh and traversed there through a WT_BLOCK * pointer. The shared
- * prefix ends at hashq; private disaggregated fields follow. Mismatched offsets in this prefix lead
- * to silent struct-aliasing bugs. The asserts below pin the offsets of every shared field so any
- * reordering or insertion in either struct breaks the build.
+ * prefix ends at matches; private disaggregated fields follow. Mismatched offsets in this prefix
+ * lead to silent struct-aliasing bugs. The asserts below pin the offsets of every shared field so
+ * any reordering or insertion in either struct breaks the build.
  */
 static_assert(offsetof(WT_BLOCK_DISAGG, name) == offsetof(WT_BLOCK, name),
   "WT_BLOCK_DISAGG::name must alias WT_BLOCK::name");
@@ -48,6 +48,8 @@ static_assert(offsetof(WT_BLOCK_DISAGG, q) == offsetof(WT_BLOCK, q),
   "WT_BLOCK_DISAGG::q must alias WT_BLOCK::q");
 static_assert(offsetof(WT_BLOCK_DISAGG, hashq) == offsetof(WT_BLOCK, hashq),
   "WT_BLOCK_DISAGG::hashq must alias WT_BLOCK::hashq");
+static_assert(offsetof(WT_BLOCK_DISAGG, matches) == offsetof(WT_BLOCK, matches),
+  "WT_BLOCK_DISAGG::matches must alias WT_BLOCK::matches");
 
 /*
  * WT_UPDATE is special: we arrange fields to avoid padding within the structure but it could be
