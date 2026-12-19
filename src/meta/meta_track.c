@@ -27,7 +27,7 @@ typedef struct __wt_meta_track {
     char *a, *b;             /* Strings */
     WT_DROP_PENDING *dp;     /* Removal queued at commit */
     WT_DATA_HANDLE *dhandle; /* Locked handle */
-    uint32_t btree_id;       /* Btree whose history store content is dropped */
+    uint64_t btree_id;       /* Btree whose history store content is dropped */
     bool created;            /* Handle on newly created file */
 } WT_META_TRACK;
 
@@ -186,7 +186,7 @@ __meta_track_apply(WT_SESSION_IMPL *session, WT_META_TRACK *trk)
         WT_SAVE_DHANDLE(session, ret = __wt_hs_btree_truncate(session, trk->btree_id));
         if (ret != 0) {
             __wt_verbose_warning(session, WT_VERB_HS,
-              "Failed to truncate history store for the file: %s, btree ID: %" PRIu32, trk->a,
+              "Failed to truncate history store for the file: %s, btree ID: %" PRIu64, trk->a,
               trk->btree_id);
             ret = 0;
         }
@@ -545,7 +545,7 @@ err:
  *     exist: replacing a file frees its extents inside the rename.
  */
 void
-__wt_meta_track_drop_defer(WT_SESSION_IMPL *session, uint32_t id)
+__wt_meta_track_drop_defer(WT_SESSION_IMPL *session, uint64_t id)
 {
     WT_DECL_RET;
     WT_DROP_PENDING *dp;
@@ -565,11 +565,11 @@ __wt_meta_track_drop_defer(WT_SESSION_IMPL *session, uint32_t id)
 
     WT_ERR(__wt_calloc_one(session, &dp));
     trk->dp = dp;
-    len = strlen(trk->a) + strlen(".4294967295.wtdrop.2147483647") + 1;
+    len = strlen(trk->a) + strlen(".18446744073709551615.wtdrop.2147483647") + 1;
     WT_ERR(__wt_malloc(session, len, &dp->name));
-    WT_ERR(__wt_snprintf(dp->name, len, "%s.%" PRIu32 ".wtdrop", trk->a, id));
+    WT_ERR(__wt_snprintf(dp->name, len, "%s.%" PRIu64 ".wtdrop", trk->a, id));
     for (suffix = 1; (ret = __wt_fs_exist(session, dp->name, &exist)) == 0 && exist; ++suffix)
-        WT_ERR(__wt_snprintf(dp->name, len, "%s.%" PRIu32 ".wtdrop.%d", trk->a, id, suffix));
+        WT_ERR(__wt_snprintf(dp->name, len, "%s.%" PRIu64 ".wtdrop.%d", trk->a, id, suffix));
     WT_ERR(ret);
     return;
 
@@ -587,7 +587,7 @@ err:
  *     needed because the file's metadata entry, which holds it, is gone by then.
  */
 int
-__wt_meta_track_hs_truncate(WT_SESSION_IMPL *session, const char *uri, uint32_t btree_id)
+__wt_meta_track_hs_truncate(WT_SESSION_IMPL *session, const char *uri, uint64_t btree_id)
 {
     WT_DECL_RET;
     WT_META_TRACK *trk;

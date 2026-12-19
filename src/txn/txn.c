@@ -1861,7 +1861,7 @@ err:
  */
 static int
 __txn_stepdown_copy_op(WT_SESSION_IMPL *session, WT_TXN *txn, WT_BTREE *stable_btree, WT_ITEM *key,
-  WT_CURSOR **stable_cursorp, WT_CURSOR **ingest_cursorp, uint32_t *ingest_cursor_stable_idp,
+  WT_CURSOR **stable_cursorp, WT_CURSOR **ingest_cursorp, uint64_t *ingest_cursor_stable_idp,
   WT_UPDATE **clonep)
 {
     WT_CURSOR *ingest_cursor;
@@ -1952,7 +1952,7 @@ __wt_txn_stepdown_copy_prepared(WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_s
     WT_TXN *txn;
     WT_TXN_OP *op;
     WT_UPDATE *clone;
-    uint32_t ingest_cursor_stable_id;
+    uint64_t ingest_cursor_stable_id;
     u_int i, mod_count;
 
     txn = txn_session->txn;
@@ -2015,7 +2015,7 @@ err:
 static int
 __txn_stepdown_resolve_straddler(WT_SESSION_IMPL *session, WT_TXN_OP *op, WT_ITEM *key,
   uint64_t recno, bool commit, WT_CURSOR **stable_cursorp, WT_CURSOR **ingest_cursorp,
-  uint32_t *ingest_cursor_stable_idp)
+  uint64_t *ingest_cursor_stable_idp)
 {
     WT_BTREE *ingest_btree;
     WT_DECL_RET;
@@ -2071,8 +2071,7 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     WT_TXN_OP *op;
     WT_UPDATE *upd;
     wt_timestamp_t candidate_durable_timestamp, prev_durable_timestamp, stable_timestamp;
-    uint64_t recno;
-    uint32_t ingest_cursor_stable_id;
+    uint64_t ingest_cursor_stable_id, recno;
 #ifdef HAVE_DIAGNOSTIC
     uint32_t prepare_count;
     bool wrote_ingest, wrote_stable;
@@ -2780,8 +2779,7 @@ __wt_txn_rollback(
     WT_TXN *txn;
     WT_TXN_OP *op;
     WT_UPDATE *upd;
-    uint64_t recno;
-    uint32_t ingest_cursor_stable_id;
+    uint64_t ingest_cursor_stable_id, recno;
     u_int i;
 #ifdef HAVE_DIAGNOSTIC
     u_int prepare_count;

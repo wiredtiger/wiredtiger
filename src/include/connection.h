@@ -58,7 +58,7 @@ typedef enum __wt_background_compact_cleanup_stat_type {
  */
 struct __wt_background_compact_stat {
     const char *uri;
-    uint32_t id;                /* File ID */
+    uint64_t id;                /* File ID */
     bool prev_compact_success;  /* Last compact successfully reclaimed space */
     uint64_t prev_compact_time; /* Start time for last compact attempt */
     uint64_t skip_count;        /* Number of times we've skipped this file */
@@ -471,7 +471,7 @@ struct __wt_disaggregated_storage {
  */
 struct __wt_page_history_key {
     uint64_t page_id;
-    uint32_t table_id;
+    uint64_t table_id;
 };
 
 /*
@@ -629,7 +629,7 @@ struct __wt_conn_backup {
     wt_shared uint64_t start;     /* Clock value of most recent checkpoint needed by hot backup */
     wt_timestamp_t timestamp;     /* Stable timestamp of checkpoint for the open backup */
     char **list;                  /* Hot backup file list */
-    uint32_t *partial_remove_ids; /* Remove btree id list for partial backup */
+    uint64_t *partial_remove_ids; /* Remove btree id list for partial backup */
 };
 
 /*
@@ -1042,7 +1042,7 @@ struct __wt_connection_impl {
     /* Locked: handles by type in the queue */
     wt_shared uint64_t dhandle_types_count[WT_DHANDLE_TYPE_NUM];
     wt_shared u_int open_btree_count;        /* Locked: open writable btree count */
-    uint32_t next_file_id;                   /* Locked: file ID counter */
+    uint64_t next_file_id;                   /* Locked: file ID counter */
     wt_shared uint32_t open_file_count;      /* Atomic: open file handle count */
     wt_shared uint32_t version_cursor_count; /* Atomic: open version cursor count */
 

@@ -357,7 +357,7 @@ err:
  *     caller has to free the returned uri.
  */
 int
-__wt_metadata_btree_id_to_uri(WT_SESSION_IMPL *session, uint32_t btree_id, char **uri)
+__wt_metadata_btree_id_to_uri(WT_SESSION_IMPL *session, uint64_t btree_id, char **uri)
 {
     WT_CONFIG_ITEM id;
     WT_CURSOR *cursor;
@@ -370,7 +370,8 @@ __wt_metadata_btree_id_to_uri(WT_SESSION_IMPL *session, uint32_t btree_id, char 
     WT_RET(__wt_metadata_cursor(session, &cursor));
     while ((ret = cursor->next(cursor)) == 0) {
         WT_ERR(cursor->get_value(cursor, &value));
-        if ((ret = __wt_config_getones(session, value, "id", &id)) == 0 && btree_id == id.val) {
+        if ((ret = __wt_config_getones(session, value, "id", &id)) == 0 &&
+          btree_id == (uint64_t)id.val) {
             WT_ERR(cursor->get_key(cursor, &key));
             /* Return a copy as the uri. */
             WT_ERR(__wt_strdup(session, key, uri));
@@ -391,10 +392,10 @@ err:
 static int
 __btree_id_cmp(const void *a, const void *b)
 {
-    uint32_t id_a, id_b;
+    uint64_t id_a, id_b;
 
-    id_a = *(const uint32_t *)a;
-    id_b = *(const uint32_t *)b;
+    id_a = *(const uint64_t *)a;
+    id_b = *(const uint64_t *)b;
     return (id_a < id_b ? -1 : (id_a == id_b ? 0 : 1));
 }
 
@@ -404,13 +405,13 @@ __btree_id_cmp(const void *a, const void *b)
  *     ID when they are.
  */
 bool
-__wt_metadata_btree_ids_find_duplicate(uint32_t *btree_ids, size_t count, uint32_t *dup_idp)
+__wt_metadata_btree_ids_find_duplicate(uint64_t *btree_ids, size_t count, uint64_t *dup_idp)
 {
     size_t i;
 
     *dup_idp = 0;
 
-    __wt_qsort(btree_ids, count, sizeof(uint32_t), __btree_id_cmp);
+    __wt_qsort(btree_ids, count, sizeof(*btree_ids), __btree_id_cmp);
     for (i = 0; i + 1 < count; ++i)
         if (btree_ids[i] == btree_ids[i + 1]) {
             *dup_idp = btree_ids[i];
@@ -427,7 +428,7 @@ __wt_metadata_btree_ids_find_duplicate(uint32_t *btree_ids, size_t count, uint32
  *     have already detected, so the scan falls on a path that is already failing.
  */
 int
-__wt_metadata_stable_uris_for_id(WT_SESSION_IMPL *session, WT_CURSOR *cursor, uint32_t btree_id,
+__wt_metadata_stable_uris_for_id(WT_SESSION_IMPL *session, WT_CURSOR *cursor, uint64_t btree_id,
   char **first_urip, char **second_urip)
 {
     WT_CONFIG_ITEM id_val;
@@ -442,7 +443,7 @@ __wt_metadata_stable_uris_for_id(WT_SESSION_IMPL *session, WT_CURSOR *cursor, ui
         if (!WT_PREFIX_MATCH(key, "file:") || !__wt_btree_entry_is_shared(session, key, value))
             continue;
         WT_ERR(__wt_config_getones(session, value, "id", &id_val));
-        if ((uint32_t)id_val.val != btree_id)
+        if ((uint64_t)id_val.val != btree_id)
             continue;
         WT_ERR(__wt_strdup(session, key, *first_urip == NULL ? first_urip : second_urip));
         if (*second_urip != NULL)
