@@ -1993,7 +1993,7 @@ __conn_hash_config(WT_SESSION_IMPL *session, const char *cfg[])
         WT_RET_MSG(session, EINVAL,
           "Data handle hash bucket size %" PRIu64 " invalid. Must be power of 2",
           (uint64_t)cval.val);
-    conn->dh_hash_size = (uint64_t)cval.val;
+    conn->dh_hash_size = conn->dh_hash_size_initial = (uint64_t)cval.val;
     /* Don't set the values in the statistics here. They're set after the connection is set up. */
 
     /* Hash bucket arrays. */
@@ -3886,7 +3886,8 @@ wiredtiger_open(const char *home, WT_EVENT_HANDLER *event_handler, const char *c
      * them in the early configuration function makes them get zeroed out.
      */
     WT_STAT_CONN_SET(session, buckets, conn->hash_size);
-    WT_STAT_CONN_SET(session, buckets_dh, conn->dh_hash_size);
+    WT_WITH_HANDLE_LIST_READ_LOCK(
+      session, WT_STAT_CONN_SET(session, buckets_dh, conn->dh_hash_size));
 
     F_SET_ATOMIC_32(conn, WT_CONN_READY);
     F_CLR_ATOMIC_32(conn, WT_CONN_MINIMAL);

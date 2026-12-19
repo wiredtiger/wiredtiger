@@ -109,6 +109,32 @@ __wt_session_dhandle_try_writelock(WT_SESSION_IMPL *session)
 }
 
 /*
+ * __session_dhandle_hash_grow --
+ *     Double the number of buckets in the session's handle cache.
+ */
+static int
+__session_dhandle_hash_grow(WT_SESSION_IMPL *session)
+{
+    struct __dhandles_hash *dhhash;
+    WT_DATA_HANDLE_CACHE *dhandle_cache;
+    uint64_t bucket, i, size;
+
+    size = session->dhhash_size * 2;
+    WT_RET(__wt_calloc_def(session, size, &dhhash));
+    for (i = 0; i < size; i++)
+        TAILQ_INIT(&dhhash[i]);
+    TAILQ_FOREACH (dhandle_cache, &session->dhandles, q) {
+        bucket = dhandle_cache->dhandle->name_hash & (size - 1);
+        TAILQ_INSERT_HEAD(&dhhash[bucket], dhandle_cache, hashq);
+    }
+
+    __wt_free(session, session->dhhash);
+    session->dhhash = dhhash;
+    session->dhhash_size = size;
+    return (0);
+}
+
+/*
  * __session_add_dhandle --
  *     Add a handle to the session's cache.
  */
@@ -118,14 +144,19 @@ __session_add_dhandle(WT_SESSION_IMPL *session)
     WT_DATA_HANDLE_CACHE *dhandle_cache;
     uint64_t bucket;
 
+    /* Keep the chains short: a lookup that misses walks a whole chain. */
+    if (session->dhhash_count >= session->dhhash_size)
+        WT_RET(__session_dhandle_hash_grow(session));
+
     /* Allocate a handle cache entry. */
     WT_RET(__wt_calloc_one(session, &dhandle_cache));
 
     dhandle_cache->dhandle = session->dhandle;
 
-    bucket = dhandle_cache->dhandle->name_hash & (S2C(session)->dh_hash_size - 1);
+    bucket = dhandle_cache->dhandle->name_hash & (session->dhhash_size - 1);
     TAILQ_INSERT_HEAD(&session->dhandles, dhandle_cache, q);
     TAILQ_INSERT_HEAD(&session->dhhash[bucket], dhandle_cache, hashq);
+    ++session->dhhash_count;
 
     return (0);
 }
@@ -139,9 +170,10 @@ __session_discard_dhandle(WT_SESSION_IMPL *session, WT_DATA_HANDLE_CACHE *dhandl
 {
     uint64_t bucket;
 
-    bucket = dhandle_cache->dhandle->name_hash & (S2C(session)->dh_hash_size - 1);
+    bucket = dhandle_cache->dhandle->name_hash & (session->dhhash_size - 1);
     TAILQ_REMOVE(&session->dhandles, dhandle_cache, q);
     TAILQ_REMOVE(&session->dhhash[bucket], dhandle_cache, hashq);
+    --session->dhhash_count;
 
     WT_DHANDLE_RELEASE(dhandle_cache->dhandle);
     __wt_overwrite_and_free(session, dhandle_cache);
@@ -161,7 +193,7 @@ __session_find_dhandle(WT_SESSION_IMPL *session, const char *uri, const char *ch
 
     dhandle = NULL;
 
-    bucket = __wt_hash_city64(uri, strlen(uri)) & (S2C(session)->dh_hash_size - 1);
+    bucket = __wt_hash_city64(uri, strlen(uri)) & (session->dhhash_size - 1);
 retry:
     TAILQ_FOREACH (dhandle_cache, &session->dhhash[bucket], hashq) {
         dhandle = dhandle_cache->dhandle;
