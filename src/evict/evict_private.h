@@ -27,6 +27,13 @@
  * been unproductive for many consecutive walks.
  */
 #define WTI_EVICT_WALK_PERIOD_MAX 100 /* Ceiling on walks skipped for one tree */
+/*
+ * Pause after a complete walk that queues nothing. The ceiling equals the floor, so the pause does
+ * not grow.
+ */
+#define WTI_EVICT_WALK_BACKOFF_MIN (100 * WT_MILLION)  /* Pause after an empty walk */
+#define WTI_EVICT_WALK_BACKOFF_MAX (100 * WT_MILLION)  /* Ceiling on the pause */
+#define WTI_EVICT_WALK_BACKOFF_WAIT (100 * WT_MILLION) /* Longest single wait */
 
 /*
  * Cap the wait for callers that pin no transaction state: the stuck-cache escape cannot roll them
