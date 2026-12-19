@@ -487,8 +487,8 @@ struct __wt_block_disagg {
     uint32_t objectid; /* Object id */
     uint32_t ref;      /* References */
 
-    TAILQ_ENTRY(__wt_block) q;     /* Linked list of handles */
-    TAILQ_ENTRY(__wt_block) hashq; /* Hashed list of handles */
+    TAILQ_ENTRY(__wt_block) q;            /* Linked list of handles */
+    TAILQ_ENTRY(__wt_block_disagg) hashq; /* Hashed list of handles */
     /* ===== End shared prefix with WT_BLOCK ===== */
 
     /* Custom disaggregated fields. */
