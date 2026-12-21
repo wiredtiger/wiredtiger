@@ -1149,7 +1149,7 @@ __wt_evict_multiblock_has_prepare(WT_SESSION_IMPL *session, WT_PAGE *page)
 
     /*
      * Reconciliation replaces its result under the page lock, and holds it while writing. Take the
-     * lock untracked so these checks are not counted in the page lock statistics.
+     * lock without tracking so these checks are not counted in the page lock statistics.
      */
     if (__wt_spin_trylock(session, &mod->page_lock) != 0)
         return (true);
