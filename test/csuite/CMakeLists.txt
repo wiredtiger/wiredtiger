@@ -459,3 +459,11 @@ define_c_test(
     ARGUMENTS $<TARGET_FILE:test_wt18959_log_scan_truncate>
     DEPENDS "WT_POSIX"
 )
+
+define_c_test(
+    TARGET test_wt19120_backup_newfile_race
+    SOURCES wt19120_backup_newfile_race/main.c
+    DIR_NAME wt19120_backup_newfile_race
+    ARGUMENTS
+    DEPENDS "WT_POSIX"
+)
