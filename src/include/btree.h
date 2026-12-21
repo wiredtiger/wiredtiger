@@ -95,6 +95,24 @@ typedef enum { /* Start position for eviction walk */
     WT_EVICT_WALK_RAND_PREV
 } WT_EVICT_WALK_TYPE;
 
+typedef enum {
+    WT_VERIFY_STATE_INACTIVE,
+    WT_VERIFY_STATE_DISAGG_DB_SIZE,
+    WT_VERIFY_STATE_META_CONSISTENCY,
+    WT_VERIFY_STATE_CONFIG,
+    WT_VERIFY_STATE_CKPT_LIST_GET,
+    WT_VERIFY_STATE_BM_START,
+    WT_VERIFY_STATE_CKPT_LOAD,
+    WT_VERIFY_STATE_TREE_WALK,
+    WT_VERIFY_STATE_DISAGG_SIZE_CHECK,
+    WT_VERIFY_STATE_PAGE_DISCARD,
+    WT_VERIFY_STATE_HS_VRFY,
+    WT_VERIFY_STATE_CKPT_UNLOAD,
+    WT_VERIFY_STATE_CKPT_LIST_SET,
+    WT_VERIFY_STATE_BM_END,
+    WT_VERIFY_STATE_CLEANUP
+} WT_VERFIY_STATE;
+
 /* An invalid btree file ID value. ID 0 is reserved for the metadata file. */
 #define WT_BTREE_ID_INVALID UINT32_MAX
 
@@ -244,6 +262,18 @@ struct __wt_btree {
 #define WT_SESSION_BTREE_SYNC_SAFE(session) \
     ((session)->syncing ||                  \
       __wt_atomic_load_enum_acquire(&S2BT(session)->syncing) != WT_BTREE_SYNC_RUNNING)
+
+#ifdef HAVE_DIAGNOSTIC
+/*
+ * WT_BTREE_DISAGG_DIRTY_ALLOWED indicates if the session's btree may be dirtied. A disaggregated
+ * btree may only be dirtied by the leader, except that an outdated one can still be dirtied, for
+ * example when resolving prepared updates; eviction discards its dirty pages without writing them.
+ */
+#define WT_BTREE_DISAGG_DIRTY_ALLOWED(session)                                      \
+    (!F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) ||                             \
+      __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader) || \
+      __wt_btree_is_outdated_disagg(session))
+#endif
 
     wt_shared uint64_t bytes_dirty_intl;  /* Bytes in dirty internal pages. */
     wt_shared uint64_t bytes_dirty_leaf;  /* Bytes in dirty leaf pages. */

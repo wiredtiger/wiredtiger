@@ -525,10 +525,12 @@ retry:
          * Skip a read-only btree on a pass that isn't looking for clean pages if it holds none of
          * the content the pass is looking for. Most read-only btrees are read-only from open and
          * never dirty, but can hold updates when a fast-truncated page is instantiated. A step-down
-         * can make a live btree read-only while it still holds dirty pages and updates that only
+         * can make a live btree outdated while it still holds dirty pages and updates that only
          * eviction can discard.
          */
-        if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) && !F_ISSET(evict, WT_EVICT_CACHE_CLEAN)) {
+        if ((F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) ||
+              __wt_btree_dhandle_is_outdated_disagg(dhandle, btree)) &&
+          !F_ISSET(evict, WT_EVICT_CACHE_CLEAN)) {
             uint64_t bytes_dirty = __wt_atomic_load_uint64_relaxed(&btree->bytes_dirty_intl) +
               __wt_atomic_load_uint64_relaxed(&btree->bytes_dirty_leaf);
             uint64_t bytes_updates = __wt_atomic_load_uint64_relaxed(&btree->bytes_updates);
@@ -912,6 +914,42 @@ __evict_walk_target(WT_SESSION_IMPL *session)
 }
 
 /*
+ * __evict_ahead_of_checkpoint --
+ *     Return true if eviction can reconcile a page in the tree despite updates newer than the
+ *     running checkpoint: the checkpoint has published its snapshot but has not yet reached the
+ *     tree. Eviction reconciles under that snapshot, so if the checkpoint would write the page, it
+ *     adopts the resulting image instead of reconciling the page itself.
+ */
+static WT_INLINE bool
+__evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)
+{
+    bool published;
+
+    /*
+     * The checkpoint keeps writing history store and metadata pages as it checkpoints other trees,
+     * so reconciling them ahead of it is wasted work.
+     */
+    if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED) || WT_IS_HS(btree->dhandle) ||
+      WT_IS_ANY_METADATA(btree->dhandle))
+        return (false);
+
+    /* Once the checkpoint reaches the tree, its dirty pages belong to the next checkpoint. */
+    if (__wt_atomic_load_uint64_acquire(&btree->checkpoint_gen) >=
+      __wt_gen(session, WT_GEN_CHECKPOINT))
+        return (false);
+
+    /* Only the diagnostic check in the lookup reads the buffer; this caller just tests for NULL. */
+#ifdef HAVE_DIAGNOSTIC
+    WT_ENTER_GENERATION(session, WT_GEN_HAS_CKPT_SNAPSHOT);
+#endif
+    published = __wt_ckpt_eviction_snap_current(session) != NULL;
+#ifdef HAVE_DIAGNOSTIC
+    WT_LEAVE_GENERATION(session, WT_GEN_HAS_CKPT_SNAPSHOT);
+#endif
+    return (published);
+}
+
+/*
  * __evict_skip_dirty_candidate --
  *     Check if eviction should skip the dirty page.
  */
@@ -921,10 +959,12 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
     WT_BTREE *btree;
     WT_CONNECTION_IMPL *conn;
     WT_TXN *txn;
+    bool ahead_of_checkpoint;
 
     btree = S2BT(session);
     conn = S2C(session);
     txn = session->txn;
+    ahead_of_checkpoint = false;
 
     /*
      * If the global transaction state hasn't changed since the last time we tried eviction, it's
@@ -961,8 +1001,11 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
             }
         } else {
             if (newest_commit_timestamp > __wt_txn_pinned_stable_timestamp(session)) {
-                WT_STAT_CONN_INCR(session, eviction_server_skip_pages_checkpoint_timestamp);
-                return (true);
+                if (!__evict_ahead_of_checkpoint(session, btree)) {
+                    WT_STAT_CONN_INCR(session, eviction_server_skip_pages_checkpoint_timestamp);
+                    return (true);
+                }
+                ahead_of_checkpoint = true;
             }
         }
     }
@@ -978,13 +1021,20 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
      * pressure if cache usage is less than 90% of the eviction dirty trigger threshold. Currently
      * only for disaggregated storage.
      *
-     * A read-only tree is exempt. The only read-only tree that reaches here with dirty pages is a
-     * live btree that a step-down made read-only: nothing can modify its pages again, and eviction
-     * is the only way those pages are discarded.
+     * A read-only or outdated tree is exempt. The only such tree that reaches here with dirty pages
+     * is a live btree that a step-down made outdated: nothing will write its pages again, and
+     * eviction is the only way those pages are discarded.
+     *
+     * Ingest trees are also exempt: pruning can reclaim memory without writing a page to storage,
+     * even when no more updates arrive.
+     *
+     * Pages ahead of a running checkpoint are exempt too: the checkpoint writes them regardless.
      */
 #define WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD \
     0.9 /* Cache usage below 90% of the eviction trigger threshold is considered low pressure */
-    if (__wt_conn_is_disagg(session) && !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) &&
+    if (!ahead_of_checkpoint && __wt_conn_is_disagg(session) &&
+      !F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) && !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) &&
+      !__wt_btree_is_outdated_disagg(session) &&
       __wt_atomic_load_uint32_relaxed(&page->modify->page_state) < WT_EVICT_MODIFY_COUNT_MIN) {
         double pct_dirty = 0.0, pct_updates = 0.0;
         bool high_pressure = false;
@@ -1006,6 +1056,9 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
         if (!high_pressure)
             return (true);
     }
+
+    if (ahead_of_checkpoint)
+        WT_STAT_CONN_INCR(session, eviction_server_pages_queued_ahead_of_checkpoint);
     return (false);
 }
 
@@ -1097,26 +1150,29 @@ __evict_get_min_pages(WT_SESSION_IMPL *session, uint32_t target_pages)
     WT_CACHE *cache;
     WT_EVICT *evict;
     uint64_t cache_inuse, min_pages, tree_inuse;
-    bool clean, enabled;
+    bool cache_share_walk_budget, clean, clean_only;
 
     cache = S2C(session)->cache;
     evict = S2C(session)->evict;
     clean = F_ISSET(evict, WT_EVICT_CACHE_CLEAN);
-    enabled = __wt_atomic_load_bool_relaxed(&S2C(session)->evict_config.cache_share_walk_budget);
+    clean_only = clean && !F_ISSET(evict, WT_EVICT_CACHE_DIRTY | WT_EVICT_CACHE_UPDATES);
+    cache_share_walk_budget =
+      __wt_atomic_load_bool_relaxed(&S2C(session)->evict_config.cache_share_walk_budget);
 
     /*
      * Examine at least a reasonable number of pages before deciding whether to give up. When we are
-     * not looking for clean pages, search the tree for longer.
+     * also looking for dirty pages or updates, search the tree for longer.
      */
     tree_inuse = cache_inuse = 0;
     if (clean)
         WT_STAT_CONN_INCR(session, eviction_target_strategy_clean);
-    if (clean && enabled) {
+    if (clean && cache_share_walk_budget) {
         cache_inuse = __wt_cache_bytes_inuse(cache);
         if (cache_inuse != 0)
             tree_inuse = __wt_btree_bytes_evictable(session);
     }
-    min_pages = __evict_min_walk_pages(target_pages, clean, enabled, tree_inuse, cache_inuse);
+    min_pages = __evict_min_walk_pages(
+      target_pages, clean, clean_only, cache_share_walk_budget, tree_inuse, cache_inuse);
     if (F_ISSET(evict, WT_EVICT_CACHE_UPDATES))
         WT_STAT_CONN_INCR(session, eviction_target_strategy_updates);
     if (F_ISSET(evict, WT_EVICT_CACHE_DIRTY))

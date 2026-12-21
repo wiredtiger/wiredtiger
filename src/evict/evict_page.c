@@ -602,6 +602,14 @@ __wt_evict(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF_STATE previous_state, u
     WT_ENTER_GENERATION(session, WT_GEN_SPLIT);
 
     /*
+     * Checkpoint waits for evictions only if the tree has one in progress. The full barrier makes
+     * sure checkpoint sees this eviction or this eviction sees the sync state. Entering the
+     * eviction generation already does this for a first-level eviction.
+     */
+    if (timeline.reentry_hs_eviction)
+        WT_FULL_BARRIER();
+
+    /*
      * Immediately increment the forcible eviction counter, we might do an in-memory split and not
      * an eviction, which skips the other statistics.
      */
@@ -652,14 +660,14 @@ __wt_evict(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF_STATE previous_state, u
     }
 
     /*
-     * A page on an outdated disaggregated read-only btree that is not clean-evictable carries
-     * content that can never be written to shared storage nor read back from it. While the previous
-     * generation's readers still hold the handle, keep such a page resident so a reader positioned
-     * elsewhere on the tree can navigate back to it; the stepdown is only elegant if reads survive
-     * it. Once the last reader releases the handle, discard the page cleanly rather than routing it
-     * to a dirty split that would fail against shared storage. A clean-evictable page is exempt
-     * from the gate: its disk image is fully described by the page's address, so it can be re-read
-     * from storage and eviction may discard it normally even with readers present.
+     * A page on an outdated disaggregated btree that is not clean-evictable carries content that
+     * can never be written to shared storage nor read back from it. While the previous generation's
+     * readers still hold the handle, keep such a page resident so a reader positioned elsewhere on
+     * the tree can navigate back to it; the stepdown is only elegant if reads survive it. Once the
+     * last reader releases the handle, discard the page cleanly rather than routing it to a dirty
+     * split that would fail against shared storage. A clean-evictable page is exempt from the gate:
+     * its disk image is fully described by the page's address, so it can be re-read from storage
+     * and eviction may discard it normally even with readers present.
      */
     if (__wt_btree_is_outdated_disagg(session) && !__wt_page_evict_clean(page)) {
         if (__wt_atomic_load_int32_relaxed(&session->dhandle->session_inuse) > 0) {
@@ -751,15 +759,19 @@ __wt_evict(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF_STATE previous_state, u
 
     if (0) {
 err:
-        ++page->evict_page_attempts;
-        __wt_atomic_stats_max_uint16(
-          &conn->evict->evict_max_evict_page_attempts, page->evict_page_attempts);
+        /* If the page was discarded, leave the page and its ref alone. */
+        WT_ASSERT(session, ref->page != NULL || (ebusy_only && ret != EBUSY));
+        if (ref->page != NULL) {
+            ++page->evict_page_attempts;
+            __wt_atomic_stats_max_uint16(
+              &conn->evict->evict_max_evict_page_attempts, page->evict_page_attempts);
 
-        if (!closing)
-            __evict_exclusive_clear(session, ref, previous_state);
+            if (!closing)
+                __evict_exclusive_clear(session, ref, previous_state);
+        }
 
         if (ebusy_only && ret != EBUSY)
-            WT_RET_PANIC(session, ret, "eviction failed when only EBUSY is allowed");
+            ret = __wt_panic(session, ret, "eviction failed when only EBUSY is allowed");
     }
 
 done:
@@ -1046,6 +1058,17 @@ __evict_child_check(WT_SESSION_IMPL *session, WT_REF *parent)
         case WT_REF_DISK:    /* On-disk */
         case WT_REF_DELETED: /* On-disk, deleted */
             break;
+        case WT_REF_MEM:
+            /*
+             * Internal pages are only marked to be evicted soon once all of their children are
+             * gone. A child is back in memory, so that no longer holds: return the page to a normal
+             * read generation, otherwise every release of the page retries a forced eviction that
+             * fails here for as long as the child stays in memory.
+             */
+            if (__wt_evict_page_is_soon(parent->page))
+                __wti_evict_read_gen_new(session, parent->page);
+            busy = true;
+            break;
         default:
             busy = true;
         }
@@ -1197,8 +1220,8 @@ __evict_review_obsolete_time_window(WT_SESSION_IMPL *session, WT_REF *ref)
     if (__wt_btree_syncing_by_other_sessions(session))
         return (0);
 
-    /* The checkpoint cursor dhandle is read-only. Do not mark these pages as dirty. */
-    if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY))
+    /* The checkpoint cursor dhandle is read-only and outdated pages are discarded. Do not dirty. */
+    if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) || __wt_btree_is_outdated_disagg(session))
         return (0);
 
     /*

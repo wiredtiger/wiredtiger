@@ -242,6 +242,8 @@ __verify_disagg_accumulate_size(
     WT_BTREE *btree;
     const uint8_t *buf;
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_DISAGG_SIZE_CHECK);
+
     btree = S2BT(session);
 
     if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED))
@@ -351,6 +353,7 @@ err:
 int
 __wt_verify_metadata_consistency(WT_SESSION_IMPL *session)
 {
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_META_CONSISTENCY);
     WT_RET(__verify_unique_btree_ids(session));
 
     /*
@@ -423,6 +426,7 @@ int
 __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
 {
     WT_CONNECTION_IMPL *conn;
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_DISAGG_DB_SIZE);
     uint64_t database_size, total_size;
 
     /*
@@ -482,6 +486,7 @@ __verify_one_checkpoint(
     WT_DECL_RET;
     const char *name = session->dhandle->name;
     bool evict_off = false;
+    uint64_t time_start, time_stop;
 
     if (WT_VRFY_DUMP(vs)) {
         WT_RET(__wt_msg(session, "%s", WT_DIVIDER));
@@ -524,7 +529,10 @@ __verify_one_checkpoint(
     WT_ERR(ret);
 
     /* Account for the root page in the accumulated total block size. */
+    time_start = __wt_clock(session);
     WT_ERR(__verify_disagg_accumulate_size(session, vs, ckpt->raw.data, ckpt->raw.size));
+    time_stop = __wt_clock(session);
+    WT_STAT_CONN_INCRV(session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
 
     if (F_ISSET(btree, WT_BTREE_DISAGGREGATED) && ckpt->size != vs->total_block_size) {
 
@@ -571,8 +579,13 @@ __verify_one_checkpoint(
              */
             WT_BLOCK_DISAGG *block_disagg = (WT_BLOCK_DISAGG *)bm->block;
             if (block_disagg->plhandle->plh_get_page_ids != NULL && ckpt->raw.data != NULL &&
-              !F_ISSET(session->dhandle, WT_DHANDLE_DISAGG_META))
+              !F_ISSET(session->dhandle, WT_DHANDLE_DISAGG_META)) {
+                time_start = __wt_clock(session);
                 WT_ERR(__verify_page_discard(session, bm));
+                time_stop = __wt_clock(session);
+                WT_STAT_CONN_INCRV(
+                  session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
+            }
         }
 
         if (!skip_hs) {
@@ -622,6 +635,8 @@ __wt_verify(WT_SESSION_IMPL *session, const char *cfg[])
     WT_VSTUFF *vs, _vstuff;
     const char *name;
     bool bm_start, quit, skip_hs;
+
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CONFIG);
 
     WT_ASSERT(session,
       __verify_lock_held(session, &S2C(session)->checkpoint_lock, WT_SESSION_LOCKED_CHECKPOINT));
@@ -726,6 +741,7 @@ err:
     if (bm_start)
         WT_TRET(bm->verify_end(bm, session, ret == 0));
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CLEANUP);
     /* Discard the list of checkpoints. */
     if (ckptbase != NULL)
         __wt_ckptlist_free(session, &ckptbase);
@@ -738,6 +754,7 @@ err:
     __wt_scr_free(session, &vs->tmp3);
     __wt_scr_free(session, &vs->tmp4);
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_INACTIVE);
     return (ret);
 }
 
@@ -963,8 +980,12 @@ __verify_tree(
     WT_PAGE *home, *page;
     WT_REF *child_ref;
     size_t my_stack_level, next_stack_level;
+    uint64_t time_start;
+    uint64_t time_stop;
     uint32_t entry;
     bool from_delta;
+    uint64_t vrfy_key_order_time = 0;
+    uint64_t vrfy_keys_checked = 0;
 
     btree = S2BT(session);
     bm = btree->bm;
@@ -972,14 +993,15 @@ __verify_tree(
     home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
     page = ref->page;
     from_delta = page->disagg_info != NULL && page->disagg_info->block_meta.delta_count > 0;
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_TREE_WALK);
 
     /*
      * The verify operation does not go through the same tree walk flow as other operations
      * utilizing the regular tree walk function. Check for potential pages to pre-fetch here as
      * well.
      */
-    if (__wt_session_prefetch_check(session, ref))
-        WT_RET(__wti_btree_prefetch(session, ref));
+    if (__wt_session_prefetch_check(session, &session->pf, ref, 0))
+        WT_RET(__wti_btree_prefetch(session, &session->pf, ref));
 
     __wt_verbose(session, WT_VERB_VERIFY, "%s, %s, write_gen: %" PRIu64 ", entries: %" PRIu32,
       __wt_page_type_string(page->type), __verify_block_meta_string(session, ref, vs->tmp1),
@@ -1077,7 +1099,12 @@ __verify_tree(
      */
     switch (page->type) {
     case WT_PAGE_ROW_LEAF:
+        time_start = __wt_clock(session);
         WT_RET(__verify_row_leaf_key_order(session, ref, vs));
+        time_stop = __wt_clock(session);
+        WT_STAT_CONN_INCRV(
+          session, verify_row_key_order_time, WT_CLOCKDIFF_US(time_stop, time_start));
+        WT_STAT_CONN_INCR(session, verify_keys);
         break;
     }
 
@@ -1214,7 +1241,11 @@ celltype_err:
              * Accumulate the block size from the disagg cookie. This is used to validate the
              * checkpoint size at the end of the checkpoint verification.
              */
+            time_start = __wt_clock(session);
             WT_RET(__verify_disagg_accumulate_size(session, vs, unpack->data, unpack->size));
+            time_stop = __wt_clock(session);
+            WT_STAT_CONN_INCRV(
+              session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
 
             /* Verify the subtree. */
             ++vs->depth;
@@ -1271,8 +1302,13 @@ celltype_err:
              *
              * The 0th key of any internal page is magic, and we can't test against it.
              */
-            if (entry != 1)
+            if (entry != 1) {
+                time_start = __wt_clock(session);
                 WT_RET(__verify_row_int_key_order(session, page, child_ref, entry, vs));
+                time_stop = __wt_clock(session);
+                vrfy_key_order_time += WT_CLOCKDIFF_US(time_stop, time_start);
+                vrfy_keys_checked++;
+            }
 
             /* Unpack the address block and check timestamps */
             __wt_cell_unpack_addr(session,
@@ -1284,7 +1320,11 @@ celltype_err:
              * Accumulate the block size from the disagg cookie. This is used to validate the
              * checkpoint size at the end of the checkpoint verification.
              */
+            time_start = __wt_clock(session);
             WT_RET(__verify_disagg_accumulate_size(session, vs, unpack->data, unpack->size));
+            time_stop = __wt_clock(session);
+            WT_STAT_CONN_INCRV(
+              session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
 
             /* Verify the subtree. */
             ++vs->depth;
@@ -1319,6 +1359,8 @@ celltype_err:
             vs->val_sz_stack[my_stack_level] += vs->val_sz_stack[next_stack_level];
         }
         WT_INTL_FOREACH_END;
+        WT_STAT_CONN_INCRV(session, verify_row_key_order_time, vrfy_key_order_time);
+        WT_STAT_CONN_INCRV(session, verify_keys, vrfy_keys_checked);
         if (vs->dump_tree_shape)
             printf("%s  =  children: %" PRIu64 "  keys: %" PRIu64 "  keys_size: %" PRIu64
                    "  values_size: %" PRIu64 "  total_size: %" PRIu64 "\n",
@@ -1327,6 +1369,9 @@ celltype_err:
               vs->val_sz_stack[my_stack_level], vs->total_sz_stack[my_stack_level]);
         break;
     }
+    WT_STAT_CONN_INCR(session, verify_pages);
+    if (__wt_ref_is_root(ref))
+        WT_STAT_CONN_INCR(session, verify_btrees);
     return (0);
 }
 
@@ -1466,6 +1511,7 @@ __verify_overflow(WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr_siz
           __wt_addr_string(session, addr, addr_size, vs->tmp1));
 
     WT_RET(bm->verify_addr(bm, session, addr, addr_size));
+    WT_STAT_CONN_INCR(session, verify_overflow);
     return (0);
 }
 
@@ -1573,6 +1619,7 @@ __verify_page_content_int(
     }
     WT_CELL_FOREACH_END;
 
+    WT_STAT_CONN_INCRV(session, verify_bytes, dsk->mem_size);
     return (0);
 }
 
@@ -1685,6 +1732,7 @@ __verify_page_content_leaf(
           __verify_addr_string(session, ref, vs->tmp1), __wt_page_type_string(ref->page->type),
           __wti_cell_type_string(parent->raw));
 
+    WT_STAT_CONN_INCRV(session, verify_bytes, dsk->mem_size);
     return (0);
 }
 
@@ -1798,6 +1846,8 @@ __verify_page_discard(WT_SESSION_IMPL *session, WT_BM *bm)
 
     ref = NULL;
     WT_CLEAR(list);
+
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_PAGE_DISCARD);
 
     /*
      * Walk the btree to retrieve the page IDs for all pages in the btree at the loaded checkpoint

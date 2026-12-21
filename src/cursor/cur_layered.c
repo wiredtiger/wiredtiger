@@ -16,7 +16,8 @@ static int __clayered_lookup(WTI_CLAYERED_OP *, WT_ITEM *);
 static int __clayered_open_ingest(WT_SESSION_IMPL *, WTI_CURSOR_LAYERED *, WT_CURSOR **);
 static int __clayered_reset_cursors(WTI_CURSOR_LAYERED *, bool);
 static int __clayered_search_near(WT_CURSOR *, int *);
-static void __clayered_update_state(WTI_CURSOR_LAYERED *, WTI_CLAYERED_ROLE);
+static void __clayered_update_state(
+  WTI_CURSOR_LAYERED *, WTI_CLAYERED_OP_MODE, WTI_CLAYERED_ROLE, uint64_t);
 
 /* Operations passed to __clayered_put. */
 typedef enum {
@@ -27,9 +28,10 @@ typedef enum {
 
 /*
  * __clayered_assert_mirrored_write --
- *     Transaction rollback marks writes aborted sequentially. The stable leg can succeed upon
- *     observing another transaction's write as aborted while the ingest leg still sees the
- *     corresponding write as a conflict and rolls back.
+ *     Another transaction's writes to the two tables are resolved sequentially, by rollback or by a
+ *     prepared commit straddling the step-down timestamp. The stable leg can succeed upon observing
+ *     the stable write as resolved while the ingest leg still sees the corresponding write as a
+ *     conflict and rolls back.
  */
 static WT_INLINE void
 __clayered_assert_mirrored_write(WT_SESSION_IMPL *session, int ret)
@@ -351,8 +353,22 @@ __clayered_get_collator(WTI_CURSOR_LAYERED *clayered, WT_COLLATOR **collatorp)
 }
 
 /*
+ * __clayered_constituent_positioned --
+ *     Return whether a constituent has a readable key or retains a prepare-blocked position.
+ */
+static WT_INLINE bool
+__clayered_constituent_positioned(const WT_CURSOR *c)
+{
+    /* FIXME-WT-19098: Investigate using a retained reference with external keys excluded. */
+    return (c != NULL &&
+      (F_ISSET(c, WT_CURSTD_KEY_INT) ||
+        (((WT_CURSOR_BTREE *)c)->ref != NULL &&
+          F_ISSET((WT_CURSOR_BTREE *)c, WT_CBT_ITERATE_RETRY_NEXT | WT_CBT_ITERATE_RETRY_PREV))));
+}
+
+/*
  * __clayered_cursor_compare --
- *     Compare two constituent cursors in a layered tree
+ *     Compare two constituent keys, including keys retained on a prepare conflict.
  */
 static int
 __clayered_cursor_compare(WTI_CLAYERED_OP *op, WT_CURSOR *c1, WT_CURSOR *c2, int *cmpp)
@@ -360,10 +376,34 @@ __clayered_cursor_compare(WTI_CLAYERED_OP *op, WT_CURSOR *c1, WT_CURSOR *c2, int
     WTI_CURSOR_LAYERED *clayered = op->clayered;
     WT_SESSION_IMPL *session = CUR2S(clayered);
 
-    WT_ASSERT_ALWAYS(session, F_ISSET(c1, WT_CURSTD_KEY_SET) && F_ISSET(c2, WT_CURSTD_KEY_SET),
+    WT_ASSERT_ALWAYS(session,
+      (F_ISSET(c1, WT_CURSTD_KEY_SET) || __clayered_constituent_positioned(c1)) &&
+        (F_ISSET(c2, WT_CURSTD_KEY_SET) || __clayered_constituent_positioned(c2)),
       "Can only compare cursors with keys available in layered tree");
 
     return (__wt_compare(session, op->collator, &c1->key, &c2->key, cmpp));
+}
+
+/*
+ * __clayered_clear_iteration_context --
+ *     Invalidate the alternate position after a change of read context or constituent.
+ */
+static WT_INLINE void
+__clayered_clear_iteration_context(WTI_CURSOR_LAYERED *clayered)
+{
+    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+}
+
+/*
+ * __clayered_clear_walk --
+ *     Forget the walk's direction and any stable position awaiting restoration.
+ */
+static WT_INLINE void
+__clayered_clear_walk(WTI_CURSOR_LAYERED *clayered)
+{
+    __clayered_clear_iteration_context(clayered);
+    /* FIXME-WT-19099: Use a buffer-reset helper that preserves allocated storage. */
+    clayered->prepare_blocked_key.size = 0;
 }
 
 /*
@@ -377,24 +417,24 @@ __clayered_assert_stable_mode(WTI_CURSOR_LAYERED *clayered)
         return;
 
     /*
-     * A follower's stable constituent is always read-only: either a checkpoint view, or a live tree
-     * frozen by a step-down. Only this direction holds; a leader can inherit a read-only stable
+     * A follower's stable constituent is always either a read-only checkpoint view, or a live tree
+     * made outdated by a step-down. Only this direction holds; a leader can inherit such a stable
      * tree across a role change, and the next operation reopens it for the new role.
      */
     WT_ASSERT(CUR2S(clayered),
       clayered->last_role == WTI_CLAYERED_ROLE_LEADER ||
-        F_ISSET_ATOMIC_32(CUR2BT(clayered->stable_cursor), WT_BTREE_READONLY));
+        F_ISSET_ATOMIC_32(CUR2BT(clayered->stable_cursor), WT_BTREE_READONLY) ||
+        __wt_atomic_load_bool_relaxed(&CUR2BT(clayered->stable_cursor)->dhandle->outdated));
 }
 
 /* __clayered_enter() local flags. */
 #define CLAYERED_ENTER_FOLLOWER_BLIND_REMOVE 0x01u /* Blind remove that never reads stable. */
 #define CLAYERED_ENTER_ITERATION 0x02u             /* Cursor is performing iteration. */
 #define CLAYERED_ENTER_OPEN_INGEST 0x04u           /* Open and route to the ingest constituent. */
-#define CLAYERED_ENTER_RESET 0x08u                 /* Reset constituent cursors if needed. */
-#define CLAYERED_ENTER_SKIP_STABLE 0x10u /* Follower operation not reading stable up front. */
-#define CLAYERED_ENTER_STEP_DOWN 0x20u   /* Role changed leader -> follower since last access. */
-#define CLAYERED_ENTER_STEP_UP 0x40u     /* Role changed follower -> leader since last access. */
-/* A role change in either direction since the cursor's last access. */
+#define CLAYERED_ENTER_SKIP_STABLE 0x08u /* Follower operation not reading stable up front. */
+#define CLAYERED_ENTER_STEP_DOWN 0x10u   /* Now follower after a role change since last access. */
+#define CLAYERED_ENTER_STEP_UP 0x20u     /* Now leader after a role change since last access. */
+/* Any role change since the cursor's last access, including a round trip. */
 #define CLAYERED_ENTER_ROLE_CHANGE (CLAYERED_ENTER_STEP_DOWN | CLAYERED_ENTER_STEP_UP)
 
 /*
@@ -414,6 +454,10 @@ __clayered_skip_stable(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
     /* An exact search reads stable only when the ingest lookup misses, which opens it on demand. */
     if (mode == WTI_CLAYERED_MODE_SEARCH)
         return (true);
+
+    /* A write under the step-down timestamp always checks stable for write conflicts. */
+    if (WTI_CLAYERED_MODE_IS_WRITE(mode) && F_ISSET(session->txn, WT_TXN_STEPDOWN_TS_SET))
+        return (false);
 
     /* A follower blind remove never reads stable. */
     if (follower_blind_remove)
@@ -439,30 +483,38 @@ __clayered_skip_stable(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
  *     Derive the enter-time control flags from the operation mode and resolved role.
  */
 static WT_INLINE uint32_t
-__clayered_enter_flags(
-  WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode, WTI_CLAYERED_ROLE role)
+__clayered_enter_flags(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
+  WTI_CLAYERED_ROLE role, uint64_t role_gen)
 {
     WT_SESSION_IMPL *session = CUR2S(clayered);
     uint32_t flags = 0;
 
-    if (mode == WTI_CLAYERED_MODE_SEARCH_NEAR || mode == WTI_CLAYERED_MODE_SEARCH)
-        LF_SET(CLAYERED_ENTER_RESET);
     if (mode == WTI_CLAYERED_MODE_ITERATE || mode == WTI_CLAYERED_MODE_RANDOM)
         LF_SET(CLAYERED_ENTER_ITERATION);
 
     /*
      * A slow follower truncate only removes keys its cursor is positioned on, so it never looks up
-     * a key and the blind path gains nothing.
+     * a key and the blind path gains nothing. A transaction with the step-down timestamp set
+     * ignores the blind setting so the remove is checked against stable for write conflicts.
      */
     bool follower_blind_remove = mode == WTI_CLAYERED_MODE_REMOVE &&
-      role == WTI_CLAYERED_ROLE_FOLLOWER && F_ISSET(&clayered->iface, WT_CURSTD_BLIND_REMOVE);
+      role == WTI_CLAYERED_ROLE_FOLLOWER && F_ISSET(&clayered->iface, WT_CURSTD_BLIND_REMOVE) &&
+      !F_ISSET(session->txn, WT_TXN_STEPDOWN_TS_SET);
     if (follower_blind_remove)
         LF_SET(CLAYERED_ENTER_FOLLOWER_BLIND_REMOVE);
 
     if (__clayered_skip_stable(clayered, mode, role, follower_blind_remove))
         LF_SET(CLAYERED_ENTER_SKIP_STABLE);
 
-    if (role != clayered->last_role)
+    /*
+     * A step-down bumps the role generation once and a step-up bumps it twice, always before the
+     * new role is published. A leader whose role looks unchanged sees at most one bump from a
+     * step-down that has not published yet, so two or more mean it stepped down and back up since
+     * its last access. A follower can see two bumps without a role change, during a step-up or
+     * after failed step-ups. This flags a false-positive step-down, which only reopens its
+     * checkpoint.
+     */
+    if (role != clayered->last_role || role_gen - clayered->last_role_gen >= 2)
         LF_SET(
           role == WTI_CLAYERED_ROLE_LEADER ? CLAYERED_ENTER_STEP_UP : CLAYERED_ENTER_STEP_DOWN);
 
@@ -541,7 +593,9 @@ __clayered_op_init(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP *op, uint32_t f
     op->stable = LF_ISSET(CLAYERED_ENTER_SKIP_STABLE) ? NULL : clayered->stable_cursor;
     op->truncate_list = &table->truncate_list;
     op->collator = table->collator;
+    op->ignored_prepare_count = session->txn->ignored_prepare_count;
     op->follower_blind_remove = LF_ISSET(CLAYERED_ENTER_FOLLOWER_BLIND_REMOVE);
+    op->ingest_refreshed = op->stable_refreshed = false;
 
     /*
      * Every operation needs a constituent. A transaction older than a step-down-created table,
@@ -595,18 +649,68 @@ __clayered_assert_role_change(
 }
 
 /*
- * __clayered_enter --
- *     Start an operation on a layered cursor.
+ * __clayered_enter_cursors_reset --
+ *     Reset the constituent cursors when the operation and transaction context require it.
  */
 static WT_INLINE int
-__clayered_enter(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode, WTI_CLAYERED_OP *op)
+__clayered_enter_cursors_reset(
+  WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode, bool preserve_position)
+{
+    WT_SESSION_IMPL *session = CUR2S(clayered);
+
+    switch (mode) {
+    case WTI_CLAYERED_MODE_WRITE:
+    case WTI_CLAYERED_MODE_REMOVE:
+        /*
+         * Like a file cursor, a fresh write resets the constituents so the active cursor count
+         * drops to zero and the eviction check on cursor entry can run. A write that keeps the
+         * cursor's position neither resets nor runs the check.
+         */
+        if (preserve_position)
+            return (0);
+        break;
+    case WTI_CLAYERED_MODE_SEARCH:
+    case WTI_CLAYERED_MODE_SEARCH_NEAR:
+        /*
+         * A fresh read only needs the reset to release a read committed snapshot. Skipping it
+         * otherwise keeps the constituents' position for reuse.
+         */
+        if (!__wt_txn_read_committed_should_release_snapshot(session))
+            return (0);
+        break;
+    case WTI_CLAYERED_MODE_ITERATE:
+    case WTI_CLAYERED_MODE_LARGEST_KEY:
+    case WTI_CLAYERED_MODE_RANDOM:
+        return (0);
+    }
+
+    WT_ASSERT(session, !F_ISSET(&clayered->iface, WT_CURSTD_KEY_INT | WT_CURSTD_VALUE_INT));
+    return (__clayered_reset_cursors(clayered, false));
+}
+
+/*
+ * __clayered_enter --
+ *     Start an operation on a layered cursor. Only writes consult the preserve position argument:
+ *     it is true when the write keeps the cursor's position, which the caller must sample before
+ *     the interface cursor's position flags are cleared.
+ */
+static WT_INLINE int
+__clayered_enter(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode, bool preserve_position,
+  WTI_CLAYERED_OP *op)
 {
     WT_SESSION_IMPL *const session = CUR2S(clayered);
     WT_CONNECTION_IMPL *conn = S2C(session);
-    WTI_CLAYERED_ROLE role = __wt_atomic_load_bool_acquire(&conn->layered_table_manager.leader) ?
+    WT_DECL_RET;
+    WTI_CLAYERED_ROLE role;
+    uint64_t role_gen;
+    uint32_t flags;
+
+restart:
+    role = __wt_atomic_load_bool_acquire(&conn->layered_table_manager.leader) ?
       WTI_CLAYERED_ROLE_LEADER :
       WTI_CLAYERED_ROLE_FOLLOWER;
-    uint32_t flags = __clayered_enter_flags(clayered, mode, role);
+    role_gen = __wt_gen(session, WT_GEN_DISAGG_ROLE);
+    flags = __clayered_enter_flags(clayered, mode, role, role_gen);
 
     __clayered_assert_role_change(clayered, mode, role, flags);
 
@@ -617,46 +721,48 @@ __clayered_enter(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode, WTI_CL
     if (mode != WTI_CLAYERED_MODE_LARGEST_KEY)
         WT_RET(__wt_txn_stepdown_straddler_check(session, WTI_CLAYERED_MODE_IS_WRITE(mode)));
 
+    WT_RET(__clayered_enter_cursors_reset(clayered, mode, preserve_position));
+
     /*
-     * FIXME-WT-15058: When inside a read committed isolation, the file cursor code expects to
-     * release the snapshot when the count of active cursors is zero. Reset the constituent cursors
-     * to adhere to that behavior. Ideally we should not be changing the active cursors counter
-     * outside of the file cursor code.
+     * Activate the cursor before the read snapshot is established, as a file cursor does, so the
+     * eviction check on entry does not treat the operation as holding a snapshot.
      */
-    if (LF_ISSET(CLAYERED_ENTER_RESET) &&
-      __wt_txn_read_committed_should_release_snapshot(session)) {
-        WT_ASSERT(session, !F_ISSET(&clayered->iface, WT_CURSTD_KEY_INT | WT_CURSTD_VALUE_INT));
-        WT_RET(__clayered_reset_cursors(clayered, false));
+    if (!F_ISSET(clayered, WTI_CLAYERED_ACTIVE)) {
+        WT_RET(__cursor_enter(session));
+        F_SET(clayered, WTI_CLAYERED_ACTIVE);
     }
+
+    /*
+     * Manage the stable: open it, advance to a newer checkpoint, or reopen on role change.
+     *
+     * A leader's first open of the live stable returns WT_RESTART when a step-down completed after
+     * the role was read above. The flags were computed for the leader role, so repeat the entry
+     * from the role read. The open takes the schema lock, which the step-down holds for the whole
+     * transition, so the repeated pass reads the follower role, opens the checkpoint instead and is
+     * not refused again.
+     */
+    ret = __clayered_update_stable(clayered, flags, role);
+    if (ret == WT_RESTART) {
+        WT_ASSERT(session, role == WTI_CLAYERED_ROLE_LEADER);
+        goto restart;
+    }
+    WT_RET(ret);
 
     /* Manage the ingest cursor: a follower opens it on first use; the leader keeps it closed. */
     WT_RET(__clayered_update_ingest(clayered, flags));
 
-    /* Manage the stable: open it, advance to a newer checkpoint, or reopen on role change. */
-    WT_RET(__clayered_update_stable(clayered, flags, role));
-
     /*
-     * Establish the read snapshot before sampling its generation, otherwise an autocommit operation
-     * records the generation of no snapshot at all and a context change goes unnoticed. This must
-     * follow the stable open: the follower refuses to bind a snapshot that predates a checkpoint
-     * adoption.
+     * Establish the read snapshot before sampling the count of snapshot builds, so the recorded
+     * count describes the snapshot this operation reads under rather than the one before it. This
+     * must follow the stable open: the follower refuses to bind a snapshot that predates a
+     * checkpoint adoption.
      */
     __wt_txn_cursor_op(session);
 
-    __clayered_update_state(clayered, role);
+    __clayered_update_state(clayered, mode, role, role_gen);
     __clayered_assert_stable_mode(clayered);
 
     __clayered_op_init(clayered, op, flags, mode, role);
-
-    if (!F_ISSET(clayered, WTI_CLAYERED_ACTIVE)) {
-        /*
-         * Opening this layered cursor has opened a number of btree cursors, ensure other code
-         * doesn't think this is the first cursor in a session.
-         */
-        ++session->ncursors;
-        WT_RET(__cursor_enter(session));
-        F_SET(clayered, WTI_CLAYERED_ACTIVE);
-    }
 
     return (0);
 }
@@ -673,9 +779,13 @@ __clayered_leave(WTI_CURSOR_LAYERED *clayered)
     session = CUR2S(clayered);
 
     if (F_ISSET(clayered, WTI_CLAYERED_ACTIVE)) {
-        --session->ncursors;
+        clayered->txn_mod_count = session->txn->mod_count;
         __cursor_leave(session);
         F_CLR(clayered, WTI_CLAYERED_ACTIVE);
+
+        /* Release the snapshot once the last active cursor leaves, as __cursor_reset does. */
+        if (session->ncursors == 0)
+            __wt_txn_read_last(session);
     }
 }
 
@@ -738,6 +848,26 @@ __clayered_seed_random(
 }
 
 /*
+ * __wti_clayered_config_prefetch --
+ *     Set a layered cursor's pre-fetch flags from its configuration; the stable cursor picks them
+ *     up when it is next opened. A NULL configuration only clears them.
+ */
+int
+__wti_clayered_config_prefetch(WT_SESSION_IMPL *session, WT_CURSOR *cursor, const char *cfg[])
+{
+    WTI_CURSOR_LAYERED *clayered = (WTI_CURSOR_LAYERED *)cursor;
+    bool enabled, set;
+
+    F_CLR(clayered, WTI_CLAYERED_PREFETCH_DISABLED | WTI_CLAYERED_PREFETCH_ENABLED);
+    if (cfg == NULL)
+        return (0);
+    WT_RET(__wti_cursor_config_prefetch(session, cfg, &set, &enabled));
+    if (set)
+        F_SET(clayered, enabled ? WTI_CLAYERED_PREFETCH_ENABLED : WTI_CLAYERED_PREFETCH_DISABLED);
+    return (0);
+}
+
+/*
  * __clayered_open_stable_int --
  *     Open the stable cursor for the given URI.
  */
@@ -745,7 +875,9 @@ static int
 __clayered_open_stable_int(WTI_CURSOR_LAYERED *clayered, const char *stable_uri)
 {
     WT_SESSION_IMPL *session = CUR2S(clayered);
-    const char *cfg[3] = {WT_CONFIG_BASE(CUR2S(clayered), WT_SESSION_open_cursor), NULL, NULL};
+    const char *cfg[4] = {
+      WT_CONFIG_BASE(CUR2S(clayered), WT_SESSION_open_cursor), NULL, NULL, NULL};
+    u_int cfg_cnt = 1;
 
     /*
      * Forward the size summary to the active btree cursor. The file-cursor open path then sets the
@@ -755,7 +887,17 @@ __clayered_open_stable_int(WTI_CURSOR_LAYERED *clayered, const char *stable_uri)
      * cursor). Leaders do not reopen the active btree mid-scan.
      */
     if (F_ISSET(clayered, WTI_CLAYERED_SIZE_STAT))
-        cfg[1] = "debug=(size_stats=true)";
+        cfg[cfg_cnt++] = "debug=(size_stats=true)";
+
+    /*
+     * Forward the pre-fetch setting to the stable cursor, which is the one that reads from disk. An
+     * unset cursor forwards nothing, so the stable cursor inherits the session's setting rather
+     * than being disabled.
+     */
+    if (F_ISSET(clayered, WTI_CLAYERED_PREFETCH_ENABLED))
+        cfg[cfg_cnt++] = "prefetch=(enabled=true)";
+    else if (F_ISSET(clayered, WTI_CLAYERED_PREFETCH_DISABLED))
+        cfg[cfg_cnt++] = "prefetch=(enabled=false)";
 
     WT_RET(__wt_open_cursor(session, stable_uri, &clayered->iface, cfg, &clayered->stable_cursor));
     if (F_ISSET((WT_CURSOR *)clayered, WT_CURSTD_OVERWRITE))
@@ -1016,17 +1158,17 @@ __clayered_open_stable_leader(WTI_CURSOR_LAYERED *clayered)
         WT_RET(__clayered_stable_bind_check_role_change(session, true));
 
     /*
-     * The open refuses with EBUSY and the disaggregated sub-error when a role change has happened
-     * since the operation was started. Convert it to a rollback: a cursor operation must not return
-     * EBUSY, and the application already retries a rollback, reopening the cursor for the current
-     * role. No other busy source is expected on this path.
+     * The open refuses with EBUSY and the disaggregated sub-error when a step-down completed after
+     * the operation read the leader role. Restart the operation, which reads the role again. No
+     * other busy source is expected on this path.
      */
     ret = __clayered_open_stable_int(clayered, layered->stable_uri);
     if (ret == EBUSY) {
         WT_ASSERT(session, session->err_info.sub_level_err == WT_CONFLICT_DISAGG);
         WT_STAT_CONN_DSRC_INCR(session, layered_curs_open_stable_stepdown_race);
-        WT_RET_SUB(session, WT_ROLLBACK, WT_NONE,
-          "the live stable table open raced a step-down to the follower role");
+        /* Clear the refusal so it does not mask the outcome of the restarted operation. */
+        __wt_session_reset_last_error(session);
+        return (WT_RESTART);
     }
     return (ret);
 }
@@ -1045,14 +1187,24 @@ __clayered_open_stable(
 }
 
 /*
- * __clayered_ingest_prepare_stalled --
- *     Determine if the ingest cursor is on a prepare conflict.
+ * __clayered_constituent_needs_reset --
+ *     Return whether a constituent retains a key or a page reference.
  */
 static WT_INLINE bool
-__clayered_ingest_prepare_stalled(const WT_CURSOR *current, const WT_CURSOR *ingest)
+__clayered_constituent_needs_reset(const WT_CURSOR *c)
 {
-    return (ingest != NULL && current == ingest && !F_ISSET(ingest, WT_CURSTD_KEY_INT) &&
-      ((WT_CURSOR_BTREE *)ingest)->ref != NULL);
+    return (c != NULL && (F_ISSET(c, WT_CURSTD_KEY_SET) || ((WT_CURSOR_BTREE *)c)->ref != NULL));
+}
+
+/*
+ * __clayered_parked_on_stable --
+ *     Return true if the cursor holds a key position on the stable cursor.
+ */
+static bool
+__clayered_parked_on_stable(WTI_CURSOR_LAYERED *clayered)
+{
+    return (F_ISSET(&clayered->iface, WT_CURSTD_KEY_INT) &&
+      clayered->current_cursor == clayered->stable_cursor);
 }
 
 /*
@@ -1077,22 +1229,22 @@ __clayered_can_advance_stable(
         return (false);
 
     /*
-     * Do not advance while ingest is stalled on a prepare conflict with no key. Stable could lose
-     * its position with no ingest key to recover it, skipping visible keys.
-     */
-    if (__clayered_ingest_prepare_stalled(clayered->current_cursor, clayered->ingest_cursor))
-        return (false);
-
-    /*
      * With a read timestamp set it's safe to advance even during iteration, including while parked
      * on the stable cursor: an adopted checkpoint's oldest timestamp never passes an active read
      * timestamp (the stable open refuses such a bind), so a version of any key visible to the read
      * survives in the newer checkpoint or its history store and a parked position transfers.
+     *
+     * That only holds for the read timestamp the cursor was positioned under. A cursor parked on
+     * stable across transactions can be stepping under a later read timestamp that sees the key
+     * removed by the newer checkpoint, so refuse to advance until the cursor is repositioned.
      */
     txn_shared = WT_SESSION_TXN_SHARED(session);
-    if (txn_shared != NULL && txn_shared->read_timestamp != WT_TS_NONE)
+    if (txn_shared != NULL && txn_shared->read_timestamp != WT_TS_NONE) {
+        if (__clayered_parked_on_stable(clayered) &&
+          clayered->read_timestamp != txn_shared->read_timestamp)
+            return (false);
         return (true);
-    else {
+    } else {
         /* if this is an iteration, we won't reopen the cursor, we're done. */
         if (iteration)
             return (false);
@@ -1101,8 +1253,7 @@ __clayered_can_advance_stable(
          * Don't advance while parked on the stable cursor: without a read timestamp, a newer
          * snapshot may not see the parked key in the newer checkpoint, losing the position.
          */
-        if (F_ISSET(&clayered->iface, WT_CURSTD_KEY_INT) &&
-          clayered->current_cursor == clayered->stable_cursor)
+        if (__clayered_parked_on_stable(clayered))
             return (false);
 
         /*
@@ -1115,7 +1266,7 @@ __clayered_can_advance_stable(
          * violate that.
          */
         if (!F_ISSET(session->txn, WT_TXN_HAS_SNAPSHOT) ||
-          (__wt_session_gen(session, WT_GEN_HAS_SNAPSHOT) != clayered->snapshot_gen))
+          session->txn->snapshot_builds != clayered->snapshot_builds)
             return (true);
     }
 
@@ -1152,8 +1303,8 @@ __clayered_reopen_stable(
     WT_ERR(__clayered_open_stable(clayered, true, role));
 
     /*
-     * If the old cursor has a position, copy it to the newly opened cursor. Prepared updates are
-     * always ignored on the stable cursor, making it safe to check the WT_CURSTD_KEY_INT flag.
+     * If the layered cursor has an internal key and stable is current, stable is guaranteed to hold
+     * the same key.
      */
     if (F_ISSET(old_stable, WT_CURSTD_KEY_INT)) {
         WT_ERR_NOTFOUND_OK(__wt_cursor_dup_position(old_stable, clayered->stable_cursor), true);
@@ -1170,7 +1321,22 @@ __clayered_reopen_stable(
          * the correct location.
          */
         if (ret == WT_NOTFOUND)
-            F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+            __clayered_clear_iteration_context(clayered);
+    } else if (__clayered_constituent_positioned(old_stable)) {
+        /*
+         * This branch handles a situation when stable is blocked on a prepare conflict. If stable
+         * is not current we simply invalidate the alternate and the scan logic will re-search it.
+         * If it is current, then we remember it and the special handling will happen later during
+         * the scan.
+         */
+        if (clayered->current_cursor == clayered->ingest_cursor)
+            __clayered_clear_iteration_context(clayered);
+        else {
+            WT_ERR(__wt_buf_set(
+              session, &clayered->prepare_blocked_key, old_stable->key.data, old_stable->key.size));
+            clayered->prepare_blocked_next =
+              F_ISSET((WT_CURSOR_BTREE *)old_stable, WT_CBT_ITERATE_RETRY_NEXT);
+        }
     } else if (F_ISSET(old_stable, WT_CURSTD_KEY_EXT)) {
         WT_ITEM_SET(clayered->stable_cursor->key, old_stable->key);
         if (F_ISSET(old_stable, WT_CURSTD_VALUE_EXT))
@@ -1202,6 +1368,7 @@ err:
         if (clayered->stable_cursor != NULL)
             WT_TRET(clayered->stable_cursor->close(clayered->stable_cursor));
         clayered->stable_cursor = old_stable;
+        clayered->prepare_blocked_key.size = 0;
     }
 
     return (ret);
@@ -1212,30 +1379,40 @@ err:
  *     Validate and update cursor state and refresh the transaction context.
  */
 static void
-__clayered_update_state(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_ROLE role)
+__clayered_update_state(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
+  WTI_CLAYERED_ROLE role, uint64_t role_gen)
 {
     WT_SESSION_IMPL *const session = CUR2S(clayered);
     const WT_TXN_SHARED *const txn_shared = WT_SESSION_TXN_SHARED(session);
 
-    const uint64_t snapshot_gen = __wt_session_gen(session, WT_GEN_HAS_SNAPSHOT);
+    const uint64_t snapshot_builds = session->txn->snapshot_builds;
     const uint64_t read_timestamp = txn_shared != NULL ? txn_shared->read_timestamp : WT_TS_NONE;
     const uint32_t txn_mod_count = session->txn->mod_count;
+
+    /* A reopen can save a blocked walk key after a non-iteration operation has cleared it. */
+    if (mode != WTI_CLAYERED_MODE_ITERATE)
+        clayered->prepare_blocked_key.size = 0;
 
     /*
      * If the transaction context has changed since the last call (different read timestamp, a new
      * snapshot, or a write by this transaction through another cursor), the parked alternate
      * cursor's cached position and value may be stale. Clear the iteration flags to force a
-     * re-search under the new context. While ingest is stalled on a prepare conflict the parked
-     * stable position is kept and rechecked instead, see __clayered_advance_positioned.
+     * re-search under the new context, including from a retained prepare-blocked key.
+     *
+     * A new snapshot is detected by the session's count of snapshot builds, not by the snapshot
+     * generation: commit and prepare make their updates visible before advancing the generation, so
+     * a snapshot built in between sees them under the old generation. A positioned walk keeps its
+     * snapshot, so a rebuild only happens where the position is given up or a transaction boundary
+     * is crossed.
      */
-    if (clayered->snapshot_gen != snapshot_gen || clayered->read_timestamp != read_timestamp ||
-      clayered->txn_mod_count != txn_mod_count)
-        F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    if (clayered->snapshot_builds != snapshot_builds ||
+      clayered->read_timestamp != read_timestamp || clayered->txn_mod_count != txn_mod_count)
+        __clayered_clear_iteration_context(clayered);
 
-    clayered->snapshot_gen = snapshot_gen;
+    clayered->snapshot_builds = snapshot_builds;
     clayered->read_timestamp = read_timestamp;
-    clayered->txn_mod_count = txn_mod_count;
     clayered->last_role = role;
+    clayered->last_role_gen = role_gen;
 }
 
 /*
@@ -1353,7 +1530,7 @@ __clayered_open_stable_first(
       (role == WTI_CLAYERED_ROLE_FOLLOWER && conn_lsn == WT_DISAGG_LSN_NONE))
         return (0);
 
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    __clayered_clear_iteration_context(clayered);
     ret = __clayered_open_stable(clayered, false, role);
     /* A leader can miss here legitimately: a table created after the step-down has no stable. */
     if (__clayered_ignore_missing_stable(session, role, ret))
@@ -1408,7 +1585,7 @@ __clayered_update_stable(WTI_CURSOR_LAYERED *clayered, uint32_t flags, WTI_CLAYE
 
 /*
  * __clayered_get_current --
- *     Find the smallest / largest of the cursors and copy its key/value.
+ *     Find the smallest / largest key, returning a prepare conflict only if its cursor is blocked.
  */
 static int
 __clayered_get_current(WTI_CLAYERED_OP *op, bool smallest)
@@ -1420,18 +1597,14 @@ __clayered_get_current(WTI_CLAYERED_OP *op, bool smallest)
     bool ingest_positioned, stable_positioned;
 
     current = NULL;
-    ingest_positioned = stable_positioned = false;
 
     /*
      * There are a couple of cases to deal with here: Some cursors don't have both ingest and stable
      * cursors. Some cursor positioning operations will only have one positioned cursor (e.g a walk
      * has exhausted one cursor but not the other).
      */
-    if (op->ingest != NULL && F_ISSET(op->ingest, WT_CURSTD_KEY_INT))
-        ingest_positioned = true;
-
-    if (op->stable != NULL && F_ISSET(op->stable, WT_CURSTD_KEY_INT))
-        stable_positioned = true;
+    ingest_positioned = __clayered_constituent_positioned(op->ingest);
+    stable_positioned = __clayered_constituent_positioned(op->stable);
 
     if (!ingest_positioned && !stable_positioned) {
         clayered->current_cursor = NULL;
@@ -1453,7 +1626,7 @@ __clayered_get_current(WTI_CLAYERED_OP *op, bool smallest)
 
     clayered->current_cursor = current;
 
-    return (0);
+    return (F_ISSET(current, WT_CURSTD_KEY_INT) ? 0 : WT_PREPARE_CONFLICT);
 }
 
 /*
@@ -1541,6 +1714,9 @@ __clayered_reposition_truncate_iterate(WTI_CLAYERED_OP *op, WT_CURSOR *stable, b
 err:
     __wt_buf_free(session, &start_key);
     __wt_buf_free(session, &stop_key);
+    /* Live stable reads prepared updates only while the truncate list is empty. */
+    WT_ASSERT_ALWAYS(session, ret != WT_PREPARE_CONFLICT,
+      "repositioning stable past truncated keys must not return a prepare conflict");
     return (ret);
 }
 
@@ -1793,6 +1969,31 @@ __wt_layered_truncate(WT_TRUNCATE_INFO *trunc_info)
 }
 
 /*
+ * __clayered_position_constituent_at --
+ *     Position a constituent cursor at, or strictly past, a key in the walk direction. A blocked
+ *     record keeps its position and joins the merge.
+ */
+static int
+__clayered_position_constituent_at(
+  WTI_CLAYERED_OP *op, const WT_ITEM *key, WT_CURSOR *constituent, bool forward, bool inclusive)
+{
+    if (constituent == op->ingest)
+        op->ingest_refreshed = true;
+    else
+        op->stable_refreshed = true;
+
+    constituent->set_key(constituent, key);
+    WT_RET_ERROR_OK(__wti_curfile_seek(constituent, forward, inclusive), WT_PREPARE_CONFLICT);
+    WT_ASSERT(CUR2S(op->clayered), __clayered_constituent_positioned(constituent));
+
+    /* Advance readable stable keys past committed truncate ranges. */
+    if (constituent == op->stable && F_ISSET(constituent, WT_CURSTD_KEY_INT))
+        WT_RET(__clayered_reposition_truncate_iterate(op, constituent, forward));
+
+    return (0);
+}
+
+/*
  * __clayered_position_alternate --
  *     Position an alternate cursor to the right position according to the current one.
  */
@@ -1800,39 +2001,8 @@ static int
 __clayered_position_alternate(
   WTI_CLAYERED_OP *op, WT_CURSOR *current, WT_CURSOR *alternate, bool forward)
 {
-    WTI_CURSOR_LAYERED *clayered = op->clayered;
-    WT_SESSION_IMPL *session = CUR2S(clayered);
-    int cmp;
-
-    WT_ASSERT(session, F_ISSET(current, WT_CURSTD_KEY_SET));
-    alternate->set_key(alternate, &current->key);
-    WT_RET(alternate->search_near(alternate, &cmp));
-
-    while (forward ? cmp < 0 : cmp > 0) {
-        WT_RET(forward ? alternate->next(alternate) : alternate->prev(alternate));
-
-        /*
-         * With higher isolation levels, the cursor is now positioned as expected; break out to
-         * check for committed truncate ranges before returning.
-         *
-         * With read-uncommitted isolation, a new record could have appeared in between the search
-         * and stepping forward / back. In that case, keep going until we see a key in the expected
-         * range.
-         */
-        if (session->txn->isolation != WT_ISO_READ_UNCOMMITTED)
-            break;
-
-        WT_RET(__clayered_cursor_compare(op, alternate, current, &cmp));
-    }
-
-    /*
-     * If the alternate cursor points to stable cursor, advance past the keys that fall inside a
-     * committed truncate range.
-     */
-    if (alternate == op->stable && F_ISSET(alternate, WT_CURSTD_KEY_INT))
-        WT_RET(__clayered_reposition_truncate_iterate(op, alternate, forward));
-
-    return (0);
+    WT_ASSERT(CUR2S(op->clayered), __clayered_constituent_positioned(current));
+    return (__clayered_position_constituent_at(op, &current->key, alternate, forward, true));
 }
 
 /*
@@ -1855,6 +2025,11 @@ __clayered_constituent_iter_helper(WTI_CLAYERED_OP *op, WT_CURSOR *constituent, 
 {
     WT_DECL_RET;
 
+    if (constituent == op->ingest)
+        op->ingest_refreshed = true;
+    else
+        op->stable_refreshed = true;
+
     WT_ERR_NOTFOUND_OK(__clayered_constituent_iter(constituent, forward), true);
     if (constituent == op->stable && ret == 0)
         WT_ERR_NOTFOUND_OK(__clayered_reposition_truncate_iterate(op, constituent, forward), true);
@@ -1864,28 +2039,72 @@ err:
 }
 
 /*
+ * __clayered_step --
+ *     Normalize end-of-table and retained-position prepare conflicts for the merge.
+ */
+static WT_INLINE int
+__clayered_step(WTI_CLAYERED_OP *op, WT_CURSOR *constituent, bool forward)
+{
+    const int ret = __clayered_constituent_iter_helper(op, constituent, forward);
+
+    if (ret == WT_NOTFOUND ||
+      (ret == WT_PREPARE_CONFLICT && __clayered_constituent_positioned(constituent)))
+        return (0);
+    return (ret);
+}
+
+/*
+ * __clayered_get_current_iterate --
+ *     Refresh cached blocked winners and re-merge before reporting a prepare conflict.
+ */
+static int
+__clayered_get_current_iterate(WTI_CLAYERED_OP *op, bool forward)
+{
+    WT_DECL_RET;
+
+    while ((ret = __clayered_get_current(op, forward)) == WT_PREPARE_CONFLICT) {
+        WT_CURSOR *current = op->clayered->current_cursor;
+        if (current == op->ingest ? op->ingest_refreshed : op->stable_refreshed)
+            break;
+
+        /* Re-merge if retrying reaches another prepared key beyond the alternate's key. */
+        WT_RET(__clayered_step(op, current, forward));
+    }
+    return (ret);
+}
+
+/*
  * __clayered_any_constituent_positioned --
- *     Return whether either constituent is positioned. The stable cursor is positioned when it
- *     carries an internal key; the ingest cursor keeps a page reference through a prepared conflict
- *     that clears its key, so its reference is the reliable signal. Both constituents must exist.
+ *     Return whether either constituent is positioned, including on a prepared update.
  */
 static WT_INLINE bool
 __clayered_any_constituent_positioned(WTI_CLAYERED_OP *op)
 {
     WT_ASSERT(CUR2S(op->clayered), op->ingest != NULL && op->stable != NULL);
-    return (F_ISSET(op->stable, WT_CURSTD_KEY_INT) || ((WT_CURSOR_BTREE *)op->ingest)->ref != NULL);
+    return (__clayered_constituent_positioned(op->ingest) ||
+      __clayered_constituent_positioned(op->stable));
 }
 
 /*
- * __clayered_ingest_prepare_blocked --
- *     Return whether the ingest cursor is mid-walk but blocked by a prepared conflict: it holds a
- *     page reference yet its key was cleared. Only the ingest cursor ever sees prepared conflicts.
+ * __clayered_restore_walk --
+ *     Position constituents from a saved walk key, including that key when continuing and excluding
+ *     it when reversing.
  */
-static WT_INLINE bool
-__clayered_ingest_prepare_blocked(WTI_CLAYERED_OP *op, WT_CURSOR *c_current)
+static int
+__clayered_restore_walk(WTI_CLAYERED_OP *op, bool forward)
 {
-    return (c_current == op->ingest && !F_ISSET(c_current, WT_CURSTD_KEY_INT) &&
-      ((WT_CURSOR_BTREE *)c_current)->ref != NULL);
+    WTI_CURSOR_LAYERED *clayered = op->clayered;
+    const bool inclusive = forward == clayered->prepare_blocked_next;
+
+    WT_STAT_CONN_DSRC_INCR(CUR2S(clayered), layered_curs_restore_walk);
+    if (op->stable != NULL)
+        WT_RET_NOTFOUND_OK(__clayered_position_constituent_at(
+          op, &clayered->prepare_blocked_key, op->stable, forward, inclusive));
+    if (op->ingest != NULL)
+        WT_RET_NOTFOUND_OK(__clayered_position_constituent_at(
+          op, &clayered->prepare_blocked_key, op->ingest, forward, inclusive));
+    clayered->prepare_blocked_key.size = 0;
+    return (0);
 }
 
 /*
@@ -1895,8 +2114,8 @@ __clayered_ingest_prepare_blocked(WTI_CLAYERED_OP *op, WT_CURSOR *c_current)
 static WT_INLINE int
 __clayered_position_both(WTI_CLAYERED_OP *op, bool forward)
 {
-    WT_RET_NOTFOUND_OK(__clayered_constituent_iter_helper(op, op->ingest, forward));
-    WT_RET_NOTFOUND_OK(__clayered_constituent_iter_helper(op, op->stable, forward));
+    WT_RET(__clayered_step(op, op->ingest, forward));
+    WT_RET(__clayered_step(op, op->stable, forward));
 
     return (0);
 }
@@ -1910,21 +2129,47 @@ __clayered_select_current(WTI_CLAYERED_OP *op, WT_CURSOR **currentp, WT_CURSOR *
 {
     WTI_CURSOR_LAYERED *clayered = op->clayered;
     WT_SESSION_IMPL *session = CUR2S(clayered);
-    WT_CURSOR *c_current;
+
+    /* A blocked constituent retains the key until it next moves. */
+    *currentp = clayered->current_cursor;
+    *alternatep = (clayered->current_cursor == op->stable) ? op->ingest : op->stable;
+
+    WT_ASSERT(session, *currentp == op->stable || *currentp == op->ingest);
+    WT_ASSERT(session, __clayered_constituent_positioned(*currentp));
+}
+
+/*
+ * __clayered_advance_equal_alternate --
+ *     Advance an equal alternate when the current key is readable or the walk reverses away from a
+ *     blocked key.
+ */
+static int
+__clayered_advance_equal_alternate(
+  WTI_CLAYERED_OP *op, WT_CURSOR *c_current, WT_CURSOR *c_alternate, bool forward)
+{
+    if (!__clayered_constituent_positioned(c_alternate))
+        return (0);
 
     /*
-     * With no current cursor the walk is blocked by a prepared conflict on the ingest cursor: pick
-     * ingest, which still holds a page reference even though its key was cleared. Otherwise the
-     * current cursor is expected to carry an internal key, unless it is the ingest cursor working
-     * through a prepared conflict.
+     * When current is blocked without an opposite-direction retry, retain the alternate: rollback
+     * of a prepared ingest insert may expose the stable value at that key.
      */
-    c_current = clayered->current_cursor != NULL ? clayered->current_cursor : op->ingest;
-    WT_ASSERT(session, c_current == op->stable || c_current == op->ingest);
-    WT_ASSERT(session,
-      F_ISSET(c_current, WT_CURSTD_KEY_INT) || __clayered_ingest_prepare_blocked(op, c_current));
+    if (!F_ISSET(c_current, WT_CURSTD_KEY_INT) &&
+      !F_ISSET((WT_CURSOR_BTREE *)c_current,
+        forward ? WT_CBT_ITERATE_RETRY_PREV : WT_CBT_ITERATE_RETRY_NEXT))
+        return (0);
 
-    *currentp = c_current;
-    *alternatep = (c_current == op->stable) ? op->ingest : op->stable;
+    int cmp;
+    WT_RET(__clayered_cursor_compare(op, c_alternate, c_current, &cmp));
+    if (cmp != 0)
+        return (0);
+
+    /* Clear the requested-direction retry so the alternate advances past the equal key. */
+    F_CLR((WT_CURSOR_BTREE *)c_alternate,
+      forward ? WT_CBT_ITERATE_RETRY_NEXT : WT_CBT_ITERATE_RETRY_PREV);
+    WT_RET(__clayered_step(op, c_alternate, forward));
+
+    return (0);
 }
 
 /*
@@ -1937,90 +2182,54 @@ __clayered_advance_positioned(WTI_CLAYERED_OP *op, uint32_t iter_flag, bool forw
 {
     WTI_CURSOR_LAYERED *clayered = op->clayered;
     WT_CURSOR *c_alternate, *c_current;
-    bool current_moved;
-
-    current_moved = false;
 
     /* This path handles an already-positioned walk: at least one constituent must be positioned. */
     WT_ASSERT(CUR2S(clayered), __clayered_any_constituent_positioned(op));
 
     __clayered_select_current(op, &c_current, &c_alternate);
 
-    /*
-     * If the current cursor was blocked by a prepared conflict on a previous call, drive it again:
-     * this rechecks the key it is currently blocked on rather than stepping past it.
-     */
-    if (__clayered_ingest_prepare_blocked(op, c_current)) {
-        /*
-         * The alternate (stable) cursor keeps its parked position: the blocked cursor carries no
-         * key to re-search it from, and the key it resolves to may lie past stable keys that still
-         * have to be returned. Writes by this transaction during the stall cannot reveal stable
-         * keys, only a truncate can hide the parked one, so recheck it against the truncate list
-         * regardless of the iteration flag. The parked position may legitimately be exhausted.
-         *
-         * FIXME-WT-17960: a read timestamp change during the stall can reveal stable keys before
-         * the parked position, and there is no anchor to re-search them from.
-         */
-        WT_ASSERT(CUR2S(clayered), c_alternate == op->stable);
-        if (F_ISSET(c_alternate, WT_CURSTD_KEY_INT))
-            WT_RET_NOTFOUND_OK(__clayered_reposition_truncate_iterate(op, c_alternate, forward));
-        WT_RET_NOTFOUND_OK(__clayered_constituent_iter_helper(op, c_current, forward));
-        current_moved = true;
-    } else if (!F_ISSET(clayered, iter_flag))
-        /*
-         * The current cursor is positioned but `iter_flag` is not set, so the alternate cannot be
-         * trusted and must be positioned from the current key.
-         */
+    /* Reposition the alternate when its cached position cannot be trusted. */
+    if (!F_ISSET(clayered, iter_flag))
         WT_RET_NOTFOUND_OK(__clayered_position_alternate(op, c_current, c_alternate, forward));
 
-    /*
-     * When both constituents are positioned on the same key, advance the alternate too so the key
-     * is not returned twice. Within one read context the tie always makes ingest current, but after
-     * a context change the alternate is repositioned from the current key and can land on it
-     * whichever constituent is current.
-     */
-    if (F_ISSET(c_alternate, WT_CURSTD_KEY_INT) && F_ISSET(c_current, WT_CURSTD_KEY_INT)) {
-        int cmp;
-
-        WT_RET(__clayered_cursor_compare(op, c_alternate, c_current, &cmp));
-        if (cmp == 0)
-            WT_RET_NOTFOUND_OK(__clayered_constituent_iter_helper(op, c_alternate, forward));
-    }
-
-    /* Move the current cursor if we haven't done so. */
-    if (!current_moved)
-        WT_RET_NOTFOUND_OK(__clayered_constituent_iter_helper(op, c_current, forward));
-
-    return (0);
+    WT_RET(__clayered_advance_equal_alternate(op, c_current, c_alternate, forward));
+    return (__clayered_step(op, c_current, forward));
 }
 
 /*
  * __clayered_iterate_finish --
  *     Post-move bookkeeping: maintain the iteration-direction flags, and restart a fresh walk that
- *     hit a prepared conflict on its first key.
+ *     hit a prepare conflict without retaining a key.
  */
 static WT_INLINE int
-__clayered_iterate_finish(
-  WTI_CURSOR_LAYERED *clayered, uint32_t iter_flag, bool fresh_start, int ret)
+__clayered_iterate_finish(WTI_CLAYERED_OP *op, uint32_t iter_flag, bool fresh_start, int ret)
 {
-    if (ret == WT_PREPARE_CONFLICT && fresh_start)
+    WTI_CURSOR_LAYERED *clayered = op->clayered;
+
+    /* A single constituent has no alternate position or direction to track. */
+    if (op->ingest == NULL || op->stable == NULL)
+        return (ret);
+
+    if (ret == 0) {
+        __clayered_clear_walk(clayered);
         /*
-         * Prepare conflict on the very first key of a fresh walk: ingest is blocked before stable
-         * has advanced. Reset ingest so the next call restarts cleanly.
+         * Re-seek the alternate on the next step if we skipped a prepared update that could become
+         * visible without a snapshot change.
+         */
+        if (CUR2S(clayered)->txn->ignored_prepare_count == op->ignored_prepare_count)
+            F_SET(clayered, iter_flag);
+    } else if (ret == WT_PREPARE_CONFLICT && fresh_start)
+        /*
+         * Initial bounded positioning can conflict without retaining a key to retry from.
          */
         WT_TRET(__clayered_reset_cursors(clayered, false));
-    else if (ret == 0 || ret == WT_PREPARE_CONFLICT) {
-        if (!F_ISSET(clayered, iter_flag)) {
-            F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
-            F_SET(clayered, iter_flag);
-        }
-    } else {
+    else {
         /*
-         * The constituent-stepping helpers map WT_NOTFOUND to 0 (WT_ERR_NOTFOUND_OK with keep ==
-         * false), so an error reaching here is never WT_NOTFOUND.
+         * The constituent-stepping helpers map WT_NOTFOUND to 0, so an error reaching here is never
+         * WT_NOTFOUND.
          */
         WT_ASSERT(CUR2S(clayered), ret != WT_NOTFOUND);
-        F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+        __clayered_clear_iteration_context(clayered);
     }
     return (ret);
 }
@@ -2052,13 +2261,8 @@ __clayered_iterate_finish(
  *     advanced to the next position. Otherwise, only `current_cursor` should be advanced.
  *     `__clayered_get_current` will determine which constituent cursor to return from.
  *
- * Prepared transactions need special handling. A prepared update is only ever seen on the ingest
- *     cursor - the stable cursor ignores prepared updates - and a prepared conflict clears the
- *     ingest cursor's WT_CURSTD_KEY_INT while leaving its page reference intact. A walk blocked
- *     this way is therefore detected through the reference rather than the key, and on the next
- *     call the ingest cursor is driven again so it rechecks the key it is currently blocked on. The
- *     stable cursor keeps its parked position across the stall, rechecked against truncates by this
- *     transaction.
+ * A prepare-blocked constituent participates in the merge with its retained key. Only the winning
+ *     constituent can conflict; btree iteration handles retrying or reversing from that key.
  */
 static int
 __clayered_iterate_constituents(WTI_CLAYERED_OP *op, uint32_t iter_flag)
@@ -2067,17 +2271,24 @@ __clayered_iterate_constituents(WTI_CLAYERED_OP *op, uint32_t iter_flag)
     bool forward, fresh_start;
 
     forward = (iter_flag == WTI_CLAYERED_ITERATE_NEXT);
+    op->ingest_refreshed = op->stable_refreshed = false;
+
+    /* Retry a failed restore from its saved anchor before advancing either constituent. */
+    if (op->clayered->prepare_blocked_key.size != 0) {
+        ret = __clayered_restore_walk(op, forward);
+        return (__clayered_iterate_finish(op, iter_flag, false, ret));
+    }
 
     /*
      * A layered cursor can legitimately have a single constituent: the ingest cursor is NULL when
      * accessing the stable table alone is sufficient (e.g. on the leader), and the stable cursor
-     * may likewise be absent. With only one constituent there is no alternate to track, so step it
-     * directly and return without touching the iteration flags.
+     * may likewise be absent. With only one constituent, step it directly.
      */
     WT_ASSERT(CUR2S(op->clayered), op->stable != NULL || op->ingest != NULL);
-    if (op->ingest == NULL || op->stable == NULL)
-        return (__clayered_constituent_iter_helper(
-          op, op->ingest != NULL ? op->ingest : op->stable, forward));
+    if (op->ingest == NULL || op->stable == NULL) {
+        ret = __clayered_step(op, op->ingest != NULL ? op->ingest : op->stable, forward);
+        return (__clayered_iterate_finish(op, iter_flag, false, ret));
+    }
 
     /* When neither constituent is positioned, it is the start of the cursor walk. */
     fresh_start = !__clayered_any_constituent_positioned(op);
@@ -2086,7 +2297,7 @@ __clayered_iterate_constituents(WTI_CLAYERED_OP *op, uint32_t iter_flag)
     else
         ret = __clayered_advance_positioned(op, iter_flag, forward);
 
-    return (__clayered_iterate_finish(op->clayered, iter_flag, fresh_start, ret));
+    return (__clayered_iterate_finish(op, iter_flag, fresh_start, ret));
 }
 
 /*
@@ -2104,7 +2315,7 @@ __clayered_iterate_int(WTI_CLAYERED_OP *op, uint32_t iter_flag)
 
     do {
         WT_ERR(__clayered_iterate_constituents(op, iter_flag));
-        WT_ERR(__clayered_get_current(op, iter_flag == WTI_CLAYERED_ITERATE_NEXT));
+        WT_ERR(__clayered_get_current_iterate(op, iter_flag == WTI_CLAYERED_ITERATE_NEXT));
         if (clayered->current_cursor == op->ingest)
             deleted = __wt_clayered_deleted(&clayered->current_cursor->value);
         else
@@ -2131,7 +2342,7 @@ __clayered_iterate(WTI_CURSOR_LAYERED *clayered, uint32_t iter_flag)
 
     iface = &clayered->iface;
 
-    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_ITERATE, &op));
+    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_ITERATE, false, &op));
     WT_ERR(__clayered_iterate_int(&op, iter_flag));
 
     WT_ITEM_SET(iface->key, clayered->current_cursor->key);
@@ -2193,6 +2404,7 @@ __clayered_next_raw_kv_batch(
     __cursor_novalue(cursor);
     WT_ERR(__cursor_copy_release(cursor));
     WT_STAT_CONN_DSRC_INCR(session, cursor_next_raw_kv_batch);
+    WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_requested, count);
 
     *returned_countp = 0;
 
@@ -2208,7 +2420,7 @@ __clayered_next_raw_kv_batch(
 
     *returned_countp = 1;
 
-    /* FIXME-WT-19064: We will need to increment by the returned count. */
+    /* FIXME-WT-19177: We will need to increment by the returned count. */
     WT_STAT_CLAYERED_READ_CONSTITUENT_INCR(session, clayered, layered_curs_next);
     WT_STAT_CONN_DSRC_INCRV(session, cursor_next_raw_kv_batch_result, *returned_countp);
 
@@ -2259,15 +2471,15 @@ __clayered_reset_cursors(WTI_CURSOR_LAYERED *clayered, bool skip_ingest)
      * prepare conflict clears KEY_SET while leaving the btree cursor positioned (ref != NULL).
      */
     c = clayered->stable_cursor;
-    if (c != NULL && F_ISSET(c, WT_CURSTD_KEY_SET))
+    if (__clayered_constituent_needs_reset(c))
         WT_TRET(c->reset(c));
 
     c = clayered->ingest_cursor;
-    if (!skip_ingest && c != NULL && ((WT_CURSOR_BTREE *)c)->ref != NULL)
+    if (!skip_ingest && __clayered_constituent_needs_reset(c))
         WT_TRET(c->reset(c));
 
     clayered->current_cursor = NULL;
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    __clayered_clear_walk(clayered);
 
     return (ret);
 }
@@ -2387,11 +2599,17 @@ static int
 __clayered_bound(WT_CURSOR *cursor, const char *config)
 {
     WT_COLLATOR *collator;
+    WT_CONFIG_ITEM cval;
+    WT_CURSOR_BOUNDS_STATE saved_bounds;
+    WT_CURSOR_BTREE *ingest, *stable;
     WTI_CURSOR_LAYERED *clayered;
     WT_DECL_CONF(WT_CURSOR, bound, conf);
     WT_DECL_RET;
     WT_SESSION_IMPL *session;
+    bool restore_bounds;
 
+    WT_CLEAR(saved_bounds);
+    restore_bounds = false;
     clayered = (WTI_CURSOR_LAYERED *)cursor;
 
     /*
@@ -2403,6 +2621,17 @@ __clayered_bound(WT_CURSOR *cursor, const char *config)
     WT_ERR(__wt_conf_compile_api_call(session, WT_CONFIG_REF(session, WT_CURSOR_bound),
       WT_CONFIG_ENTRY_WT_CURSOR_bound, config, &_conf, sizeof(_conf), &conf));
 
+    /* A prepare conflict can retain a position without a public internal key. */
+    ingest = (WT_CURSOR_BTREE *)clayered->ingest_cursor;
+    stable = (WT_CURSOR_BTREE *)clayered->stable_cursor;
+    WT_ERR(__wt_conf_gets(session, conf, action, &cval));
+    if (WT_CONF_STRING_MATCH(set, cval) &&
+      ((ingest != NULL && WT_CURSOR_IS_POSITIONED(ingest)) ||
+        (stable != NULL && WT_CURSOR_IS_POSITIONED(stable))))
+        WT_ERR_MSG(session, EINVAL, "setting bounds on a positioned cursor is not allowed");
+
+    WT_ERR(__wt_cursor_bounds_save(session, cursor, &saved_bounds));
+    restore_bounds = true;
     __clayered_get_collator(clayered, &collator);
     /* Setup bounds on this top level cursor */
     WT_ERR(__wti_cursor_bound(cursor, conf, collator));
@@ -2415,20 +2644,12 @@ __clayered_bound(WT_CURSOR *cursor, const char *config)
     WT_ERR(__clayered_copy_bounds(clayered));
 
 err:
-    if (ret != 0) {
-        /* Free any bounds we set on the top level cursor before the error */
-        if (F_ISSET(cursor, WT_CURSTD_BOUND_UPPER)) {
-            __wt_buf_free(session, &cursor->upper_bound);
-            WT_CLEAR(cursor->upper_bound);
-        }
-        if (F_ISSET(cursor, WT_CURSTD_BOUND_LOWER)) {
-            __wt_buf_free(session, &cursor->lower_bound);
-            WT_CLEAR(cursor->lower_bound);
-        }
-        F_CLR(cursor, WT_CURSTD_BOUND_ALL);
-        /* Ensure the bounds are cleaned up on any constituents */
+    if (ret != 0 && restore_bounds) {
+        WT_TRET(__wt_cursor_bounds_restore(session, cursor, &saved_bounds));
         WT_TRET(__clayered_copy_bounds(clayered));
     }
+    __wt_scr_free(session, &saved_bounds.lower_bound);
+    __wt_scr_free(session, &saved_bounds.upper_bound);
     API_END_RET(session, ret);
 }
 
@@ -2717,11 +2938,11 @@ __clayered_search(WT_CURSOR *cursor)
     clayered = (WTI_CURSOR_LAYERED *)cursor;
 
     CURSOR_API_CALL(cursor, session, ret, search, clayered->dhandle);
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    __clayered_clear_walk(clayered);
     WT_ERR(__cursor_copy_release(cursor));
     WT_ERR(__cursor_needkey(cursor));
     __cursor_novalue(cursor);
-    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_SEARCH, &op));
+    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_SEARCH, false, &op));
 
     CURSOR_API_CHECK_SYSTEM_OVERLOAD(session, ret);
 
@@ -3082,11 +3303,11 @@ __clayered_search_near(WT_CURSOR *cursor, int *exactp)
     clayered = (WTI_CURSOR_LAYERED *)cursor;
 
     CURSOR_API_CALL(cursor, session, ret, search_near, clayered->dhandle);
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    __clayered_clear_walk(clayered);
     WT_ERR(__cursor_copy_release(cursor));
     WT_ERR(__cursor_needkey(cursor));
     __cursor_novalue(cursor);
-    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_SEARCH_NEAR, &op));
+    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_SEARCH_NEAR, false, &op));
 
     CURSOR_API_CHECK_SYSTEM_OVERLOAD(session, ret);
 
@@ -3283,8 +3504,13 @@ __clayered_cell_check(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *cbt)
 {
     WT_TIME_WINDOW tw;
 
-    /* Ignore prepared updates, matching the leader. */
-    if (__wt_read_cell_time_window(cbt, &tw) && WT_TIME_WINDOW_HAS_PREPARE(&tw))
+    /*
+     * A stable checkpoint can still show a prepare that ingest has resolved. With mirroring off,
+     * check the live stable update chain even if the on-disk cell is prepared.
+     */
+    if ((F_ISSET(&S2C(session)->disaggregated_storage, WT_DISAGG_STEPDOWN_WRITE_MIRRORING) ||
+          __wt_dhandle_shared_btree_kind(cbt->dhandle) != WT_SHARED_BTREE_LIVE) &&
+      __wt_read_cell_time_window(cbt, &tw) && WT_TIME_WINDOW_HAS_PREPARE(&tw))
         return (0);
 
     /* Ensure the pinned page is valid. */
@@ -3378,7 +3604,7 @@ __clayered_modify_check(WTI_CLAYERED_OP *op, const WT_ITEM *key)
      * positions an in-progress iteration relies on. Clear the iteration flags so the next
      * next()/prev() re-seats both constituents.
      */
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    __clayered_clear_walk(clayered);
 
     /* Probe the ingest and stable tables. */
     WT_RET(__clayered_constituent_check(session, clayered, clayered->ingest_cursor, key));
@@ -3463,9 +3689,13 @@ __clayered_remove_from_ingest(WTI_CLAYERED_OP *op, const WT_ITEM *key, bool posi
 
     WT_RET(__clayered_modify_check(op, key));
 
-    /* The cached value can be stale once VALUE_INT is cleared (localized at a txn boundary). */
-    bool hold_value =
-      clayered->current_cursor != NULL && F_ISSET(clayered->current_cursor, WT_CURSTD_VALUE_INT);
+    /*
+     * The cached value can be stale once VALUE_INT is cleared (localized at a txn boundary), or
+     * once the transaction has written through another cursor since this cursor's last operation.
+     */
+    bool hold_value = clayered->current_cursor != NULL &&
+      F_ISSET(clayered->current_cursor, WT_CURSTD_VALUE_INT) &&
+      clayered->txn_mod_count == session->txn->mod_count;
 
     bool removed_local = false;
     if (!positioned || !hold_value) {
@@ -3638,11 +3868,11 @@ __clayered_insert(WT_CURSOR *cursor)
     CURSOR_API_CHECK_SYSTEM_OVERLOAD(session, ret);
 
     /* Insert doesn't keep the cursor positioned. Always clear the iteration flags. */
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    __clayered_clear_walk(clayered);
     WT_ERR(__cursor_copy_release(cursor));
     WT_ERR(__cursor_needkey(cursor));
     WT_ERR(__cursor_needvalue(cursor));
-    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_WRITE, &op));
+    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_WRITE, false, &op));
 
     /*
      * It isn't necessary to copy the key out after the lookup in this case because any non-failed
@@ -3705,9 +3935,11 @@ __clayered_update(WT_CURSOR *cursor)
     WT_DECL_RET;
     WT_ITEM value;
     WT_SESSION_IMPL *session;
+    bool positioned;
 
     WT_CLEAR(value);
     clayered = (WTI_CURSOR_LAYERED *)cursor;
+    positioned = F_ISSET(cursor, WT_CURSTD_KEY_INT);
 
     CURSOR_UPDATE_API_CALL(cursor, session, ret, update, clayered->dhandle);
 
@@ -3717,12 +3949,12 @@ __clayered_update(WT_CURSOR *cursor)
      * Update keeps the cursor positioned. Retain the iteration flags if we are in the middle of a
      * cursor traversal.
      */
-    if (!F_ISSET(cursor, WT_CURSTD_KEY_INT))
-        F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    if (!positioned)
+        __clayered_clear_walk(clayered);
     WT_ERR(__cursor_copy_release(cursor));
     WT_ERR(__cursor_needkey(cursor));
     WT_ERR(__cursor_needvalue(cursor));
-    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_WRITE, &op));
+    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_WRITE, positioned, &op));
 
     WT_ERR(__clayered_modify_check(&op, &cursor->key));
 
@@ -3781,7 +4013,7 @@ __clayered_remove(WT_CURSOR *cursor)
      * cursor traversal.
      */
     if (!positioned)
-        F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+        __clayered_clear_walk(clayered);
     WT_ERR(__cursor_copy_release(cursor));
     WT_ERR(__cursor_needkey(cursor));
     __cursor_novalue(cursor);
@@ -3800,7 +4032,7 @@ __clayered_remove(WT_CURSOR *cursor)
               clayered->iface.internal_uri);
     }
 
-    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_REMOVE, &op));
+    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_REMOVE, positioned, &op));
 
     CURSOR_API_CHECK_SYSTEM_OVERLOAD(session, ret);
 
@@ -3837,7 +4069,8 @@ err:
         WT_TRET(__clayered_reset_cursors(clayered, false));
     }
     __clayered_leave(clayered);
-    CURSOR_UPDATE_API_END(session, ret);
+    /* A remove that started positioned and lost its position must fail rather than retry. */
+    CURSOR_UPDATE_API_END_RETRY(session, ret, !positioned || F_ISSET(cursor, WT_CURSTD_KEY_INT));
     return (ret);
 }
 
@@ -3865,13 +4098,13 @@ __clayered_reserve(WT_CURSOR *cursor)
      * Since a search will be performed afterward that clears the iteration flags, no point to
      * retain the flags.
      */
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    __clayered_clear_walk(clayered);
     WT_ERR(__cursor_copy_release(cursor));
     WT_ERR(__cursor_needkey(cursor));
     __cursor_novalue(cursor);
     WT_ERR(__wt_txn_context_check(session, true));
 
-    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_WRITE, &op));
+    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_WRITE, false, &op));
 
     WT_ERR(__clayered_modify_check(&op, &cursor->key));
 
@@ -3918,10 +4151,10 @@ __clayered_largest_key(WT_CURSOR *cursor)
     ingest_found = stable_found = false;
 
     CURSOR_API_CALL(cursor, session, ret, largest_key, clayered->dhandle);
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    __clayered_clear_walk(clayered);
     __cursor_novalue(cursor);
     WT_ERR(__cursor_copy_release(cursor));
-    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_LARGEST_KEY, &op));
+    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_LARGEST_KEY, false, &op));
 
     c_ingest = op.ingest;
     c_stable = op.stable;
@@ -3998,6 +4231,7 @@ __clayered_close_int(WT_CURSOR *cursor)
 
     WT_TRET(__clayered_close_cursors(clayered));
 
+    __wt_buf_free(session, &clayered->prepare_blocked_key);
     __wt_cursor_close(cursor);
 
     if (session->dhandle != NULL) {
@@ -4072,10 +4306,10 @@ __clayered_next_random(WT_CURSOR *cursor)
     clayered = (WTI_CURSOR_LAYERED *)cursor;
 
     CURSOR_API_CALL(cursor, session, ret, next, clayered->dhandle);
-    F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    __clayered_clear_walk(clayered);
     __cursor_novalue(cursor);
     WT_ERR(__cursor_copy_release(cursor));
-    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_RANDOM, &op));
+    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_RANDOM, false, &op));
 
     /*
      * Pick a random row from stable, and fall back to ingest if stable is empty or not yet opened.
@@ -4340,6 +4574,13 @@ __clayered_modify_both(WTI_CLAYERED_OP *op, WT_MODIFY *entries, int nentries)
     /* Write to stable first to detect conflict and exit early. */
     WT_RET(__clayered_modify_stable(op, entries, nentries));
     ret = __clayered_modify_ingest(op, entries, nentries);
+    /*
+     * Unlike the other mirrored writes, a modify reads its base value from ingest. A prepared
+     * transaction straddling the step-down timestamp resolves its stable update before its ingest
+     * copy, so the read can find the copy still prepared once the stable write has succeeded.
+     */
+    if (ret == WT_PREPARE_CONFLICT)
+        ret = WT_ROLLBACK;
     __clayered_assert_mirrored_write(CUR2S(clayered), ret);
     return (ret);
 }
@@ -4377,6 +4618,7 @@ __clayered_modify(WT_CURSOR *cursor, WT_MODIFY *entries, int nentries)
     WT_SESSION_IMPL *session;
 
     WTI_CURSOR_LAYERED *clayered = (WTI_CURSOR_LAYERED *)cursor;
+    bool positioned = F_ISSET(cursor, WT_CURSTD_KEY_INT);
 
     CURSOR_UPDATE_API_CALL(cursor, session, ret, modify, clayered->dhandle);
 
@@ -4386,12 +4628,12 @@ __clayered_modify(WT_CURSOR *cursor, WT_MODIFY *entries, int nentries)
      * Modify keeps the cursor positioned. Retain the iteration flags if we are in the middle of a
      * cursor traversal.
      */
-    if (!F_ISSET(cursor, WT_CURSTD_KEY_INT))
-        F_CLR(clayered, WTI_CLAYERED_ITERATE_NEXT | WTI_CLAYERED_ITERATE_PREV);
+    if (!positioned)
+        __clayered_clear_walk(clayered);
     WT_ERR(__cursor_copy_release(cursor));
     WT_ERR(__cursor_needkey(cursor));
     __cursor_novalue(cursor);
-    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_WRITE, &op));
+    WT_ERR(__clayered_enter(clayered, WTI_CLAYERED_MODE_WRITE, positioned, &op));
 
     /* Check for a rational modify vector count. */
     if (nentries <= 0)
@@ -4538,6 +4780,9 @@ __wt_clayered_open(WT_SESSION_IMPL *session, const char *uri, WT_CURSOR *owner, 
         F_SET(clayered, WTI_CLAYERED_SIZE_STAT);
         cacheable = false;
     }
+
+    /* Remember the pre-fetch setting for the stable cursor. Cache reuse re-parses it. */
+    WT_ERR(__wti_clayered_config_prefetch(session, cursor, cfg));
 
     /* Set the cache flag before finding a cursor handle. */
     if (cacheable)

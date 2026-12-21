@@ -29,11 +29,11 @@
 #include "format.h"
 
 /*
- * timestamp_minimum_committed --
+ * timestamp_minimum_committed_int --
  *     Return the timestamp lesser than the minimum of in-use committed timestamps.
  */
-wt_timestamp_t
-timestamp_minimum_committed(void)
+static wt_timestamp_t
+timestamp_minimum_committed_int(bool stepdown)
 {
     TINFO **tlp;
     wt_timestamp_t commit_ts, ts;
@@ -45,7 +45,19 @@ timestamp_minimum_committed(void)
     ts = __wt_atomic_load_uint64_acquire(&g.timestamp);
     if (tinfo_list != NULL)
         for (tlp = tinfo_list; *tlp != NULL; ++tlp) {
-            commit_ts = (*tlp)->commit_ts;
+            /*
+             * A held prepare resolves above the step-down timestamp once the role change is done,
+             * and a worker that has not written cannot commit a write at or below it.
+             */
+            if (stepdown && ((*tlp)->stepdown_held || !(*tlp)->txn_wrote))
+                continue;
+            /*
+             * Mirror verification can publish a timestamp greater than the worker's last commit,
+             * allowing stable to advance past that commit. When this acquire load observes the
+             * verifier's release store, it orders the completed commit before the stable timestamp
+             * update based on that value.
+             */
+            commit_ts = __wt_atomic_load_uint64_acquire(&(*tlp)->commit_ts);
             /*
              * We can't calculate a useful minimum in-use timestamp if a thread hasn't yet set its
              * last-used commit timestamp, that thread might be about to use a commit timestamp in
@@ -59,6 +71,31 @@ timestamp_minimum_committed(void)
 
     /* Return one less than the minimum in-use timestamp. */
     return (ts - 1);
+}
+
+/*
+ * timestamp_minimum_committed --
+ *     Return the commit timestamp limit for ordinary timestamp selection.
+ */
+wt_timestamp_t
+timestamp_minimum_committed(void)
+{
+    return (timestamp_minimum_committed_int(false));
+}
+
+/*
+ * timestamp_minimum_committed_for_stepdown --
+ *     Return the drain limit while excluding prepares held across the step-down.
+ */
+wt_timestamp_t
+timestamp_minimum_committed_for_stepdown(void)
+{
+    wt_timestamp_t ts;
+
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    ts = timestamp_minimum_committed_int(true);
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+    return (ts);
 }
 
 /*
@@ -203,9 +240,7 @@ timestamp_once_internal(WT_SESSION *session, bool allow_lag, bool final, uint32_
       LF_ISSET(TIMESTAMP_OLDEST) ? oldest_timestamp : g.oldest_timestamp, stable_timestamp_str,
       LF_ISSET(TIMESTAMP_STABLE) ? stable_timestamp : g.stable_timestamp);
 
-    lock_writelock(session, &g.prepare_commit_lock);
     testutil_check(conn->set_timestamp(conn, buf));
-    lock_writeunlock(session, &g.prepare_commit_lock);
 
     if (LF_ISSET(TIMESTAMP_OLDEST))
         g.oldest_timestamp = oldest_timestamp;

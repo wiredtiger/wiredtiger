@@ -37,19 +37,6 @@ __hs_verify_checkpoint_oldest(WT_SESSION_IMPL *session, WT_DATA_HANDLE *dhandle)
 }
 
 /*
- * __hs_verify_obsolete --
- *     Is a history store record obsolete against the checkpoint's oldest timestamp? Transaction ids
- *     are not comparable across the connections sharing a disaggregated history store, so only the
- *     timestamp is considered.
- */
-static WT_INLINE bool
-__hs_verify_obsolete(WT_TIME_WINDOW *tw, wt_timestamp_t checkpoint_oldest_ts)
-{
-    return (checkpoint_oldest_ts != WT_TS_NONE && WT_TIME_WINDOW_HAS_STOP(tw) &&
-      tw->durable_stop_ts <= checkpoint_oldest_ts);
-}
-
-/*
  * __hs_verify_ts_stable_cmp --
  *     Verify that a history store record's start and stop timestamps are valid against the global
  *     stable timestamp.
@@ -177,6 +164,7 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
     int cmp;
     char ts_string[2][WT_TS_INT_STRING_SIZE];
     bool check_data_store;
+    uint64_t vrfy_keys_checked = 0;
 
     WT_CLEAR(key);
     WT_CLEAR(chain);
@@ -229,8 +217,10 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
             WT_ERR(__wt_compare(session, NULL, &key, chain.key, &cmp));
 
         if (cmp != 0) {
-            if (chain.open && per_key_checks)
+            if (chain.open && per_key_checks) {
                 WT_ERR(__hs_verify_chain_close(session, ds_cbt, &chain, tmp));
+                vrfy_keys_checked++;
+            }
 
             /*
              * Copy the key memory into our scratch buffer. The key will get invalidated on our next
@@ -276,7 +266,7 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
          * checked key is left alone so that any remaining record for this key is judged on its own
          * window rather than excused by this one.
          */
-        if (!chain.exists && !__hs_verify_obsolete(hs_tw, checkpoint_oldest_ts)) {
+        if (!chain.exists && !__wt_time_window_stop_obsolete_at(hs_tw, checkpoint_oldest_ts)) {
             WT_ERR(__hs_verify_ds_search(session, ds_cbt, &key, check_data_store, &chain));
             chain.searched = true;
 
@@ -301,8 +291,11 @@ __hs_verify_id(WT_SESSION_IMPL *session, WT_CURSOR *hs_cursor, WT_CURSOR_BTREE *
     }
     WT_ERR_NOTFOUND_OK(ret, true);
 
-    if (chain.open && per_key_checks)
+    if (chain.open && per_key_checks) {
         WT_TRET(__hs_verify_chain_close(session, ds_cbt, &chain, tmp));
+        vrfy_keys_checked++;
+    }
+    WT_STAT_CONN_INCRV(session, verify_hs_keys, vrfy_keys_checked);
 
 err:
     F_CLR(&ds_cbt->iface, WT_CURSTD_IGNORE_TOMBSTONE);
@@ -351,6 +344,8 @@ __wt_hs_verify_one(
     WT_CURSOR_BTREE ds_cbt;
     WT_DECL_RET;
     wt_timestamp_t checkpoint_oldest_ts;
+
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_HS_VRFY);
 
     WT_RET(__hs_verify_cursor_open(session, btree_id, &hs_cursor));
     if (hs_cursor == NULL) {
@@ -487,6 +482,7 @@ __hs_verify(WT_SESSION_IMPL *session, uint32_t hs_id)
         checkpoint_oldest_ts =
           __hs_verify_checkpoint_oldest(session, ((WT_CURSOR_BTREE *)ds_cursor)->dhandle);
         WT_STAT_CONN_INCR(session, session_hs_verify_btrees_checked);
+        WT_STAT_CONN_INCR(session, verify_btrees);
 
         /* Note that the following call moves the hs cursor internally. */
         WT_ERR_NOTFOUND_OK(__hs_verify_id(session, hs_cursor, (WT_CURSOR_BTREE *)ds_cursor,
@@ -529,12 +525,16 @@ __wt_hs_verify(WT_SESSION_IMPL *session)
     if (__wt_conn_is_disagg(session) && !__wt_disagg_has_picked_up_checkpoint(session))
         return (0);
 
+    uint64_t time_start = __wt_clock(session);
     hs_id = 0;
     for (;;) {
         ret = __wt_curhs_next_hs_id(session, hs_id, &hs_id);
         WT_RET_NOTFOUND_OK(ret);
-        if (ret == WT_NOTFOUND)
+        if (ret == WT_NOTFOUND) {
+            uint64_t time_stop = __wt_clock(session);
+            WT_STAT_CONN_INCRV(session, verify_hs_time, WT_CLOCKDIFF_US(time_stop, time_start));
             return (0);
+        }
         WT_RET(__hs_verify(session, hs_id));
     }
 }

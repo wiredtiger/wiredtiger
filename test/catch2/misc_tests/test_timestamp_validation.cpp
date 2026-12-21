@@ -8,7 +8,7 @@
 
 #include <catch2/catch.hpp>
 #include <string>
-#include "../wrappers/mock_session.h"
+#include "wrappers/mock_session.h"
 
 static constexpr wt_timestamp_t stable_timestamp = 5;
 static constexpr wt_timestamp_t oldest_timestamp = 3;
@@ -334,14 +334,18 @@ TEST_CASE("Aggregate validation reports stable point errors", "[timestamp]")
     WT_TIME_AGGREGATE_INIT(&parent);
     std::string reason;
 
+    /*
+     * A page rebuilt from deltas is compared against the checkpoint's timestamp, so the offending
+     * timestamps must be past that bound to fail in every delta state.
+     */
     SECTION("Newest durable start after stable")
     {
-        ta.newest_start_durable_ts = stable_timestamp + 1;
+        ta.newest_start_durable_ts = checkpoint_timestamp + 1;
         reason = "has a newest start durable time after";
     }
     SECTION("Newest durable stop after stable")
     {
-        ta.newest_stop_durable_ts = stable_timestamp + 1;
+        ta.newest_stop_durable_ts = checkpoint_timestamp + 1;
         reason = "has a newest stop durable time after";
     }
     check_aggregate_failure(

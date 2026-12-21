@@ -596,30 +596,6 @@ __wt_schema_open_table(WT_SESSION_IMPL *session)
 }
 
 /*
- * __schema_open_layered_ingest --
- *     Open the ingest table for a layered table.
- */
-static int
-__schema_open_layered_ingest(WT_SESSION_IMPL *session, WT_LAYERED_TABLE *layered, const char *uri)
-{
-    WT_BTREE *ingest_btree;
-
-    WT_RET(__wt_session_get_dhandle(session, uri, NULL, NULL, 0));
-
-    /*
-     * This is a bit of a hack. The problem is that during shutdown, all dhandles are closed. But as
-     * part of closing a layered table, we need to get the IDs of the B-Trees backing the
-     * constituent tables (to remove them from the manager thread). This involves dereferencing the
-     * dhandle pointer, but that's been freed.
-     */
-    ingest_btree = (WT_BTREE *)session->dhandle->handle;
-    layered->ingest_btree_id = ingest_btree->id;
-
-    WT_RET(__wt_session_release_dhandle(session));
-    return (0);
-}
-
-/*
  * __schema_open_layered --
  *     Open the data handle for a layered table (internal version).
  */
@@ -685,16 +661,6 @@ __wt_schema_open_layered(WT_SESSION_IMPL *session)
     layered = (WT_LAYERED_TABLE *)session->dhandle;
     WT_ASSERT_ALWAYS(session, session->dhandle->type == WT_DHANDLE_TYPE_LAYERED,
       "Handle type doesn't match layered");
-    /*
-     * Open the ingest table after releasing the table write lock. That is safe, since if multiple
-     * threads are opening a layered table, the regular handle open scheme handles races of getting
-     * these sub-handles into the connection.
-     */
-    WT_SAVE_DHANDLE(
-      session, ret = __schema_open_layered_ingest(session, layered, layered->ingest_uri));
-    WT_RET(ret);
-
-    WT_RET(__wt_layered_table_manager_add_table(session, layered->ingest_btree_id));
 
     /*
      * A create after the step-down timestamp skips the stable constituent, so mark the handle and
@@ -711,6 +677,7 @@ __wt_schema_open_layered(WT_SESSION_IMPL *session)
     }
 
     F_SET(layered, WT_LAYERED_TABLE_OPEN);
+    WT_STAT_CONN_INCR(session, layered_table_manager_tables);
 
     return (0);
 }

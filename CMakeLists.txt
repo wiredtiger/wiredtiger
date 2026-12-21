@@ -1,5 +1,29 @@
 cmake_minimum_required(VERSION 3.21)
 
+option(WT_USE_VCPKG "Use vcpkg to manage dependencies" OFF)
+if(WT_USE_VCPKG)
+    include(cmake/setup_vcpkg.cmake)
+endif()
+
+if(HAVE_UNITTEST)
+    list(APPEND VCPKG_MANIFEST_FEATURES unit-tests)
+endif()
+
+option(ENABLE_SNAPPY "Build the snappy compressor" ON)
+if(ENABLE_SNAPPY)
+    list(APPEND VCPKG_MANIFEST_FEATURES snappy)
+endif()
+
+option(ENABLE_ZLIB "Build the zlib compressor" ON)
+if(ENABLE_ZLIB)
+    list(APPEND VCPKG_MANIFEST_FEATURES zlib)
+endif()
+
+option(ENABLE_ZSTD "Build the zstd compressor" ON)
+if(ENABLE_ZSTD)
+    list(APPEND VCPKG_MANIFEST_FEATURES zstd)
+endif()
+
 project(WiredTiger C CXX)
 
 # Generate a compile_commands.json file containing the exact compiler calls for
@@ -76,9 +100,6 @@ endif()
 # Must run before base.cmake, which derives ENABLE_<lib> defaults from HAVE_LIB<lib>.
 include(cmake/third_party/pthread.cmake)
 include(cmake/third_party/lz4.cmake)
-include(cmake/third_party/snappy.cmake)
-include(cmake/third_party/zlib.cmake)
-include(cmake/third_party/zstd.cmake)
 include(cmake/third_party/sodium.cmake)
 include(cmake/third_party/iaa.cmake)
 
@@ -127,26 +148,42 @@ if(ENABLE_STRICT)
 endif()
 
 if(HAVE_UNITTEST)
-    include(FetchContent)
+    find_package(Catch2 CONFIG QUIET)
 
-    FetchContent_Declare(
-        Catch2
-        GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-        GIT_TAG        v2.13.10
-        GIT_SHALLOW    TRUE
-    )
+    if(NOT Catch2_FOUND)
+        include(FetchContent)
 
-    FetchContent_MakeAvailable(Catch2)
+        FetchContent_Declare(
+            Catch2
+            GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+            GIT_TAG        v2.13.10
+            GIT_SHALLOW    TRUE
+        )
 
-    # FIXME-WT-18597: Catch2 v2 uses std::nothrow without including <new>.
-    target_compile_options(Catch2
-        INTERFACE $<IF:$<BOOL:${MSVC_CXX_COMPILER}>,/FInew,-include new>
-    )
+        FetchContent_MakeAvailable(Catch2)
+    endif()
 endif()
 
 # Enable CTest. Subsequent targets may additionally define their own ctest definitions.
 enable_testing()
 include(test/ctest_helpers.cmake)
+
+if(ENABLE_SNAPPY)
+    find_package(Snappy CONFIG REQUIRED)
+endif()
+
+if(ENABLE_ZLIB)
+    find_package(ZLIB CONFIG REQUIRED)
+    if(TARGET ZLIB::ZLIBSTATIC)
+        set(zlib_target ZLIB::ZLIBSTATIC)
+    else()
+        set(zlib_target ZLIB::ZLIB)
+    endif()
+endif()
+
+if(ENABLE_ZSTD)
+    find_package(zstd CONFIG REQUIRED)
+endif()
 
 # Include the extensions to the build.
 add_subdirectory(ext)
@@ -164,7 +201,7 @@ if(HAVE_BUILTIN_EXTENSION_LZ4)
     list(APPEND builtin_objs $<TARGET_OBJECTS:wiredtiger_lz4>)
 endif()
 
-if(HAVE_BUILTIN_EXTENSION_SNAPPY)
+if(ENABLE_SNAPPY AND HAVE_BUILTIN_EXTENSION_SNAPPY)
     list(APPEND builtin_objs $<TARGET_OBJECTS:wiredtiger_snappy>)
 endif()
 
@@ -172,11 +209,11 @@ if(HAVE_BUILTIN_EXTENSION_SODIUM)
     list(APPEND builtin_objs $<TARGET_OBJECTS:wiredtiger_sodium>)
 endif()
 
-if(HAVE_BUILTIN_EXTENSION_ZLIB)
+if(ENABLE_ZLIB AND HAVE_BUILTIN_EXTENSION_ZLIB)
     list(APPEND builtin_objs $<TARGET_OBJECTS:wiredtiger_zlib>)
 endif()
 
-if(HAVE_BUILTIN_EXTENSION_ZSTD)
+if(ENABLE_ZSTD AND HAVE_BUILTIN_EXTENSION_ZSTD)
     list(APPEND builtin_objs $<TARGET_OBJECTS:wiredtiger_zstd>)
 endif()
 

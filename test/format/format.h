@@ -249,6 +249,7 @@ typedef struct {
 
     bool backward_compatible;      /* Backward compatibility testing */
     bool configured;               /* Configuration completed */
+    bool load_done;                /* Initial load completed */
     wt_shared bool expect_failure; /* We expect a failure */
     bool reopen;                   /* Reopen an existing database */
     bool workers_finished;         /* Operations completed */
@@ -309,13 +310,6 @@ typedef struct {
     uint32_t operation_timeout_ms; /* Requested limit to complete operations in transaction */
 
     /*
-     * Lock to prevent the stable timestamp from moving during the commit of prepared transactions.
-     * Otherwise, it may panic if the stable timestamp is moved to greater than or equal to the
-     * prepared transaction's durable timestamp when it is committing.
-     */
-    RWLOCK prepare_commit_lock;
-
-    /*
      * Lock to freeze the timestamp counter during asynchronous step-down notification. Read lock:
      * held briefly in commit_transaction() while incrementing g.timestamp. Write lock: held
      * exclusively during notification to capture step_down_ts and advance g.timestamp past it,
@@ -323,7 +317,17 @@ typedef struct {
      */
     RWLOCK timestamp_lock;
 
-    /* Pause worker writes for the step-down checkpoint and role transition. */
+    /*
+     * Step-down state shared with the workers, protected by the mutex. A prepared transaction may
+     * stay open while a step-down is in progress and resolve once the reconfiguration is done.
+     */
+    pthread_mutex_t stepdown_mutex;
+    bool stepdown_in_progress;     /* Prepares may be held until the reconfiguration completes */
+    bool stepdown_prepare_enabled; /* All workload tables support prepares spanning step-down */
+    wt_timestamp_t stepdown_ts;    /* Step-down timestamp once set, else zero */
+    u_int stepdown_held_count;     /* Prepares held so far during this step-down */
+
+    /* Pause worker writes for the step-down reconfiguration. */
     volatile bool stepdown_pause_writes;
 
     volatile bool checkpoint_quit; /* Signal checkpoint thread to stop before workers finish. */
@@ -395,8 +399,9 @@ typedef struct {
     u_int id;       /* Table ID */
     uint64_t keyno; /* Row number */
 
-    uint64_t ts;     /* Read/commit timestamp */
-    bool repeatable; /* Operation can be repeated */
+    wt_timestamp_t ts;         /* Timestamp at which to repeat the operation */
+    wt_timestamp_t durable_ts; /* Durable timestamp of the written or observed version */
+    bool repeatable;           /* Operation can be repeated */
 
     uint64_t last; /* Inclusive end of a truncate range */
 
@@ -459,14 +464,18 @@ typedef struct {
     uint64_t last; /* truncate range */
     WT_ITEM *lastkey, _lastkey;
 
-    bool ignore_prepare;      /* read with ignore_prepare */
-    bool repeatable_reads;    /* if read ops repeatable */
-    bool repeatable_wrap;     /* if circular buffer wrapped */
-    uint64_t opid;            /* Operation ID */
-    wt_timestamp_t commit_ts; /* commit timestamp */
-    wt_timestamp_t read_ts;   /* read timestamp */
-    wt_timestamp_t replay_ts; /* allocated timestamp for predictable replay */
-    wt_timestamp_t stable_ts; /* stable timestamp */
+    bool ignore_prepare;       /* read with ignore_prepare */
+    bool stepdown_held;        /* Prepare held across the step-down, protected by stepdown_mutex */
+    bool txn_wrote;            /* Current transaction has written, protected by stepdown_mutex */
+    bool repeatable_reads;     /* if read ops repeatable */
+    bool repeatable_wrap;      /* if circular buffer wrapped */
+    uint64_t opid;             /* Operation ID */
+    wt_timestamp_t commit_ts;  /* commit timestamp */
+    wt_timestamp_t durable_ts; /* last committed transaction's durable timestamp */
+    wt_timestamp_t prepare_ts; /* prepare timestamp */
+    wt_timestamp_t read_ts;    /* read timestamp */
+    wt_timestamp_t replay_ts;  /* allocated timestamp for predictable replay */
+    wt_timestamp_t stable_ts;  /* stable timestamp */
     SNAP_STATE snap_states[2];
     SNAP_STATE *s; /* points to one of the snap_states */
 
@@ -520,6 +529,8 @@ void config_single(TABLE *, const char *, bool);
 void create_database(const char *home, WT_CONNECTION **connp);
 void cursor_dump_page(WT_CURSOR *, const char *);
 void disagg_async_stepdown(wt_thread_t *, wt_thread_t *);
+bool disagg_stepdown_hold_prepared(TINFO *);
+bool disagg_stepdown_resolution_paused(void);
 WT_THREAD_RET disagg_stepdown_thread(void *);
 bool disagg_is_mode_switch(void);
 bool disagg_is_multi_node(void);
@@ -543,7 +554,7 @@ void set_alarm(u_int);
 void set_core(bool);
 void snap_init(TINFO *);
 void snap_op_init(TINFO *, wt_timestamp_t, bool);
-void snap_repeat_stable(WT_SESSION *, TINFO **, size_t);
+void snap_repeat_stable(WT_SESSION *, TINFO **, size_t, bool);
 void snap_repeat_single(TINFO *);
 wt_timestamp_t snap_repeat_ts_span(void);
 int snap_repeat_txn(TINFO *);
@@ -554,6 +565,7 @@ void table_dump_page(WT_SESSION *, const char *, TABLE *, uint64_t, const char *
 void table_verify(TABLE *, void *);
 void timestamp_init(void);
 wt_timestamp_t timestamp_minimum_committed(void);
+wt_timestamp_t timestamp_minimum_committed_for_stepdown(void);
 uint64_t next_timestamp(WT_SESSION *);
 void timestamp_once(WT_SESSION *, bool, bool);
 void timestamp_once_internal(WT_SESSION *, bool, bool, uint32_t);
@@ -594,6 +606,7 @@ void wts_create_database(void);
 void wts_create_home(void);
 void wts_dump(const char *, bool);
 void wts_load(void);
+void wts_load_done_stress(void);
 void wts_open(const char *, WT_CONNECTION **, bool);
 void wts_read_scan(TABLE *, void *);
 void wts_reopen(void);

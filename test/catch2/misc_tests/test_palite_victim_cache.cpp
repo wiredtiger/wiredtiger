@@ -6,8 +6,6 @@
  * See the file LICENSE for redistribution information.
  */
 
-#ifndef _WIN32
-
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -18,15 +16,15 @@
 #include "wiredtiger.h"
 #include "wt_internal.h"
 #include "src/cursor/cur_layered_private.h"
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 #include "layered_disagg_utils.h"
 
 static std::string
 palite_conn_cfg(const char *palite_opts)
 {
     std::string cfg = "create,statistics=(all),";
-    cfg += "extensions=[./ext/page_log/palite/libwiredtiger_palite.so";
+    cfg += "extensions=[\"" PALITE_EXTENSION "\"";
     if (palite_opts != nullptr && palite_opts[0] != '\0') {
         cfg += "=(config=\"(";
         cfg += palite_opts;
@@ -533,7 +531,7 @@ TEST_CASE("Layered skip-write retains the backing generation in the victim cache
 {
     std::string cfg = palite_conn_cfg("victim_cache_max_entries=10000");
     cfg += ",cache_size=2GB,precise_checkpoint=true,checkpoint_threads=1,";
-    cfg += "page_delta=(delta_pct=1000,leaf_page_delta=true)";
+    cfg += "page_delta=(delta_pct=100,leaf_page_delta=true)";
     const char *home = DB_HOME "_victim_cache_skip_write_gen";
     testutil_recreate_dir(home);
     connection_wrapper conn(home, cfg.c_str());
@@ -836,5 +834,3 @@ TEST_CASE("Layered empty skip-write image with no delta chain is refused by the 
 
     REQUIRE(cursor->close(cursor) == 0);
 }
-
-#endif
