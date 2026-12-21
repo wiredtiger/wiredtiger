@@ -2288,8 +2288,7 @@ advance:
                 __wt_verbose_notice(session, WT_VERB_LOG,
                   "Log scan: log %" PRIu32 " ends at offset %" PRIu32 " but log %" PRIu32
                   " continues from offset %" PRIu32 ", stopping recovery",
-                  prev_eof.l.file, prev_eof.l.offset, rd_lsn.l.file,
-                  prev_lsn.l.offset);
+                  prev_eof.l.file, prev_eof.l.offset, rd_lsn.l.file, prev_lsn.l.offset);
                 /*
                  * The log ends at the last file we read. The read LSN was already advanced to the
                  * start of this file, and leaving it there would have the caller truncate a file it
