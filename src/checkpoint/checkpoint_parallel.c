@@ -232,7 +232,6 @@ __checkpoint_parallel_thread_run(WT_SESSION_IMPL *session, WT_THREAD *thread)
           !__wt_cache_scrub_image_budget_ok(session))
             FLD_CLR(reconcile_flags, WT_REC_SAVE_IMAGE_CLEAN);
 
-        time_rec_start = __wt_clock(session);
         /*
          * Cache a history store cursor before reconciling: reconciliation opens the history store
          * while holding the page lock, and taking the handle list lock for that open can deadlock
@@ -247,6 +246,8 @@ __checkpoint_parallel_thread_run(WT_SESSION_IMPL *session, WT_THREAD *thread)
             WT_ERR(__wt_curhs_cache(session));
             hs_cached = true;
         }
+
+        time_rec_start = __wt_clock(session);
         WT_WITH_DHANDLE(session, entry->dhandle,
           ret = __wt_reconcile(session, entry->ref, NULL, reconcile_flags, NULL));
 
