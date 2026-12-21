@@ -266,7 +266,7 @@ struct __wt_bm {
  */
 struct __wt_block {
     /*
-     * The fields up to and including hashq must match the layout of WT_BLOCK_DISAGG exactly. The
+     * The fields up to and including matches must match the layout of WT_BLOCK_DISAGG exactly. The
      * shared-prefix invariant is enforced by static_asserts in verify_build.h.
      *
      * Ideally we would split this into a public/private structure, similar to session handles, and
@@ -281,6 +281,8 @@ struct __wt_block {
 
     TAILQ_ENTRY(__wt_block) q;     /* Linked list of handles */
     TAILQ_ENTRY(__wt_block) hashq; /* Hashed list of handles */
+
+    bool (*matches)(WT_BLOCK *, const void *, const char *, uint64_t); /* Lookup comparator */
     /* ===== End shared prefix with WT_BLOCK_DISAGG ===== */
 
     WT_FH *fh;            /* Backing file handle */
@@ -474,7 +476,7 @@ struct __wt_block_header {
  */
 struct __wt_block_disagg {
     /*
-     * The fields up to and including hashq must match the layout of WT_BLOCK exactly. The
+     * The fields up to and including matches must match the layout of WT_BLOCK exactly. The
      * shared-prefix invariant is enforced by static_asserts in verify_build.h.
      *
      * Ideally we would split this into a public/private structure, similar to session handles, and
@@ -489,6 +491,8 @@ struct __wt_block_disagg {
 
     TAILQ_ENTRY(__wt_block) q;     /* Linked list of handles */
     TAILQ_ENTRY(__wt_block) hashq; /* Hashed list of handles */
+
+    bool (*matches)(WT_BLOCK *, const void *, const char *, uint64_t); /* Lookup comparator */
     /* ===== End shared prefix with WT_BLOCK ===== */
 
     /* Custom disaggregated fields. */
