@@ -502,7 +502,8 @@ struct __wt_connection_stats {
     int64_t block_remap_file_write;
     int64_t block_first_srch_walk_time;
     int64_t eviction_app_bounded_wait_exceeded;
-    int64_t eviction_interupted_by_app;
+    int64_t eviction_interrupted_by_app;
+    int64_t eviction_page_locked_interrupted;
     int64_t eviction_app_time;
     int64_t cache_eviction_app_threads_fill_ratio_lt_25;
     int64_t cache_eviction_app_threads_fill_ratio_25_50;
@@ -525,6 +526,7 @@ struct __wt_connection_stats {
     int64_t cache_bytes_other;
     int64_t cache_scrub_image_bytes;
     int64_t cache_bytes_read;
+    int64_t cache_read_trimmed_bytes;
     int64_t cache_bytes_write;
     int64_t cache_tolerance_level;
     int64_t cache_eviction_blocked_checkpoint;
@@ -552,6 +554,7 @@ struct __wt_connection_stats {
     int64_t eviction_queue_not_empty;
     int64_t eviction_dhandle_complete_walk;
     int64_t eviction_server_push_pages_failed_when_flaging;
+    int64_t eviction_server_pages_queued_ahead_of_checkpoint;
     int64_t eviction_server_refill_end_lap_complete;
     int64_t eviction_server_refill_end_interrupted;
     int64_t eviction_server_refill_end_shutdown;
@@ -741,6 +744,7 @@ struct __wt_connection_stats {
     int64_t cache_read_deleted;
     int64_t cache_read_deleted_prepared;
     int64_t cache_read_checkpoint;
+    int64_t cache_read_trimmed;
     int64_t eviction_clear_ordinary;
     int64_t cache_pages_requested;
     int64_t cache_pages_prefetch;
@@ -871,6 +875,7 @@ struct __wt_connection_stats {
     int64_t checkpoint_sync;
     int64_t checkpoint_presync;
     int64_t checkpoint_hs_pages_reconciled;
+    int64_t checkpoint_hs_pages_skipped_new_dirty;
     int64_t checkpoint_pages_visited_internal;
     int64_t checkpoint_pages_visited_leaf;
     int64_t checkpoint_pages_reconciled;
@@ -1560,8 +1565,19 @@ struct __wt_connection_stats {
     int64_t txn_truncate_dirty_cache_rollback;
     int64_t txn_update_conflict;
     int64_t txn_rollback_stepdown;
-    int64_t verify_hs_time;
+    int64_t verify_block_addresses;
+    int64_t verify_btrees;
+    int64_t verify_bytes;
+    int64_t verify_disagg_bm_time;
     int64_t verify_dsk_image_time;
+    int64_t verify_dsk_images;
+    int64_t verify_hs_keys;
+    int64_t verify_hs_time;
+    int64_t verify_keys;
+    int64_t verify_overflow;
+    int64_t verify_pages;
+    int64_t verify_state;
+    int64_t verify_row_key_order_time;
 };
 
 /*
@@ -1660,6 +1676,7 @@ struct __wt_dsrc_stats {
     int64_t cache_bytes_inuse;
     int64_t cache_bytes_dirty_total;
     int64_t cache_bytes_read;
+    int64_t cache_read_trimmed_bytes;
     int64_t cache_bytes_write;
     int64_t cache_eviction_blocked_checkpoint;
     int64_t cache_eviction_blocked_checkpoint_hs;
@@ -1739,6 +1756,7 @@ struct __wt_dsrc_stats {
     int64_t cache_read_deleted;
     int64_t cache_read_deleted_prepared;
     int64_t cache_read_checkpoint;
+    int64_t cache_read_trimmed;
     int64_t cache_pages_requested;
     int64_t cache_pages_prefetch;
     int64_t cache_pages_requested_internal;

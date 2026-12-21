@@ -1095,7 +1095,7 @@ connection_runtime_config = [
         'prefetch_1', 'prefetch_2', 'prefetch_3', 'prefix_compare', 'prepare_checkpoint_delay',
         'prepare_resolution_1', 'prepare_resolution_2', 'session_alter_slow',
         'sleep_before_read_overflow_onpage', 'split_1', 'split_2', 'split_3', 'split_4',
-        'split_5', 'split_6', 'split_7', 'split_8']),
+        'split_5', 'split_6', 'split_7', 'split_8', 'transaction_id_release_delay']),
     Config('verbose', '[]', r'''
         enable messages for various subsystems and operations. Options are given as a list,
         where each message type can optionally define an associated verbosity level, such as
@@ -1365,6 +1365,10 @@ session_config = [
         configure debug specific behavior on a session. Generally only used for internal testing
         purposes.''',
         type='category', subconfig=[
+        Config('allow_internal_access', 'false', r'''
+            bypass direct internal file access checks for different internal tables which are
+            not supposed to be accessed directly by users.''',
+            type='boolean'),
         Config('checkpoint_fail_before_turtle_update', 'false', r'''
             Fail before writing a turtle file at the end of a checkpoint.''',
             type='boolean'),

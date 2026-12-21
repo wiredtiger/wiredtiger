@@ -392,7 +392,7 @@ conn_stats = [
     EvictStat('eviction_internal_pages_already_queued', 'internal pages seen by eviction walk that are already queued'),
     EvictStat('eviction_internal_pages_queued', 'internal pages queued for eviction'),
     EvictStat('eviction_internal_pages_seen', 'internal pages seen by eviction walk'),
-    EvictStat('eviction_interupted_by_app', 'application requested eviction interrupt'),
+    EvictStat('eviction_interrupted_by_app', 'application requested eviction interrupt'),
     EvictStat('eviction_maximum_attempts_to_evict_page', 'maximum number of times a page tried to be evicted', 'no_clear,no_scale,size'),
     EvictStat('eviction_maximum_attempts_to_queue_page', 'maximum number of times a page tried to be added to eviction queue but fail', 'no_clear,no_scale,size'),
     EvictStat('eviction_maximum_clean_page_size_per_checkpoint', 'maximum clean page size seen at eviction per checkpoint', 'no_clear,no_scale,size'),
@@ -404,6 +404,7 @@ conn_stats = [
     EvictStat('eviction_maximum_updates_page_size_per_checkpoint', 'maximum updates page size seen at eviction per checkpoint', 'no_clear,no_scale,size'),
     EvictStat('eviction_maximum_visited_gen_gap', 'maximum gap between visited page and connection evict pass generation seen at eviction', 'no_clear,no_scale,size'),
     EvictStat('eviction_maximum_visited_gen_gap_per_checkpoint', 'maximum gap between visited page and connection evict pass generation seen at eviction per checkpoint', 'no_clear,no_scale,size'),
+    EvictStat('eviction_page_locked_interrupted', 'application requested page acquisition interruption'),
     EvictStat('eviction_pages_already_queued', 'pages seen by eviction walk that are already queued'),
     EvictStat('eviction_pages_in_parallel_with_checkpoint', 'pages evicted in parallel with checkpoint'),
     EvictStat('eviction_pages_ordinary_queued', 'pages queued for eviction'),
@@ -422,6 +423,7 @@ conn_stats = [
     EvictStat('eviction_server_evict_attempt', 'evict page attempts by eviction server'),
     EvictStat('eviction_server_evict_fail', 'evict page failures by eviction server'),
     EvictStat('eviction_server_oldest_id_time', 'eviction server time updating the pinned timestamp and oldest transaction ID (usecs)'),
+    EvictStat('eviction_server_pages_queued_ahead_of_checkpoint', 'eviction server queued pages with updates above the checkpoint timestamp for the running checkpoint to adopt'),
     EvictStat('eviction_server_pass_time', 'eviction server time in eviction passes, including backoff waits and server-driven eviction (usecs)'),
     EvictStat('eviction_server_push_pages_failed_when_flaging', 'eviction server push pages to queue failed because of racing with setting flag'),
     # Note eviction_server_evict_attempt - eviction_server_evict_fail = evict page successes by eviction server.
@@ -544,6 +546,7 @@ conn_stats = [
     CheckpointStat('checkpoint_handle_skipped', 'most recent handles skipped'),
     CheckpointStat('checkpoint_handle_walked', 'most recent handles walked'),
     CheckpointStat('checkpoint_hs_pages_reconciled', 'number of history store pages reconciled'),
+    CheckpointStat('checkpoint_hs_pages_skipped_new_dirty', 'number of history store pages skipped because they were first dirtied after the history store pass started'),
     CheckpointStat('checkpoint_pages_reconciled', 'number of pages reconciled'),
     CheckpointStat('checkpoint_pages_reconciled_bytes', 'number of bytes reconciled'),
     CheckpointStat('checkpoint_pages_reconciliation_skipped_evict_snapshot', 'number of pages whose reconciliation was skipped because eviction already reconciled them under the checkpoint snapshot'),
@@ -1073,8 +1076,19 @@ conn_stats = [
     ##########################################
     # Verify statistics
     ##########################################
-    VerifyStat('verify_dsk_image_time', 'verify disk image time (usecs)'),
-    VerifyStat('verify_hs_time', 'history store verify time (usecs)'),
+    VerifyStat('verify_block_addresses', 'block addresses verified', otel_type='otel_counter'),
+    VerifyStat('verify_btrees', 'btrees verified', otel_type='otel_counter'),
+    VerifyStat('verify_bytes', 'bytes verified', otel_type='otel_counter'),
+    VerifyStat('verify_disagg_bm_time', 'disaggregated storage block manager time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_dsk_image_time', 'disk image time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_dsk_images', 'disk images verified', otel_type='otel_counter'),
+    VerifyStat('verify_hs_keys', 'history store keys verified', otel_type='otel_counter'),
+    VerifyStat('verify_hs_time', 'history store time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_keys', 'keys verified', otel_type='otel_counter'),
+    VerifyStat('verify_overflow', 'overflow items verified', otel_type='otel_counter'),
+    VerifyStat('verify_pages', 'pages verified', otel_type='otel_counter'),
+    VerifyStat('verify_row_key_order_time', 'row key order time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_state', 'progress state', 'no_clear,no_scale', otel_type='otel_gauge'),
 
     ##########################################
     # Yield statistics
@@ -1414,6 +1428,8 @@ conn_dsrc_stats = [
     CacheStat('cache_read_leaf_delta', 'number of leaf pages read that had deltas attached'),
     CacheStat('cache_read_overflow', 'overflow pages read into cache'),
     CacheStat('cache_read_restored_tombstone_bytes', 'size of tombstones restored when reading a page'),
+    CacheStat('cache_read_trimmed', 'pages read into cache whose read buffer was trimmed to the page size'),
+    CacheStat('cache_read_trimmed_bytes', 'bytes released by trimming page read buffers', 'size'),
     CacheStat('cache_reverse_splits', 'reverse splits performed'),
     CacheStat('cache_reverse_splits_skipped_vlcs', 'reverse splits skipped because of VLCS namespace gap restrictions'),
     CacheStat('cache_scrub_restore', 'reconciled pages scrubbed and added back to the cache clean'),

@@ -216,11 +216,11 @@ err:
 }
 
 /*
- * __page_read_trim_image --
+ * __wti_page_read_trim_image --
  *     Copy a page image into a right-sized buffer if the read buffer is mostly unused space.
  */
-static WT_INLINE int
-__page_read_trim_image(WT_SESSION_IMPL *session, WT_ITEM *image)
+int
+__wti_page_read_trim_image(WT_SESSION_IMPL *session, WT_ITEM *image)
 {
     WT_ITEM trimmed;
     const WT_PAGE_HEADER *dsk;
@@ -237,6 +237,8 @@ __page_read_trim_image(WT_SESSION_IMPL *session, WT_ITEM *image)
     WT_CLEAR(trimmed);
     WT_RET(__wt_buf_initsize(session, &trimmed, mem_size));
     memcpy(trimmed.mem, image->data, mem_size);
+    WT_STAT_CONN_INCR(session, cache_read_trimmed);
+    WT_STAT_CONN_INCRV(session, cache_read_trimmed_bytes, image->memsize - trimmed.memsize);
     __wt_buf_free(session, image);
     WT_ITEM_MOVE(*image, trimmed);
     return (0);
@@ -445,7 +447,7 @@ __page_read(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
 
         WT_ERR(ret);
     } else
-        WT_ERR(__page_read_trim_image(session, &tmp[0]));
+        WT_ERR(__wti_page_read_trim_image(session, &tmp[0]));
 
     disk_image_buf = build_full_disk_image_from_deltas ? &new_image_copy : &tmp[0];
 
@@ -680,9 +682,21 @@ read:
 
                 /* Waiting on another thread's read, stall. */
                 WT_STAT_CONN_INCR(session, page_read_blocked);
-            } else
+            } else {
+
+                if (!F_ISSET(session, WT_SESSION_INTERNAL)) {
+                    WT_EVENT_HANDLER *event_handler = session->event_handler;
+                    if (event_handler->handle_general != NULL &&
+                      event_handler->handle_general(event_handler, &S2C(session)->iface,
+                        &session->iface, WT_EVENT_INTERRUPT_EVICTION, NULL) != 0) {
+                        WT_STAT_CONN_INCR(session, eviction_page_locked_interrupted);
+                        return (WT_ROLLBACK);
+                    }
+                }
+
                 /* Waiting on eviction, stall. */
                 WT_STAT_CONN_INCR(session, page_locked_blocked);
+            }
 
             stalled = true;
             break;
@@ -798,11 +812,8 @@ skip_evict:
             WT_ASSERT(session, page != NULL);
 
             /*
-             * Keep track of whether a session is reading leaf pages into the cache. This allows for
-             * the session to decide whether pre-fetch would be helpful. It might not work if a
-             * session has multiple cursors on different tables open, since the operations on
-             * different tables get in the way of the heuristic. That isn't super likely - this is
-             * to catch traversals through a btree, not complex multi-table user transactions.
+             * Only walks with no cursor, such as verify, use this count. Page-in cannot tell which
+             * cursor a read is for, so cursors keep their own count in the tree walk instead.
              */
             if (!LF_ISSET(WT_READ_PREFETCH) && F_ISSET(ref, WT_REF_FLAG_LEAF)) {
                 /*

@@ -195,8 +195,22 @@ __wti_evict_read_gen_bump(WT_SESSION_IMPL *session, WT_PAGE *page)
 static WT_INLINE void
 __wti_evict_read_gen_new(WT_SESSION_IMPL *session, WT_PAGE *page)
 {
-    __wt_atomic_store_uint64_relaxed(
-      &page->read_gen, (__evict_read_gen(session) + S2C(session)->evict->read_gen_oldest) / 2);
+    uint64_t oldest, read_gen;
+
+    read_gen = __evict_read_gen(session);
+    oldest = S2C(session)->evict->read_gen_oldest;
+
+    /*
+     * The oldest value is taken from an eviction score, which can include a dirty eviction size
+     * bonus or a transaction ID, so it is not necessarily a real read generation. Never let it put
+     * a new page ahead of the current global generation.
+     *
+     * FIXME-WT-19469: Reassess the eviction scoring heuristics and track the oldest read generation
+     * independently of the eviction score.
+     */
+    oldest = WT_MIN(oldest, read_gen);
+
+    __wt_atomic_store_uint64_relaxed(&page->read_gen, (read_gen + oldest) / 2);
 }
 
 /*
@@ -722,7 +736,7 @@ __evict_check_user_ok_with_eviction(WT_SESSION_IMPL *session, bool interruptible
     if (event_handler->handle_general != NULL &&
       event_handler->handle_general(
         event_handler, &S2C(session)->iface, &session->iface, WT_EVENT_EVICTION, NULL) != 0) {
-        WT_STAT_CONN_INCR(session, eviction_interupted_by_app);
+        WT_STAT_CONN_INCR(session, eviction_interrupted_by_app);
         return (false);
     }
 

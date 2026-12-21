@@ -136,6 +136,7 @@ DHANDLE
 DHAVE
 DISAGG
 DISAGGREGATED
+DLL
 DNE
 DONTNEED
 DS
@@ -595,6 +596,7 @@ Unreferenced
 Unvalued
 Uryyb
 VARCHAR
+VCPKG
 VLCS
 VPM
 VR
@@ -630,16 +632,20 @@ WinDBG
 WinNT
 WiredTiger
 WiredTiger's
+WiredTigerApp
+WiredTigerBad
 WiredTigerCC
 WiredTigerCheckpoint
 WiredTigerChunkCache
 WiredTigerError
+WiredTigerGroup
 WiredTigerHS
 WiredTigerHook
 WiredTigerHookCreator
 WiredTigerHookInfo
 WiredTigerHookManager
 WiredTigerHookPlatformAPI
+WiredTigerIndex
 WiredTigerLAS
 WiredTigerLog
 WiredTigerPreplog
@@ -1011,6 +1017,7 @@ disagg
 disaggregated
 discoverable
 disproportionally
+distro
 distros
 disttop
 dlclose
@@ -1368,6 +1375,7 @@ lexically
 lexicographically
 lf
 libdatasource
+libdl
 libmagic
 libpthread
 libpython
@@ -1637,6 +1645,7 @@ posix
 postrun
 postsize
 powershell
+ppc
 pragma
 pre
 pread
@@ -2093,6 +2102,7 @@ valuep
 valuesize
 valuev
 variadic
+vcpkg
 vcvars
 vd
 vdata

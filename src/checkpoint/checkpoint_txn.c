@@ -43,7 +43,7 @@ static int
 __checkpoint_name_ok(WT_SESSION_IMPL *session, const char *name, size_t len, bool allow_all)
 {
     /* Check for characters we don't want to see in a metadata file. */
-    WT_RET(__wt_name_check(session, name, len, true));
+    WT_RET(__wt_name_check(session, name, len, false, true));
 
     /*
      * The internal checkpoint name is special, applications aren't allowed to use it. Be aggressive
@@ -1093,8 +1093,8 @@ __checkpoint_prepare(WT_SESSION_IMPL *session, bool *trackingp)
         entry->deferred = false;
     __wt_spin_unlock(session, &conn->disaggregated_storage.shared_metadata_queue_lock);
 
-    /* Wait for the commit generation to drain before bumping the snapshot. */
-    __wt_gen_next_drain(session, WT_GEN_TXN_COMMIT);
+    /* Wait for the transaction ID release generation to drain before bumping the snapshot. */
+    __wt_gen_next_drain(session, WT_GEN_RELEASING_TXN_ID);
 
     /*
      * Refresh our snapshot here, doing so prevents us from racing with the stable timestamp moving
@@ -1587,8 +1587,9 @@ __checkpoint_log_stage(WT_SESSION_IMPL *session, uint32_t log_flags)
 /*
  * __wt_ckpt_eviction_snap_current --
  *     Return the buffer the running checkpoint published, else NULL. The buffer carries both the
- *     snapshot and the generation identifying the checkpoint that published it. Callers must hold
- *     the checkpoint snapshot generation across this call and any use of the result.
+ *     snapshot and the generation identifying the checkpoint that published it. Callers that read
+ *     the result must hold the checkpoint snapshot generation across this call and the read.
+ *     Diagnostic builds read the buffer here too, so there every caller must hold it.
  */
 WT_CKPT_EVICTION_SNAP *
 __wt_ckpt_eviction_snap_current(WT_SESSION_IMPL *session)
