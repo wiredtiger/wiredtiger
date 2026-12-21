@@ -96,7 +96,7 @@ __block_first_srch(WT_SESSION_IMPL *session, WT_EXTLIST *el, wt_off_t size, WT_E
 {
     WT_EXT *ext;
     WT_SIZE **sstack[WT_SKIP_MAXDEPTH], *szp;
-    uint64_t time_start, time_stop;
+    uint64_t buckets = 0, time_start, time_stop;
 
     time_start = __wt_clock(session);
 
@@ -111,14 +111,20 @@ __block_first_srch(WT_SESSION_IMPL *session, WT_EXTLIST *el, wt_off_t size, WT_E
         if ((szp = *sstack[0]) == NULL)
             ext = NULL;
         else {
+            buckets = 1;
             ext = szp->off[0];
-            for (szp = szp->next[0]; szp != NULL; szp = szp->next[0])
+            for (szp = szp->next[0]; szp != NULL; szp = szp->next[0]) {
+                ++buckets;
                 if (szp->off[0]->off < ext->off)
                     ext = szp->off[0];
+            }
         }
     }
 
     time_stop = __wt_clock(session);
+    WT_STAT_CONN_INCR(session, block_first_srch_searches);
+    if (buckets != 0)
+        WT_STAT_CONN_INCRV(session, block_first_srch_buckets, buckets);
     WT_STAT_CONN_SET(session, block_first_srch_walk_time, WT_CLOCKDIFF_US(time_stop, time_start));
 
     if (ext == NULL)

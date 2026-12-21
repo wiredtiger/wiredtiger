@@ -2839,6 +2839,8 @@ static const char *const __stats_connection_desc[] = {
   "block-manager: bytes written for leaf pages before compression and encryption",
   "block-manager: bytes written via memory map API",
   "block-manager: bytes written via system call API",
+  "block-manager: first-fit allocation searches",
+  "block-manager: first-fit allocation size buckets scanned",
   "block-manager: mapped blocks read",
   "block-manager: mapped bytes read",
   "block-manager: number of internal page deltas written that were between 0-20 percent the size "
@@ -4085,6 +4087,8 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_BLOCK_BYTE_WRITE_LEAF,
   WT_STAT_CONN_BLOCK_BYTE_WRITE_MMAP,
   WT_STAT_CONN_BLOCK_BYTE_WRITE_SYSCALL,
+  WT_STAT_CONN_BLOCK_FIRST_SRCH_SEARCHES,
+  WT_STAT_CONN_BLOCK_FIRST_SRCH_BUCKETS,
   WT_STAT_CONN_BLOCK_MAP_READ,
   WT_STAT_CONN_BLOCK_BYTE_MAP_READ,
   WT_STAT_CONN_BLOCK_BYTE_WRITE_INTL_DELTA_LT20,
@@ -5281,6 +5285,8 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->block_byte_write_leaf = 0;
     stats->block_byte_write_mmap = 0;
     stats->block_byte_write_syscall = 0;
+    stats->block_first_srch_searches = 0;
+    stats->block_first_srch_buckets = 0;
     stats->block_map_read = 0;
     stats->block_byte_map_read = 0;
     stats->block_byte_write_intl_delta_lt20 = 0;
@@ -6423,6 +6429,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->block_byte_write_leaf += WT_STAT_CONN_READ(from, block_byte_write_leaf);
     to->block_byte_write_mmap += WT_STAT_CONN_READ(from, block_byte_write_mmap);
     to->block_byte_write_syscall += WT_STAT_CONN_READ(from, block_byte_write_syscall);
+    to->block_first_srch_searches += WT_STAT_CONN_READ(from, block_first_srch_searches);
+    to->block_first_srch_buckets += WT_STAT_CONN_READ(from, block_first_srch_buckets);
     to->block_map_read += WT_STAT_CONN_READ(from, block_map_read);
     to->block_byte_map_read += WT_STAT_CONN_READ(from, block_byte_map_read);
     to->block_byte_write_intl_delta_lt20 +=

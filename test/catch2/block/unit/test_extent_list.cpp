@@ -327,6 +327,25 @@ TEST_CASE("Extent Lists: block_first_srch", "[extent_list]")
             REQUIRE(__ut_block_off_insert(session, extlist, one.off, one.size) == 0);
     };
 
+    auto check_search_stats = [&](WT_EXTLIST &extlist, wt_off_t request, wt_off_t expected_off,
+                                int searches, int64_t buckets_per_search) {
+        WT_CONNECTION_IMPL *conn = S2C(session);
+        const auto searches_before = WT_STAT_CONN_READ(conn->stats, block_first_srch_searches);
+        const auto buckets_before = WT_STAT_CONN_READ(conn->stats, block_first_srch_buckets);
+        for (int i = 0; i < searches; ++i) {
+            const bool found = __ut_block_first_srch(session, &extlist, request, stack.data());
+            REQUIRE(found == (expected_off != -1));
+            if (found)
+                REQUIRE((*stack[0])->off == expected_off);
+        }
+        const auto search_delta =
+          WT_STAT_CONN_READ(conn->stats, block_first_srch_searches) - searches_before;
+        const auto bucket_delta =
+          WT_STAT_CONN_READ(conn->stats, block_first_srch_buckets) - buckets_before;
+        REQUIRE(search_delta == searches);
+        REQUIRE(bucket_delta == searches * buckets_per_search);
+    };
+
     SECTION("empty list doesn't yield a chunk")
     {
         WT_EXTLIST extlist = {};
@@ -342,7 +361,7 @@ TEST_CASE("Extent Lists: block_first_srch", "[extent_list]")
         WT_EXTLIST extlist = {};
         insert(&extlist, {off_size(1, 1), off_size(3, 2), off_size(6, 3)});
 
-        REQUIRE(__ut_block_first_srch(session, &extlist, 4, &stack[0]) == false);
+        check_search_stats(extlist, 4, -1, 1, 0);
 
         extlist_free(session, extlist);
     }
@@ -352,10 +371,8 @@ TEST_CASE("Extent Lists: block_first_srch", "[extent_list]")
         WT_EXTLIST extlist = {};
         insert(&extlist, {off_size(1, 10), off_size(12, 20), off_size(33, 30)});
 
-        REQUIRE(__ut_block_first_srch(session, &extlist, 4, &stack[0]) == true);
-
-        /* The head of the by-offset list is large enough, so it is the first-fit answer. */
-        REQUIRE((*stack[0])->off == 1);
+        /* The head of the by-offset list is large enough; no size bucket is visited. */
+        check_search_stats(extlist, 4, 1, 1, 0);
 
         extlist_free(session, extlist);
     }
@@ -411,6 +428,38 @@ TEST_CASE("Extent Lists: block_first_srch", "[extent_list]")
         REQUIRE((*stack[0])->off == 2);
 
         extlist_free(session, extlist);
+    }
+
+    SECTION("first-fit statistics count qualifying size buckets for a deep fit")
+    {
+        constexpr wt_off_t unit = 4096;
+        constexpr int qualifying_sizes = 150, searches = 1000;
+        constexpr wt_off_t request = qualifying_sizes * unit;
+
+        for (const int list_size : {10000, 100000}) {
+            INFO("list size: " << list_size);
+            const int prefix = list_size * 9 / 10;
+            std::vector<off_size> extents;
+            extents.reserve(static_cast<size_t>(list_size));
+            wt_off_t off = unit;
+            for (int i = 0; i < list_size; ++i) {
+                const int units = i < prefix ? 1 + i % (qualifying_sizes - 1) :
+                                               qualifying_sizes + (i - prefix) % qualifying_sizes;
+                extents.emplace_back(off, units * unit);
+                off += (units + 1) * unit;
+            }
+
+            /* In offset order the old walk would skip the entire undersized prefix. */
+            const auto fit = std::find_if(extents.begin(), extents.end(),
+              [&](const off_size &one) { return one.size >= request; });
+            REQUIRE(fit != extents.end());
+            REQUIRE(fit - extents.begin() == prefix);
+
+            WT_EXTLIST extlist = {};
+            insert(&extlist, extents);
+            check_search_stats(extlist, request, fit->off, searches, qualifying_sizes);
+            extlist_free(session, extlist);
+        }
     }
 
     SECTION("randomized lists match the lowest-offset first-fit result")
