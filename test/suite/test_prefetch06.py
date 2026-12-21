@@ -156,6 +156,17 @@ class test_prefetch06(wttest.WiredTigerTestCase):
         self.assertLess(pf_conn, base_conn * 1.1,
             f'{pf_conn} bytes read against a baseline of {base_conn}')
 
+    # A backward scan starting mid-table must be covered as well as a forward one: the pages
+    # behind the cursor's starting point must not be queued.
+    def test_backward_mid_table_start(self):
+        fwd_scan, fwd_conn = self.scan()
+        fwd = 1.0 - fwd_scan / fwd_conn
+        bwd_scan, bwd_conn = self.scan(backward=True, start_key=self.start_key)
+        bwd = 1.0 - bwd_scan / bwd_conn
+        self.assertGreater(fwd, 0.5, f'forward coverage {fwd:.2f}')
+        self.assertGreater(bwd, 0.85 * fwd,
+            f'backward coverage {bwd:.2f} against forward coverage {fwd:.2f}')
+
     # Parallel scans must each be covered as well as a serial one, in both directions.
     def test_parallel_scan(self):
         fwd_scan, fwd_conn = self.scan()
