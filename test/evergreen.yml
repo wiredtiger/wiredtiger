@@ -2385,6 +2385,15 @@ tasks:
         vars:
           test_name: wt18969_log_backup_seal
 
+  - name: csuite-wt18959-log-scan-truncate-test
+    tags: ["pull_request"]
+    depends_on:
+      - name: compile
+    commands:
+      - func: "fetch artifacts"
+      - func: "csuite test"
+        vars:
+          test_name: wt18959_log_scan_truncate
   # End of csuite test tasks
 
   # Start of Python unit test tasks
