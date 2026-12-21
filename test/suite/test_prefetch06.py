@@ -123,7 +123,7 @@ class test_prefetch06(wttest.WiredTigerTestCase):
     # Four threads, each with its own session and its own quarter of the key space.
     def parallel_scan(self, backward=False):
         self.reopen_conn('.', self.conn_config)
-        results = [None] * 4
+        results: list[int | None] = [None] * 4
 
         def worker(k):
             lo, hi = k * self.nrows // 4, (k + 1) * self.nrows // 4
@@ -152,7 +152,8 @@ class test_prefetch06(wttest.WiredTigerTestCase):
         for t in threads:
             t.join()
         self.assertNotIn(None, results, 'a scan worker failed, see its traceback above')
-        return 1.0 - sum(results) / self.conn_stat(wiredtiger.stat.conn.cache_bytes_read)
+        return 1.0 - sum(r for r in results if r is not None) / \
+            self.conn_stat(wiredtiger.stat.conn.cache_bytes_read)
 
     # A backward scan must be broadly covered. Coverage depends on the pre-fetch server winning
     # its race against the scan, so the bound is loose and the drained-bytes check in
