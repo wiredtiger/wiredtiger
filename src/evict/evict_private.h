@@ -99,6 +99,7 @@ typedef enum {
     WTI_EVICT_VICTIM_NOT_LEAF,          /* Internal pages are never cached. */
     WTI_EVICT_VICTIM_OK,                /* Eligible: the resolved image is returned. */
     WTI_EVICT_VICTIM_ROOT,              /* Root pages are never cached. */
+    WTI_EVICT_VICTIM_WONT_NEED,         /* The page is marked as not wanted in the cache. */
 
     WTI_EVICT_VICTIM_COUNT /* Number of reasons; must stay last. */
 } WTI_EVICT_VICTIM_REASON;
