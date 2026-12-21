@@ -71,6 +71,21 @@ class test_prefetch06(wttest.WiredTigerTestCase):
         c.close()
         return value
 
+    # The pre-fetch server drains its queue in the background, so a read can complete after the
+    # scan that wanted it has moved on. Waiting for the queue to empty makes the connection's
+    # read total a measure of which pages were queued, however slow the server is.
+    def wait_prefetch_drain(self, timeout=60):
+        deadline = time.time() + timeout
+        queued = read = 0
+        while time.time() < deadline:
+            queued = self.conn_stat(wiredtiger.stat.conn.prefetch_pages_queued)
+            read = self.conn_stat(wiredtiger.stat.conn.prefetch_pages_read)
+            if queued == read:
+                return
+            time.sleep(0.1)
+        self.fail(f'pre-fetch queue did not drain in {timeout}s: '
+                  f'{queued} queued, {read} read')
+
     def session_stat(self, session, stat):
         c = session.open_cursor('statistics:session')
         value = c[stat][2]
@@ -155,6 +170,12 @@ class test_prefetch06(wttest.WiredTigerTestCase):
         pf_scan, pf_conn = self.scan(start_key=self.start_key)
         self.assertLess(pf_conn, base_conn * 1.1,
             f'{pf_conn} bytes read against a baseline of {base_conn}')
+        # Timing-independent check: once the queue is drained, the connection must have read
+        # only the tail the scan visited, not the table behind its starting point.
+        self.wait_prefetch_drain()
+        drained_bytes = self.conn_stat(wiredtiger.stat.conn.cache_bytes_read)
+        self.assertLess(drained_bytes, base_conn * 1.1,
+            f'{drained_bytes} bytes read against a baseline of {base_conn}')
 
     # A backward scan starting mid-table must be covered as well as a forward one: the pages
     # behind the cursor's starting point must not be queued.
@@ -167,7 +188,9 @@ class test_prefetch06(wttest.WiredTigerTestCase):
         self.assertGreater(bwd, 0.85 * fwd,
             f'backward coverage {bwd:.2f} against forward coverage {fwd:.2f}')
 
-    # Parallel scans must each be covered as well as a serial one, in both directions.
+    # Parallel scans must each be covered as well as a serial one, in both directions. Four
+    # workers can ask for the queue's full capacity between drains; a trigger dropped because
+    # the queue was full only delays a worker, so bound the drops instead of forbidding them.
     def test_parallel_scan(self):
         fwd_scan, fwd_conn = self.scan()
         fwd = 1.0 - fwd_scan / fwd_conn
@@ -176,3 +199,7 @@ class test_prefetch06(wttest.WiredTigerTestCase):
             self.assertGreater(cov, 0.8 * fwd,
                 f'parallel {"backward" if backward else "forward"} coverage {cov:.2f} '
                 f'against forward coverage {fwd:.2f}')
+            queued = self.conn_stat(wiredtiger.stat.conn.prefetch_pages_queued)
+            full = self.conn_stat(wiredtiger.stat.conn.prefetch_skipped_queue_full)
+            self.assertLess(full, queued * 0.1,
+                f'{full} of {queued + full} triggers dropped on a full queue')
