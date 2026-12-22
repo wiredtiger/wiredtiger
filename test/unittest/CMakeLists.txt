@@ -7,6 +7,7 @@ if(HAVE_UNITTEST_ASSERTS)
 else()
     set(unittests
         tests/test_bounds_restore.cpp
+        tests/test_checkpoint_skip.cpp
         tests/test_crc32.cpp
         tests/test_extent_list.cpp
         tests/test_fnv.cpp
