@@ -357,6 +357,7 @@ conn_stats = [
     ##########################################
     EvictStat('eviction_active_workers', 'eviction worker thread active', 'no_clear', otel_type='otel_gauge'),
     EvictStat('eviction_aggressive_set', 'eviction currently operating in aggressive mode', 'no_clear,no_scale'),
+    EvictStat('eviction_app_assist_interrupted', 'application requested app-assisted eviction interruption'),
     EvictStat('eviction_app_attempt', 'page evict attempts by application threads', otel_type='otel_counter'),
     EvictStat('eviction_app_bounded_wait_exceeded', 'application eviction assists stopped when the bounded wait was exhausted'),
     EvictStat('eviction_app_dirty_attempt', 'modified page evict attempts by application threads'),
