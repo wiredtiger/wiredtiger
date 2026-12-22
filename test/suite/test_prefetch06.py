@@ -69,9 +69,11 @@ class test_prefetch06(wttest.WiredTigerTestCase):
         self.session.checkpoint()
 
     def conn_stat(self, stat):
-        c = self.conn.open_session().open_cursor('statistics:')
+        s = self.conn.open_session()
+        c = s.open_cursor('statistics:')
         value = c[stat][2]
         c.close()
+        s.close()
         return value
 
     # The pre-fetch server drains its queue in the background, so a read can complete after the
