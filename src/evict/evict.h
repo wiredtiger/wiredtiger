@@ -147,6 +147,13 @@ struct __wt_evict {
      */
     uint32_t evict_empty_score;
 
+    /*
+     * Pause after a complete walk that queues nothing. Another pass of a list with nothing to evict
+     * burns CPU. Cache pressure or an urgent page still refills.
+     */
+    uint64_t walk_backoff_ns;    /* Current pause */
+    uint64_t walk_backoff_until; /* No refill before this clock */
+
 /*
  * Flags.
  */

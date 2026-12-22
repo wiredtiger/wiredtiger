@@ -163,9 +163,10 @@ __wti_evict_lru_walk(WT_SESSION_IMPL *session)
     WT_EVICT *evict;
     WTI_EVICT_QUEUE *other_queue, *queue;
     WT_TRACK_OP_DECL;
-    uint64_t lock_wait_ns, read_gen_oldest, time_start, time_stop, tree_walk_ns;
-    uint32_t candidates, entries;
+    uint64_t lock_wait_ns, read_gen_oldest, time_now, time_start, time_stop, tree_walk_ns, wait_us;
+    uint32_t candidates, entries, entries_before;
     int waiters;
+    bool interrupted;
 
     WT_TRACK_OP_INIT(session);
     conn = S2C(session);
@@ -190,6 +191,28 @@ __wti_evict_lru_walk(WT_SESSION_IMPL *session)
         WT_STAT_CONN_INCR(session, eviction_queue_not_empty);
         goto err;
     }
+
+    /*
+     * If the last walk queued nothing, wait out the pause instead of walking again. Cache pressure
+     * or a queued urgent page still refills.
+     */
+    if (evict->walk_backoff_until != 0 && !F_ISSET(evict, WT_EVICT_CACHE_HARD) &&
+      __evict_queue_empty(evict->evict_urgent_queue, false)) {
+        time_now = __wt_clock(session);
+        if (time_now < evict->walk_backoff_until) {
+            WT_STAT_CONN_INCR(session, eviction_server_slept);
+            time_start = time_now;
+            wait_us = WT_MIN(evict->walk_backoff_until - time_now, WTI_EVICT_WALK_BACKOFF_WAIT);
+            wait_us = WT_MAX(wait_us / WT_THOUSAND, 1);
+            __wt_cond_wait(session, evict->evict_cond, wait_us, NULL);
+            time_stop = __wt_clock(session);
+            WT_STAT_CONN_INCRV(
+              session, eviction_server_slept_time, WT_CLOCKDIFF_US(time_stop, time_start));
+            time_start = 0;
+            goto err;
+        }
+        evict->walk_backoff_until = 0;
+    }
     time_start = WT_STAT_ENABLED(session) ? __wt_clock(session) : 0;
 
     /*
@@ -212,9 +235,28 @@ __wti_evict_lru_walk(WT_SESSION_IMPL *session)
      * If the walk is interrupted, we still need to sort the queue: the next walk assumes there are
      * no entries beyond WTI_EVICT_WALK_BASE.
      */
-    if ((ret = __wti_evict_walk(evict->walk_session, queue, &tree_walk_ns, &lock_wait_ns)) == EBUSY)
+    entries_before = queue->evict_entries;
+    interrupted = false;
+    if ((ret = __wti_evict_walk(evict->walk_session, queue, &tree_walk_ns, &lock_wait_ns)) ==
+      EBUSY) {
+        interrupted = true;
         ret = 0;
+    }
     WT_ERR_NOTFOUND_OK(ret, false);
+
+    /*
+     * A complete walk that queues nothing has nothing evictable to find. An interrupted walk says
+     * nothing about the list, and a walk that queues a page clears the pause.
+     */
+    if (queue->evict_entries > entries_before) {
+        evict->walk_backoff_ns = 0;
+        evict->walk_backoff_until = 0;
+    } else if (!interrupted) {
+        evict->walk_backoff_ns =
+          WT_MIN(WT_MAX(2 * evict->walk_backoff_ns, WTI_EVICT_WALK_BACKOFF_MIN),
+            WTI_EVICT_WALK_BACKOFF_MAX);
+        evict->walk_backoff_until = __wt_clock(session) + evict->walk_backoff_ns;
+    }
 
     /* Sort the list into LRU order and restart. */
     __wt_spin_lock(session, &queue->evict_lock);
