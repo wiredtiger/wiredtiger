@@ -79,8 +79,8 @@ class test_prefetch06(wttest.WiredTigerTestCase):
     # The pre-fetch server drains its queue in the background, so a read can complete after the
     # scan that wanted it has moved on. Waiting for reads to stop progressing makes the
     # connection's read total a measure of which pages were queued, however slow the server is.
-    # A queued page is not always read: the server skips refs that stop qualifying between
-    # queueing and dequeueing without counting a read, so the counts never have to meet.
+    # A queued page is not always read: the server skips refs that stop qualifying by the time
+    # they are dequeued, without counting a read, so the counts never have to meet.
     drain_poll_secs = 0.1
     # Seconds without a completed pre-fetch read after which the queue is as drained as it
     # will get: long against scheduling hiccups, short against the drain timeout.
