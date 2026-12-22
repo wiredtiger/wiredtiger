@@ -170,10 +170,11 @@ static const WT_CONFIG_CHECK confchk_WT_CONNECTION_reconfigure[] = {
   {"tiered_storage", "category", NULL, NULL,
     confchk_WT_CONNECTION_reconfigure_tiered_storage_subconfigs, 1},
   {"timing_stress_for_test", "list", NULL,
-    "choices=[\"aggressive_sweep\",\"backup_rename\","
-    "\"checkpoint_evict_page\",\"checkpoint_handle\","
-    "\"checkpoint_slow\",\"checkpoint_stop\",\"compact_slow\","
-    "\"conn_close_stress_log_printf\",\"evict_reposition\","
+    "choices=[\"aggressive_sweep\",\"backup_blkmod_delay\","
+    "\"backup_rename\",\"checkpoint_evict_page\","
+    "\"checkpoint_handle\",\"checkpoint_slow\",\"checkpoint_stop\","
+    "\"compact_slow\",\"conn_close_stress_log_printf\","
+    "\"evict_reposition\","
     "\"failpoint_eviction_fail_after_reconciliation\","
     "\"failpoint_history_store_delete_key_from_ts\","
     "\"failpoint_rec_split_write\",\"history_store_checkpoint_delay\""
@@ -941,10 +942,11 @@ static const WT_CONFIG_CHECK confchk_wiredtiger_open[] = {
   {"statistics_log", "category", NULL, NULL, confchk_wiredtiger_open_statistics_log_subconfigs, 6},
   {"tiered_storage", "category", NULL, NULL, confchk_tiered_storage_subconfigs, 8},
   {"timing_stress_for_test", "list", NULL,
-    "choices=[\"aggressive_sweep\",\"backup_rename\","
-    "\"checkpoint_evict_page\",\"checkpoint_handle\","
-    "\"checkpoint_slow\",\"checkpoint_stop\",\"compact_slow\","
-    "\"conn_close_stress_log_printf\",\"evict_reposition\","
+    "choices=[\"aggressive_sweep\",\"backup_blkmod_delay\","
+    "\"backup_rename\",\"checkpoint_evict_page\","
+    "\"checkpoint_handle\",\"checkpoint_slow\",\"checkpoint_stop\","
+    "\"compact_slow\",\"conn_close_stress_log_printf\","
+    "\"evict_reposition\","
     "\"failpoint_eviction_fail_after_reconciliation\","
     "\"failpoint_history_store_delete_key_from_ts\","
     "\"failpoint_rec_split_write\",\"history_store_checkpoint_delay\""
@@ -1036,10 +1038,11 @@ static const WT_CONFIG_CHECK confchk_wiredtiger_open_all[] = {
   {"statistics_log", "category", NULL, NULL, confchk_wiredtiger_open_statistics_log_subconfigs, 6},
   {"tiered_storage", "category", NULL, NULL, confchk_tiered_storage_subconfigs, 8},
   {"timing_stress_for_test", "list", NULL,
-    "choices=[\"aggressive_sweep\",\"backup_rename\","
-    "\"checkpoint_evict_page\",\"checkpoint_handle\","
-    "\"checkpoint_slow\",\"checkpoint_stop\",\"compact_slow\","
-    "\"conn_close_stress_log_printf\",\"evict_reposition\","
+    "choices=[\"aggressive_sweep\",\"backup_blkmod_delay\","
+    "\"backup_rename\",\"checkpoint_evict_page\","
+    "\"checkpoint_handle\",\"checkpoint_slow\",\"checkpoint_stop\","
+    "\"compact_slow\",\"conn_close_stress_log_printf\","
+    "\"evict_reposition\","
     "\"failpoint_eviction_fail_after_reconciliation\","
     "\"failpoint_history_store_delete_key_from_ts\","
     "\"failpoint_rec_split_write\",\"history_store_checkpoint_delay\""
@@ -1129,10 +1132,11 @@ static const WT_CONFIG_CHECK confchk_wiredtiger_open_basecfg[] = {
   {"statistics_log", "category", NULL, NULL, confchk_wiredtiger_open_statistics_log_subconfigs, 6},
   {"tiered_storage", "category", NULL, NULL, confchk_tiered_storage_subconfigs, 8},
   {"timing_stress_for_test", "list", NULL,
-    "choices=[\"aggressive_sweep\",\"backup_rename\","
-    "\"checkpoint_evict_page\",\"checkpoint_handle\","
-    "\"checkpoint_slow\",\"checkpoint_stop\",\"compact_slow\","
-    "\"conn_close_stress_log_printf\",\"evict_reposition\","
+    "choices=[\"aggressive_sweep\",\"backup_blkmod_delay\","
+    "\"backup_rename\",\"checkpoint_evict_page\","
+    "\"checkpoint_handle\",\"checkpoint_slow\",\"checkpoint_stop\","
+    "\"compact_slow\",\"conn_close_stress_log_printf\","
+    "\"evict_reposition\","
     "\"failpoint_eviction_fail_after_reconciliation\","
     "\"failpoint_history_store_delete_key_from_ts\","
     "\"failpoint_rec_split_write\",\"history_store_checkpoint_delay\""
@@ -1220,10 +1224,11 @@ static const WT_CONFIG_CHECK confchk_wiredtiger_open_usercfg[] = {
   {"statistics_log", "category", NULL, NULL, confchk_wiredtiger_open_statistics_log_subconfigs, 6},
   {"tiered_storage", "category", NULL, NULL, confchk_tiered_storage_subconfigs, 8},
   {"timing_stress_for_test", "list", NULL,
-    "choices=[\"aggressive_sweep\",\"backup_rename\","
-    "\"checkpoint_evict_page\",\"checkpoint_handle\","
-    "\"checkpoint_slow\",\"checkpoint_stop\",\"compact_slow\","
-    "\"conn_close_stress_log_printf\",\"evict_reposition\","
+    "choices=[\"aggressive_sweep\",\"backup_blkmod_delay\","
+    "\"backup_rename\",\"checkpoint_evict_page\","
+    "\"checkpoint_handle\",\"checkpoint_slow\",\"checkpoint_stop\","
+    "\"compact_slow\",\"conn_close_stress_log_printf\","
+    "\"evict_reposition\","
     "\"failpoint_eviction_fail_after_reconciliation\","
     "\"failpoint_history_store_delete_key_from_ts\","
     "\"failpoint_rec_split_write\",\"history_store_checkpoint_delay\""

@@ -827,7 +827,8 @@ connection_runtime_config = [
         stress testing of WiredTiger.''',
         type='list', undoc=True,
         choices=[
-        'aggressive_sweep', 'backup_rename', 'checkpoint_evict_page', 'checkpoint_handle',
+        'aggressive_sweep', 'backup_blkmod_delay', 'backup_rename', 'checkpoint_evict_page',
+        'checkpoint_handle',
         'checkpoint_slow', 'checkpoint_stop', 'compact_slow', 'conn_close_stress_log_printf',
         'evict_reposition', 'failpoint_eviction_fail_after_reconciliation',
         'failpoint_history_store_delete_key_from_ts', 'failpoint_rec_split_write',
