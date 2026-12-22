@@ -34,7 +34,9 @@ from wtscenario import make_scenarios
 # A prepared transaction is still open when its node steps down. Between the step-down checkpoint
 # and the role change the cache is put under pressure and eviction is asked for the page holding the
 # transaction's updates, and the cache is put under pressure again afterwards. A node then steps up,
-# either the same one or another one, and the transaction resolves on the node that prepared it.
+# either the same one or another one, and the transaction resolves on the node that prepared it. In
+# a round trip the other node writes, checkpoints and steps down again, and the node that prepared
+# the transaction is the leader once more when it resolves.
 @disagg_test_class
 class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     disagg_storages = gen_disagg_storages(disagg_only=True)
@@ -43,8 +45,9 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
         ('planned', dict(planned=True)),
     ]
     step_ups = [
-        ('same_node_steps_up', dict(other_node=False)),
-        ('other_node_steps_up', dict(other_node=True)),
+        ('same_node_steps_up', dict(other_node=False, round_trip=False)),
+        ('other_node_steps_up', dict(other_node=True, round_trip=False)),
+        ('round_trip', dict(other_node=True, round_trip=True)),
     ]
     resolutions = [
         ('commit', dict(commit=True)),
@@ -61,6 +64,7 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
     table_config = 'key_format=S,value_format=S,leaf_page_max=4KB'
     old_value = 'old-value'
     new_value = 'new-value'
+    other_value = 'other-value'
     pad_value = 'x' * 500
     # Large enough on its own for the page holding it to be split in memory.
     big_value = 'n' * 150000
@@ -75,14 +79,17 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
     load_ts = 400
     prepare_ts = 500
     step_down_ts = 550
+    # The other node's write and step-down in a round trip.
+    other_write_ts = 560
+    other_step_down_ts = 570
     resolve_ts = 600
 
     base_config = 'cache_size=10MB,statistics=(all),precise_checkpoint=true,' + \
         'preserve_prepared=true,'
     conn_config = base_config + 'disaggregated=(role="leader")'
 
-    def read_key(self, key, read_ts):
-        session = self.conn.open_session()
+    def read_key(self, key, read_ts, conn=None):
+        session = (conn or self.conn).open_session()
         cursor = session.open_cursor(self.uri)
         session.begin_transaction('read_timestamp=' + self.timestamp_str(read_ts))
         try:
@@ -113,6 +120,29 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
             self.set_global_ts(1, ts)
         cursor.close()
         self.session.checkpoint()
+
+    # The other node holds the leader role for a while: it cannot read the prepared keys, writes a
+    # key the prepared transaction left alone, checkpoints and steps down.
+    def other_node_term(self, other, prepared_key, neighbour_key):
+        self.assertEqual(self.read_key(prepared_key, self.load_ts, other), self.old_value)
+        self.assertRaisesException(wiredtiger.WiredTigerError,
+            lambda: self.read_key(prepared_key, self.step_down_ts, other),
+            '/conflict with a prepared update/')
+
+        session = other.open_session()
+        cursor = session.open_cursor(self.uri)
+        session.begin_transaction()
+        cursor[neighbour_key] = self.other_value
+        session.commit_transaction('commit_timestamp=' + self.timestamp_str(self.other_write_ts))
+        cursor.close()
+
+        if self.planned:
+            other.set_timestamp(
+                'step_down_timestamp=' + self.timestamp_str(self.other_step_down_ts))
+        other.set_timestamp('stable_timestamp=' + self.timestamp_str(self.other_step_down_ts))
+        session.checkpoint()
+        session.close()
+        other.reconfigure('disaggregated=(role="follower")')
 
     # Read the whole filler table, which pushes everything else out of the cache.
     def scan_filler(self):
@@ -200,6 +230,21 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
         else:
             self.conn.reconfigure('disaggregated=(role="leader")')
 
+        if self.round_trip:
+            if self.with_reader:
+                self.assertEqual(list(reader), original_rows)
+                reader.reset()
+            self.other_node_term(other, keys[0], keys[1])
+
+            # The node that prepared the transaction steps up from the other node's checkpoint.
+            (meta, lsn) = self.disagg_get_checkpoint_install(other)
+            self.conn.reconfigure(f'disaggregated=(checkpoint_meta="{meta}",' +
+                f'checkpoint_lsn={lsn},role="leader")')
+            self.conn.set_timestamp(
+                'stable_timestamp=' + self.timestamp_str(self.other_step_down_ts))
+            for _ in range(self.filler_scans):
+                self.scan_filler()
+
         if self.with_reader:
             self.assertEqual(list(reader), original_rows)
             reader.reset()
@@ -212,14 +257,19 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
             self.assertEqual(prepared.rollback_transaction(f'rollback_timestamp={ts}'), 0)
         prepared.close()
 
-        resolved_value = self.new_value if self.commit else self.old_value
-        for key in (keys[0], keys[1]):
-            self.assertEqual(self.read_key(key, self.resolve_ts - 1), self.old_value)
-        self.assertEqual(self.read_key(keys[0], self.resolve_ts + 1), resolved_value)
-        self.assertEqual(self.read_key(keys[1], self.resolve_ts + 1), self.old_value)
-        self.assertEqual(self.read_key(pads[-1], self.resolve_ts - 1), self.pad_value)
-        self.assertEqual(self.read_key(pads[-1], self.resolve_ts + 1),
-            self.big_value if self.commit else self.pad_value)
+        # What each node's readers see before and after the transaction resolved.
+        def check_resolved(conn=None):
+            resolved_value = self.new_value if self.commit else self.old_value
+            neighbour_value = self.other_value if self.round_trip else self.old_value
+            self.assertEqual(self.read_key(keys[0], self.resolve_ts - 1, conn), self.old_value)
+            self.assertEqual(self.read_key(keys[0], self.resolve_ts + 1, conn), resolved_value)
+            self.assertEqual(self.read_key(keys[1], self.step_down_ts, conn), self.old_value)
+            for read_ts in (self.resolve_ts - 1, self.resolve_ts + 1):
+                self.assertEqual(self.read_key(keys[1], read_ts, conn), neighbour_value)
+            self.assertEqual(self.read_key(pads[-1], self.resolve_ts - 1, conn), self.pad_value)
+            self.assertEqual(self.read_key(pads[-1], self.resolve_ts + 1, conn),
+                self.big_value if self.commit else self.pad_value)
+        check_resolved()
 
         if self.with_reader:
             self.assertEqual(list(reader), original_rows)
@@ -228,8 +278,12 @@ class test_layered_stepdown_prepared_evict(LayeredStepdownMixin, wttest.WiredTig
             reader_session.close()
 
         # Leave a clean tree for verification at teardown.
-        if not self.other_node:
+        if not self.other_node or self.round_trip:
             self.set_global_ts(1, self.resolve_ts)
             self.session.checkpoint()
+        if self.round_trip:
+            # The other node reads the resolution from the checkpoint.
+            self.disagg_advance_checkpoint_and_wait(other)
+            check_resolved(other)
         other_session.close()
         other.close()
