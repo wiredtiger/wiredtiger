@@ -46,7 +46,7 @@ handle_general(
 }
 
 void
-run_app_assist_interrupt_test(int interrupt_on_nth_check)
+run_app_assist_interrupt_test(int interrupt_on_nth_check, bool interruptible)
 {
     eviction_interrupt_handler handler_context = {};
     handler_context.handle_general = handle_general;
@@ -78,7 +78,7 @@ run_app_assist_interrupt_test(int interrupt_on_nth_check)
         conn_impl->evict->cache_max_wait_us = 100 * WT_THOUSAND;
         session->cache_max_wait_us = 100 * WT_THOUSAND;
 
-        ret = __wti_evict_app_assist_worker(session, false, false, true, false);
+        ret = __wti_evict_app_assist_worker(session, false, false, interruptible, false);
 
         /* Restore real settings so background eviction cannot observe synthetic pressure or wait
          * limits. */
@@ -104,11 +104,16 @@ TEST_CASE("Application-assisted eviction checks for operation interruption betwe
 {
     SECTION("interruption before the first page attempt")
     {
-        run_app_assist_interrupt_test(/*interrupt_on_nth_check=*/1);
+        run_app_assist_interrupt_test(/*interrupt_on_nth_check=*/1, /*interruptible=*/true);
     }
 
     SECTION("interruption after the first page attempt")
     {
-        run_app_assist_interrupt_test(/*interrupt_on_nth_check=*/2);
+        run_app_assist_interrupt_test(/*interrupt_on_nth_check=*/2, /*interruptible=*/true);
+    }
+
+    SECTION("mandatory eviction can be interrupted")
+    {
+        run_app_assist_interrupt_test(/*interrupt_on_nth_check=*/1, /*interruptible=*/false);
     }
 }
