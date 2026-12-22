@@ -1128,3 +1128,37 @@ __wti_evict_ckpt_ts_unmoved(WT_SESSION_IMPL *session, WT_PAGE *page)
     return (checkpoint_timestamp != WT_TS_NONE &&
       page->modify->rec_pinned_stable_timestamp >= checkpoint_timestamp);
 }
+
+/*
+ * __wt_evict_multiblock_has_prepare --
+ *     Return whether the page's last reconciliation wrote it to shared storage as multiple blocks
+ *     holding a prepared update. A page whose result cannot be read counts as one.
+ */
+static WT_INLINE bool
+__wt_evict_multiblock_has_prepare(WT_SESSION_IMPL *session, WT_PAGE *page)
+{
+    WT_PAGE_MODIFY *mod;
+    uint32_t i;
+    bool has_prepare;
+
+    if (!F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) ||
+      !F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) || __wt_btree_is_outdated_disagg(session))
+        return (false);
+
+    mod = page->modify;
+
+    /*
+     * Reconciliation replaces its result under the page lock, and holds it while writing. Take the
+     * lock without tracking so these checks are not counted in the page lock statistics.
+     */
+    if (__wt_spin_trylock(session, &mod->page_lock) != 0)
+        return (true);
+
+    has_prepare = false;
+    if (mod->rec_result == WT_PM_REC_MULTIBLOCK && mod->mod_multi_entries > 1)
+        for (i = 0; i < mod->mod_multi_entries && !has_prepare; ++i)
+            has_prepare = mod->mod_multi[i].addr.ta.prepare != 0;
+    __wt_spin_unlock(session, &mod->page_lock);
+
+    return (has_prepare);
+}

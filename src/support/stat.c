@@ -115,6 +115,7 @@ static const char *const __stats_dsrc_desc[] = {
   "cache: eviction gave up due to needing to remove a record from the history store but checkpoint "
   "is running",
   "cache: eviction gave up due to no progress being made",
+  "cache: eviction gave up on a page last written as multiple blocks holding a prepared update",
   "cache: eviction server skipped the pages when prefetching",
   "cache: eviction walk pages queued that had updates",
   "cache: eviction walk pages queued that were clean",
@@ -652,6 +653,7 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CACHE_EVICTION_BLOCKED_NO_TS_CHECKPOINT_RACE_4,
   WT_STAT_DSRC_CACHE_EVICTION_BLOCKED_REMOVE_HS_RACE_WITH_CHECKPOINT,
   WT_STAT_DSRC_CACHE_EVICTION_BLOCKED_NO_PROGRESS,
+  WT_STAT_DSRC_CACHE_EVICTION_BLOCKED_MULTIBLOCK_PREPARE,
   WT_STAT_DSRC_CACHE_EVICTION_BLOCKED_PREFETCHED,
   WT_STAT_DSRC_CACHE_EVICTION_PAGES_QUEUED_UPDATES,
   WT_STAT_DSRC_CACHE_EVICTION_PAGES_QUEUED_CLEAN,
@@ -1210,6 +1212,7 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cache_eviction_blocked_no_ts_checkpoint_race_4 = 0;
     stats->cache_eviction_blocked_remove_hs_race_with_checkpoint = 0;
     stats->cache_eviction_blocked_no_progress = 0;
+    stats->cache_eviction_blocked_multiblock_prepare = 0;
     stats->cache_eviction_blocked_prefetched = 0;
     stats->cache_eviction_pages_queued_updates = 0;
     stats->cache_eviction_pages_queued_clean = 0;
@@ -1754,6 +1757,8 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->cache_eviction_blocked_remove_hs_race_with_checkpoint +=
       from->cache_eviction_blocked_remove_hs_race_with_checkpoint;
     to->cache_eviction_blocked_no_progress += from->cache_eviction_blocked_no_progress;
+    to->cache_eviction_blocked_multiblock_prepare +=
+      from->cache_eviction_blocked_multiblock_prepare;
     to->cache_eviction_blocked_prefetched += from->cache_eviction_blocked_prefetched;
     to->cache_eviction_pages_queued_updates += from->cache_eviction_pages_queued_updates;
     to->cache_eviction_pages_queued_clean += from->cache_eviction_pages_queued_clean;
@@ -2321,6 +2326,8 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
       WT_STAT_DSRC_READ(from, cache_eviction_blocked_remove_hs_race_with_checkpoint);
     to->cache_eviction_blocked_no_progress +=
       WT_STAT_DSRC_READ(from, cache_eviction_blocked_no_progress);
+    to->cache_eviction_blocked_multiblock_prepare +=
+      WT_STAT_DSRC_READ(from, cache_eviction_blocked_multiblock_prepare);
     to->cache_eviction_blocked_prefetched +=
       WT_STAT_DSRC_READ(from, cache_eviction_blocked_prefetched);
     to->cache_eviction_pages_queued_updates +=
@@ -2968,6 +2975,7 @@ static const char *const __stats_connection_desc[] = {
   "cache: eviction gave up due to needing to remove a record from the history store but checkpoint "
   "is running",
   "cache: eviction gave up due to no progress being made",
+  "cache: eviction gave up on a page last written as multiple blocks holding a prepared update",
   "cache: eviction passes of a file",
   "cache: eviction server candidate queue empty when topping up",
   "cache: eviction server candidate queue not empty when topping up",
@@ -2992,6 +3000,7 @@ static const char *const __stats_connection_desc[] = {
   "cache: eviction server skips ingest btrees in disagg",
   "cache: eviction server skips internal pages as it has an active child",
   "cache: eviction server skips metadata pages with history",
+  "cache: eviction server skips pages last written as multiple blocks holding a prepared update",
   "cache: eviction server skips pages on an outdated disaggregated read-only btree that a reader "
   "still has open",
   "cache: eviction server skips pages that are written with transactions greater than the "
@@ -4242,6 +4251,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_NO_TS_CHECKPOINT_RACE_4,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_REMOVE_HS_RACE_WITH_CHECKPOINT,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_NO_PROGRESS,
+  WT_STAT_CONN_CACHE_EVICTION_BLOCKED_MULTIBLOCK_PREPARE,
   WT_STAT_CONN_EVICTION_WALK_PASSES,
   WT_STAT_CONN_EVICTION_QUEUE_EMPTY,
   WT_STAT_CONN_EVICTION_QUEUE_NOT_EMPTY,
@@ -4263,6 +4273,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_EVICTION_SERVER_SKIP_INGEST_TREES,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_INTL_PAGE_WITH_ACTIVE_CHILD,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_METATDATA_WITH_HISTORY,
+  WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_MULTIBLOCK_PREPARE,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_STALE_DISAGG_PAGES,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_CHECKPOINT_TIMESTAMP,
   WT_STAT_CONN_EVICTION_SERVER_SKIP_PAGES_LAST_RUNNING,
@@ -5470,6 +5481,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->cache_eviction_blocked_no_ts_checkpoint_race_4 = 0;
     stats->cache_eviction_blocked_remove_hs_race_with_checkpoint = 0;
     stats->cache_eviction_blocked_no_progress = 0;
+    stats->cache_eviction_blocked_multiblock_prepare = 0;
     stats->eviction_walk_passes = 0;
     stats->eviction_queue_empty = 0;
     stats->eviction_queue_not_empty = 0;
@@ -5491,6 +5503,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->eviction_server_skip_ingest_trees = 0;
     stats->eviction_server_skip_intl_page_with_active_child = 0;
     stats->eviction_server_skip_metatdata_with_history = 0;
+    stats->eviction_server_skip_pages_multiblock_prepare = 0;
     stats->eviction_server_skip_stale_disagg_pages = 0;
     stats->eviction_server_skip_pages_checkpoint_timestamp = 0;
     stats->eviction_server_skip_pages_last_running = 0;
@@ -6664,6 +6677,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
       WT_STAT_CONN_READ(from, cache_eviction_blocked_remove_hs_race_with_checkpoint);
     to->cache_eviction_blocked_no_progress +=
       WT_STAT_CONN_READ(from, cache_eviction_blocked_no_progress);
+    to->cache_eviction_blocked_multiblock_prepare +=
+      WT_STAT_CONN_READ(from, cache_eviction_blocked_multiblock_prepare);
     to->eviction_walk_passes += WT_STAT_CONN_READ(from, eviction_walk_passes);
     to->eviction_queue_empty += WT_STAT_CONN_READ(from, eviction_queue_empty);
     to->eviction_queue_not_empty += WT_STAT_CONN_READ(from, eviction_queue_not_empty);
@@ -6702,6 +6717,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
       WT_STAT_CONN_READ(from, eviction_server_skip_intl_page_with_active_child);
     to->eviction_server_skip_metatdata_with_history +=
       WT_STAT_CONN_READ(from, eviction_server_skip_metatdata_with_history);
+    to->eviction_server_skip_pages_multiblock_prepare +=
+      WT_STAT_CONN_READ(from, eviction_server_skip_pages_multiblock_prepare);
     to->eviction_server_skip_stale_disagg_pages +=
       WT_STAT_CONN_READ(from, eviction_server_skip_stale_disagg_pages);
     to->eviction_server_skip_pages_checkpoint_timestamp +=
