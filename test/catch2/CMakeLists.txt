@@ -161,6 +161,7 @@ if(TARGET wiredtiger_palite)
         misc_tests/test_palite_victim_cache.cpp
         misc_tests/test_sweep_outdated_in_use.cpp
         truncate/test_insert_truncate_entry.cpp
+        truncate/test_follower_truncate_commit_rollback_gc.cpp
         truncate/test_truncate_write_conflict.cpp
     )
 endif()
