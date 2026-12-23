@@ -93,6 +93,8 @@ class test_layered_victim_cache01(wttest.WiredTigerTestCase):
 
         key = f'k{self.nitems // 2:06d}'
         puts_before = self.get_stat(stat.conn.disagg_victim_cache_puts)
+        cold_puts_before = self.get_stat(stat.conn.disagg_victim_cache_cold_puts)
+        cold_hits_before = self.get_stat(stat.conn.disagg_victim_cache_cold_hits)
         self.evict(uri, key)
         self.evict(uri, key)
         self.assertGreater(self.get_stat(stat.conn.disagg_victim_cache_puts), puts_before)
@@ -106,5 +108,14 @@ class test_layered_victim_cache01(wttest.WiredTigerTestCase):
         # Guard against the cold scenario silently running against a hot table.
         if self.cold:
             self.assertGreater(self.get_stat(stat.conn.disagg_block_get_cold), 0)
+            self.assertGreater(
+                self.get_stat(stat.conn.disagg_victim_cache_cold_puts), cold_puts_before)
+            self.assertGreater(
+                self.get_stat(stat.conn.disagg_victim_cache_cold_hits), cold_hits_before)
+        else:
+            self.assertEqual(
+                self.get_stat(stat.conn.disagg_victim_cache_cold_puts), cold_puts_before)
+            self.assertEqual(
+                self.get_stat(stat.conn.disagg_victim_cache_cold_hits), cold_hits_before)
 
         page_log.terminate(self.session)

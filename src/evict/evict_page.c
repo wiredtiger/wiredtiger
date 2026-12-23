@@ -439,6 +439,8 @@ __evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
 
     if (cached) {
         WT_STAT_CONN_INCR(session, disagg_victim_cache_puts);
+        if (S2BT(session)->storage_tier == WT_BTREE_STORAGE_TIER_COLD)
+            WT_STAT_CONN_INCR(session, disagg_victim_cache_cold_puts);
         if (!F_ISSET(session, WT_SESSION_INTERNAL))
             WT_STAT_CONN_INCR(session, disagg_victim_cache_app_thread_puts);
     } else
