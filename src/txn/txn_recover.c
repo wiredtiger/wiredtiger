@@ -24,11 +24,18 @@ typedef struct {
 typedef struct {
     WT_SESSION_IMPL *session;
 
-    /* Files from the metadata, sorted by file ID once the metadata has been scanned. */
+    /* Files from the metadata, the metadata file first. */
     WT_RECOVERY_FILE *files;
     size_t file_alloc; /* Allocated size of files array. */
-    u_int max_fileid;  /* Maximum file ID seen. */
-    u_int nfiles;      /* Number of files in the metadata. */
+
+    /*
+     * Open-addressed hash of file IDs, built once the metadata has been scanned. A slot holds a
+     * file's position in the files array plus one, zero if the slot is empty.
+     */
+    uint32_t *file_hash;
+    size_t file_hash_slots; /* Number of slots, a power of two. */
+    u_int max_fileid;       /* Maximum file ID seen. */
+    u_int nfiles;           /* Number of files in the metadata. */
 
     WT_LSN ckpt_lsn;     /* Start LSN for main recovery loop. */
     WT_LSN max_ckpt_lsn; /* Maximum checkpoint LSN seen. */
@@ -44,17 +51,19 @@ typedef struct {
 } WT_RECOVERY;
 
 /*
- * __recovery_file_cmp --
- *     Compare two recovery files by file ID, to sort and to search them.
+ * __recovery_file_slot --
+ *     Return the hash slot for a file ID: the slot that holds it, or the empty slot it belongs in.
  */
-static int WT_CDECL
-__recovery_file_cmp(const void *a, const void *b)
+static uint32_t *
+__recovery_file_slot(WT_RECOVERY *r, uint32_t id)
 {
-    uint32_t aid, bid;
+    size_t slot;
 
-    aid = ((const WT_RECOVERY_FILE *)a)->id;
-    bid = ((const WT_RECOVERY_FILE *)b)->id;
-    return (aid < bid ? -1 : (aid > bid ? 1 : 0));
+    for (slot = __wt_hash_city64(&id, sizeof(id));; ++slot) {
+        slot &= r->file_hash_slots - 1;
+        if (r->file_hash[slot] == 0 || r->files[r->file_hash[slot] - 1].id == id)
+            return (&r->file_hash[slot]);
+    }
 }
 
 /*
@@ -66,14 +75,13 @@ __recovery_cursor(
   WT_SESSION_IMPL *session, WT_RECOVERY *r, WT_LSN *lsnp, u_int id, bool duplicate, WT_CURSOR **cp)
 {
     WT_CURSOR *c;
-    WT_RECOVERY_FILE *file, key;
+    WT_RECOVERY_FILE *file;
+    uint32_t *slot;
     const char *cfg[] = {WT_CONFIG_BASE(session, WT_SESSION_open_cursor), "overwrite", NULL};
     bool metadata_op;
 
     c = NULL;
     file = NULL;
-    WT_CLEAR(key);
-    key.id = id;
 
     /*
      * File ids with the bit set to ignore this operation are skipped.
@@ -89,10 +97,16 @@ __recovery_cursor(
      * hot backup.
      */
     metadata_op = id == WT_METAFILE_ID;
+
+    /* Until the metadata has been scanned the metadata file is the only file. */
+    if (r->file_hash == NULL)
+        file = metadata_op && r->nfiles != 0 ? &r->files[0] : NULL;
+    else if (*(slot = __recovery_file_slot(r, id)) != 0)
+        file = &r->files[*slot - 1];
+
     if (r->metadata_only != metadata_op)
         ;
-    else if ((file = bsearch(&key, r->files, r->nfiles, sizeof(WT_RECOVERY_FILE),
-                __recovery_file_cmp)) == NULL) {
+    else if (file == NULL) {
         /* If a file is missing, output a verbose message once. */
         if (!r->missing)
             __wt_verbose(
@@ -814,6 +828,7 @@ __recovery_close_cursors(WT_RECOVERY *r)
 
     r->nfiles = 0;
     __wt_free(session, r->files);
+    __wt_free(session, r->file_hash);
     return (ret);
 }
 
@@ -978,14 +993,21 @@ __recovery_file_scan(WT_RECOVERY *r)
      */
     WT_RET(__recovery_metadata_scan_prefix(r, "file:", NULL, __recovery_setup_file));
 
-    /* Log records name files by ID. The metadata file has the lowest ID, so it stays first. */
-    __wt_qsort(r->files, r->nfiles, sizeof(WT_RECOVERY_FILE), __recovery_file_cmp);
-    for (u_int i = 1; i < r->nfiles; i++)
-        if (r->files[i].id == r->files[i - 1].id)
+    /*
+     * Log records name files by ID: hash the IDs. Twice as many slots as files keeps the probe
+     * sequences short.
+     */
+    for (r->file_hash_slots = 2; r->file_hash_slots < 2 * (size_t)r->nfiles;)
+        r->file_hash_slots *= 2;
+    WT_RET(__wt_calloc_def(r->session, r->file_hash_slots, &r->file_hash));
+    for (u_int i = 0; i < r->nfiles; i++) {
+        uint32_t *slot = __recovery_file_slot(r, r->files[i].id);
+        if (*slot != 0)
             WT_RET_PANIC(r->session, WT_PANIC,
               "metadata corruption: files %s and %s have the same file ID %u", r->files[i].uri,
-              r->files[i - 1].uri, r->files[i].id);
-    WT_ASSERT(r->session, r->files[0].id == WT_METAFILE_ID);
+              r->files[*slot - 1].uri, r->files[i].id);
+        *slot = i + 1;
+    }
 
     /*
      * Set the connection level file id tracker, as such upon creation of a new file we'll begin
