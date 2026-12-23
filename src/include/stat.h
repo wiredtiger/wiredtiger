@@ -1046,6 +1046,8 @@ struct __wt_connection_stats {
     int64_t disagg_checkpoint_storage_version;
     int64_t disagg_checkpoint_binary_version;
     int64_t disagg_checkpoint_defer;
+    int64_t disagg_victim_cache_cold_puts;
+    int64_t disagg_victim_cache_cold_hits;
     int64_t disagg_conn_reconfig;
     int64_t disagg_database_size;
     int64_t disagg_drop_refused_unpublished_data;
