@@ -179,7 +179,7 @@ __txn_insert_truncate_entry_helper(
 
     WT_ASSERT_ALWAYS(session,
       !F_ISSET_ATOMIC_32(S2C(session), WT_CONN_RECONFIGURING_STEP_UP) &&
-        !__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader),
+        !__wt_conn_is_leader(S2C(session)),
       "truncate list entries cannot be inserted during step-up or leader mode");
 
     if (TAILQ_EMPTY(&truncate_list->qh))
@@ -453,7 +453,7 @@ __wt_truncate_delete_visible_check(WT_SESSION_IMPL *session, WT_TRUNCATE_LIST *t
     bool is_found = false;
 
     /* The truncate list is only populated on followers; leaders truncate stable directly. */
-    if (__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+    if (__wt_conn_is_leader(S2C(session)))
         return (WT_NOTFOUND);
 
     /* In follower-slow truncate mode the list is empty; nothing to find. */

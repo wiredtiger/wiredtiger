@@ -866,8 +866,7 @@ __checkpoint_cleanup(void *arg)
         __wt_seconds(session, &now);
 
         /* Skip running checkpoint cleanup if we are the follower. */
-        if (__wt_conn_is_disagg(session) &&
-          !__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader))
+        if (__wt_conn_is_disagg(session) && !__wt_conn_is_leader(conn))
             continue;
 
         /*
@@ -938,8 +937,7 @@ __wt_checkpoint_cleanup_create(WT_SESSION_IMPL *session, const char *cfg[])
      * Checkpoint cleanup is leader-only work under disaggregated storage; a follower will start the
      * thread on step-up. Non-disaggregated connections always run the thread.
      */
-    if (!__wt_conn_is_disagg(session) ||
-      __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader))
+    if (!__wt_conn_is_disagg(session) || __wt_conn_is_leader(conn))
         return (__wt_checkpoint_cleanup_start(session));
     return (0);
 }

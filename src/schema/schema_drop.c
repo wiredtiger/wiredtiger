@@ -75,9 +75,7 @@ __drop_file(
      */
     WT_ERR(ret);
     if (id_found && !F_ISSET(conn, WT_CONN_IN_MEMORY) && F_ISSET_ATOMIC_32(conn, WT_CONN_READY) &&
-      (!__wt_conn_is_disagg(session) ||
-        __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader) ||
-        !WT_BTREE_ID_SHARED(id)))
+      (!__wt_conn_is_disagg(session) || __wt_conn_is_leader(conn) || !WT_BTREE_ID_SHARED(id)))
         WT_ERR(__wt_meta_track_hs_truncate(session, uri, id));
 err:
     __wt_free(session, metadata_cfg);
@@ -241,7 +239,7 @@ __drop_layered(
      * created after the step-down timestamp was set has no stable pages to trim. The schema lock
      * held here serializes the timestamp, making the relaxed loads safe.
      */
-    if (__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader)) {
+    if (__wt_conn_is_leader(S2C(session))) {
         WT_ERR_ERROR_OK(__drop_issue_trim(session, stable_uri), ENOENT, true);
         if (WT_CHECK_AND_RESET(ret, ENOENT) &&
           __wt_atomic_load_uint64_relaxed(&S2C(session)->txn_global.step_down_timestamp) ==
@@ -258,8 +256,7 @@ __drop_layered(
      * leader outside that window always has the constituent, so treat ENOENT as an error there.
      */
     WT_ERR_ERROR_OK(__wt_schema_drop(session, stable_uri, cfg, check_visibility), ENOENT, true);
-    if (WT_CHECK_AND_RESET(ret, ENOENT) &&
-      __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader) &&
+    if (WT_CHECK_AND_RESET(ret, ENOENT) && __wt_conn_is_leader(S2C(session)) &&
       __wt_atomic_load_uint64_relaxed(&S2C(session)->txn_global.step_down_timestamp) == WT_TS_NONE)
         WT_ERR_MSG(session, ENOENT,
           "stable constituent \"%s\" not found when dropping \"%s\" on leader", stable_uri, uri);

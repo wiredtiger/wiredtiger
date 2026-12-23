@@ -2658,8 +2658,7 @@ __session_checkpoint(WT_SESSION *wt_session, const char *config)
      * A follower has nothing to checkpoint: only the leader writes shared objects, and a follower
      * writes nothing local either. Succeed without doing any work.
      */
-    if (__wt_conn_is_disagg(session) &&
-      !__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+    if (__wt_conn_is_disagg(session) && !__wt_conn_is_leader(S2C(session)))
         goto done;
 
     /*

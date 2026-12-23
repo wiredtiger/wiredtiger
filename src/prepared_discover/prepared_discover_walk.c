@@ -15,8 +15,7 @@
 static WT_INLINE bool
 __prepared_discover_is_follower(WT_SESSION_IMPL *session)
 {
-    return (__wt_conn_is_disagg(session) &&
-      !__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+    return (__wt_conn_is_disagg(session) && !__wt_conn_is_leader(S2C(session)));
 }
 
 /*
