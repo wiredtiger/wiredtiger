@@ -1804,6 +1804,16 @@ __evict_reconcile(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_flags,
 }
 
 #ifdef HAVE_UNITTEST
+/*
+ * __ut_evict_page_victim_cache --
+ *     Exercise victim-cache insertion in unit tests.
+ */
+void
+__ut_evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
+{
+    __evict_page_victim_cache(session, ref);
+}
+
 const WT_PAGE_HEADER *
 __ut_evict_page_disagg_image(WT_PAGE *page)
 {
