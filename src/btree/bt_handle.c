@@ -603,8 +603,7 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
              * The layered cursor, for example, retries its operation under the follower role, which
              * opens the checkpoint view.
              */
-            if (!__wt_atomic_load_bool_acquire(&conn->layered_table_manager.leader) &&
-              WT_URI_IS_STABLE(btree->dhandle->name) &&
+            if (!__wt_conn_is_leader(conn) && WT_URI_IS_STABLE(btree->dhandle->name) &&
               __wt_dhandle_shared_btree_kind(btree->dhandle) != WT_SHARED_BTREE_CHECKPOINT &&
               !WT_IS_URI_METADATA(btree->dhandle->name) && !WT_IS_URI_HS(btree->dhandle->name)) {
                 WT_ASSERT(session, __wt_conn_is_disagg(session));

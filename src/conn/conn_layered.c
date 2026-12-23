@@ -1079,7 +1079,7 @@ __disagg_shared_metadata_op_helper(WT_SESSION_IMPL *session, const char *key, co
     const char *cfg[] = {WT_CONFIG_BASE(session, WT_SESSION_open_cursor), "overwrite", NULL};
     const char *config;
 
-    WT_ASSERT(session, __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+    WT_ASSERT(session, __wt_conn_is_leader(S2C(session)));
 
     cursor = NULL;
     config = NULL;
@@ -1448,7 +1448,7 @@ __disagg_shared_metadata_queue_log_state(WT_SESSION_IMPL *session)
       __disagg_schema_epoch_to_string(
         __wt_atomic_load_uint64_relaxed(&txn_global->step_down_disaggregated_schema_epoch),
         step_down_string, sizeof(step_down_string)),
-      __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader) ? "leader" : "follower");
+      __wt_conn_is_leader(conn) ? "leader" : "follower");
 }
 
 /*
@@ -1740,8 +1740,7 @@ __wt_disagg_btree_publish_for_eviction(WT_SESSION_IMPL *session)
     WT_ASSERT_SPINLOCK_OWNED(session, &conn->schema_lock);
 
     /* Only the leader publishes, and only outside a role transition. */
-    if (!__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader) ||
-      F_ISSET_ATOMIC_32(conn, WT_CONN_RECONFIGURING_STEP_UP) ||
+    if (!__wt_conn_is_leader(conn) || F_ISSET_ATOMIC_32(conn, WT_CONN_RECONFIGURING_STEP_UP) ||
       __wt_atomic_load_uint64_relaxed(&conn->txn_global.step_down_timestamp) != WT_TS_NONE)
         return;
 
@@ -1877,7 +1876,7 @@ __disagg_metadata_table_init(WT_SESSION_IMPL *session)
      * FIXME-WT-17040: Investigate if it's necessary to create the shared metadata table on
      * followers.
      */
-    if (!__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader)) {
+    if (!__wt_conn_is_leader(conn)) {
         WT_WITHOUT_DHANDLE(
           session, ret = __wti_conn_dhandle_outdated(session, WT_DISAGG_METADATA_URI));
         WT_ERR_MSG_CHK(
@@ -1957,8 +1956,7 @@ __disagg_abandon_checkpoint(WT_SESSION_IMPL *session)
     WT_ASSERT_SPINLOCK_OWNED(session, &conn->checkpoint_lock);
 
     /* Only the leader can abandon a checkpoint. */
-    if (disagg->npage_log == NULL ||
-      !__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader))
+    if (disagg->npage_log == NULL || !__wt_conn_is_leader(conn))
         WT_RET(EINVAL);
 
     /*
@@ -2015,8 +2013,7 @@ __disagg_begin_checkpoint(WT_SESSION_IMPL *session)
     WT_ASSERT_SPINLOCK_OWNED(session, &conn->checkpoint_lock);
 
     /* Only the leader can begin a global checkpoint. */
-    if (disagg->npage_log == NULL ||
-      !__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader))
+    if (disagg->npage_log == NULL || !__wt_conn_is_leader(conn))
         return (0);
 
     /* On fresh startup, load an empty key to key provider. */
@@ -2797,7 +2794,7 @@ __wti_disagg_conn_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
     bool leader, picked_up, was_leader;
 
     conn = S2C(session);
-    leader = was_leader = __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader);
+    leader = was_leader = __wt_conn_is_leader(conn);
     npage_log = NULL;
     last_checkpoint_lsn = WT_DISAGG_LSN_NONE;
     picked_up = false;
@@ -3366,8 +3363,7 @@ __wt_disagg_advance_checkpoint(WT_SESSION_IMPL *session, bool ckpt_success)
     WT_ASSERT_SPINLOCK_OWNED(session, &conn->checkpoint_lock);
 
     /* Only the leader can advance the global checkpoint. */
-    if (disagg->npage_log == NULL ||
-      !__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader))
+    if (disagg->npage_log == NULL || !__wt_conn_is_leader(conn))
         return (0);
 
     WT_RET(__wt_scr_alloc(session, 0, &meta));

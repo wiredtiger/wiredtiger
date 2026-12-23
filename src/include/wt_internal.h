@@ -662,6 +662,7 @@ typedef uint64_t wt_timestamp_t;
 #endif
 #include "verify_build.h"
 
+#include "connection_inline.h" /* required by evict_inline.h, txn_inline.h, btree_inline.h */
 #include "load_control_inline.h"
 #include "cache_inline.h"
 #include "../evict/evict_inline.h" /* required by misc_inline.h */
