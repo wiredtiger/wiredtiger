@@ -27,7 +27,6 @@ typedef struct {
     /* Files from the metadata, sorted by file ID once the metadata has been scanned. */
     WT_RECOVERY_FILE *files;
     size_t file_alloc; /* Allocated size of files array. */
-    u_int max_fileid;  /* Maximum file ID seen. */
     u_int nfiles;      /* Number of files in the metadata. */
 
     WT_LSN ckpt_lsn;     /* Start LSN for main recovery loop. */
@@ -95,8 +94,8 @@ __recovery_cursor(
                 __recovery_file_cmp)) == NULL) {
         /* If a file is missing, output a verbose message once. */
         if (!r->missing)
-            __wt_verbose(
-              session, WT_VERB_RECOVERY, "No file found with ID %u (max %u)", id, r->max_fileid);
+            __wt_verbose(session, WT_VERB_RECOVERY, "No file found with ID %u (max %u)", id,
+              r->files[r->nfiles - 1].id);
         r->missing = true;
     } else if (__wt_log_cmp(lsnp, &file->ckpt_lsn) >= 0) {
         /*
@@ -753,10 +752,6 @@ __recovery_setup_file(WT_RECOVERY *r, const char *uri, const char *config)
     WT_RET(__wt_config_getones(r->session, config, "id", &cval));
     fileid = (uint32_t)cval.val;
 
-    /* Track the largest file ID we have seen. */
-    if (fileid > r->max_fileid)
-        r->max_fileid = fileid;
-
     WT_RET(__wt_realloc_def(r->session, &r->file_alloc, r->nfiles + 1, &r->files));
     file = &r->files[r->nfiles];
     WT_RET(__wt_strdup(r->session, uri, &file->uri));
@@ -998,11 +993,12 @@ __recovery_file_scan(WT_RECOVERY *r)
      * other annoyances, but they're all solvable problems. We can revisit this decision after using
      * the tracked namespace file IDs for a while.
      */
-    uint32_t new_max = WT_BTREE_ID_UNNAMESPACED(r->max_fileid);
+    uint32_t max_fileid = r->files[r->nfiles - 1].id;
+    uint32_t new_max = WT_BTREE_ID_UNNAMESPACED(max_fileid);
     WT_WITH_SCHEMA_LOCK(r->session, S2C(r->session)->next_file_id = new_max);
 
     __wt_verbose_level_multi(r->session, WT_VERB_RECOVERY_ALL, WT_VERBOSE_INFO,
-      "largest file ID found in the metadata %u", r->max_fileid);
+      "largest file ID found in the metadata %u", max_fileid);
     return (0);
 }
 
