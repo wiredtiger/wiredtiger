@@ -43,7 +43,6 @@ header_mappings = {
     "compact.h": "btree",
     "conf_keys.h": "conf",
     "connection.h": "conn",
-    "connection_inline.h": "conn",
     "ctype_inline.h": "include",
     "dhandle.h": "btree",
     "dlh.h": "include",

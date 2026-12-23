@@ -3114,6 +3114,17 @@ __wt_conn_is_disagg(WT_SESSION_IMPL *session)
 }
 
 /*
+ * __wt_conn_is_leader --
+ *     Return whether the node currently has the disaggregated leader role. The acquire load pairs
+ *     with the release store that publishes a role change.
+ */
+bool
+__wt_conn_is_leader(WT_CONNECTION_IMPL *conn)
+{
+    return (__wt_atomic_load_bool_acquire(&conn->layered_table_manager.leader));
+}
+
+/*
  * __wt_disagg_has_picked_up_checkpoint --
  *     Return whether this connection is using disaggregated storage and has picked up a checkpoint.
  */
