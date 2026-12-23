@@ -214,6 +214,9 @@ provoke(eligibility_fixture &f, WTI_EVICT_VICTIM_REASON reason)
     case WTI_EVICT_VICTIM_ROOT:
         f.ref.home = nullptr;
         break;
+    case WTI_EVICT_VICTIM_WONT_NEED:
+        f.page.read_gen = WT_READGEN_WONT_NEED;
+        break;
     case WTI_EVICT_VICTIM_COLD_TIER:
         f.btree.storage_tier = WT_BTREE_STORAGE_TIER_COLD;
         break;
