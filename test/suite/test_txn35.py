@@ -43,6 +43,9 @@ class test_txn35(wttest.WiredTigerTestCase):
     max_growth_mb = 256
 
     def open_and_check_memory(self, home):
+        # Resetting peak memory needs /proc, elsewhere only open the database.
+        if not sys.platform.startswith('linux'):
+            return self.wiredtiger_open(home, self.conn_config)
         import resource
         with open('/proc/self/clear_refs', 'w') as f:
             f.write('5')    # Reset this process's peak memory.
@@ -53,9 +56,6 @@ class test_txn35(wttest.WiredTigerTestCase):
         return conn
 
     def test_recovery_large_file_id(self):
-        if not sys.platform.startswith('linux'):
-            self.skipTest('resetting peak memory needs /proc')
-
         for name in self.names:
             self.session.create('table:' + name, 'key_format=S,value_format=S')
             cursor = self.session.open_cursor('table:' + name)
@@ -71,12 +71,12 @@ class test_txn35(wttest.WiredTigerTestCase):
             shutil.copy(cursor.get_key(), 'backup')
         cursor.close()
         path = os.path.join('backup', 'WiredTiger.backup')
-        with open(path) as f:
+        with open(path, newline='') as f:
             metadata = f.read()
         metadata, changed = re.subn(r'(\nfile:%s\.wt\n[^\n]*?,id=)\d+' % self.names[1],
             r'\g<1>%d' % self.large_file_id, metadata)
         self.assertEqual(changed, 1)
-        with open(path, 'w') as f:
+        with open(path, 'w', newline='') as f:
             f.write(metadata)
 
         # Open the backup, write to every table and empty one, then copy the directory without
