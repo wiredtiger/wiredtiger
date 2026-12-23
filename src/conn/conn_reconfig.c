@@ -48,14 +48,19 @@ __conn_compat_change(WT_SESSION_IMPL *session, const char **cfg, bool reconfig,
     WT_DECL_RET;
     WT_VERSION max_compat, min_compat;
     char *value;
+    bool txn_active;
 
     conn = S2C(session);
     value = NULL;
     max_compat = min_compat = WT_NO_VERSION;
 
-    /* Only a reconfigure runs under the checkpoint lock; open is single-threaded. */
-    if (reconfig)
+    /* On reconfigure, check transaction activity only after any checkpoint has finished. */
+    if (reconfig) {
         WT_ASSERT_SPINLOCK_OWNED(session, &conn->checkpoint_lock);
+        WT_RET(__wt_txn_activity_check(session, &txn_active));
+        if (txn_active)
+            WT_RET_MSG(session, ENOTSUP, "system must be quiescent for upgrade or downgrade");
+    }
 
     /*
      * The maximum and minimum required version for existing files is only available on opening the
@@ -206,7 +211,7 @@ __wti_conn_compat_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
          */
         if (reconfig && __wt_version_eq(new_compat, conn->compat_version))
             unchg = true;
-        else {
+        else if (!reconfig) {
             /*
              * We're doing an upgrade or downgrade, check whether transactions are active.
              */
