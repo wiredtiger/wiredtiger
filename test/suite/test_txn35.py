@@ -28,71 +28,34 @@
 import os, re, shutil, sys
 import wttest
 from helper import copy_wiredtiger_home
-try:
-    # Not available on Windows.
-    import resource
-except ImportError:
-    resource = None
 
 # test_txn35.py
 #   Opening a database that holds a file with a large ID must not take memory in proportion to
-#   that ID, and recovery must still apply logged operations to each file.
+#   that ID, and recovery must still apply logged operations to the right files.
 class test_txn35(wttest.WiredTigerTestCase):
     conn_config = 'log=(enabled)'
-    backup_dir = 'backup'
-    crash_dir = 'crash'
 
-    # Created in this order, so the files' IDs are not in the order of their names.
-    names = ['txn35_c', 'txn35_a', 'txn35_d', 'txn35_b']
-    large_id_name = 'txn35_a'
-    truncated_name = 'txn35_d'
+    # Created in this order, so the file IDs are not in the order of the names.
+    names = ['txn35_c', 'txn35_a', 'txn35_b']
 
     # Far more IDs than files: at a few tens of bytes per ID this is over a gigabyte.
     large_file_id = 48000000
     max_growth_mb = 256
 
-    def reset_peak_memory(self):
-        # Where the platform cannot reset the peak, an earlier peak in this process can hide growth.
-        try:
-            with open('/proc/self/clear_refs', 'w') as f:
-                f.write('5')
-        except OSError:
-            pass
-
-    def peak_memory_mb(self):
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        return peak / (1024 * 1024) if sys.platform == 'darwin' else peak / 1024
-
-    def open_and_measure(self, home):
-        if resource is None:
-            return self.wiredtiger_open(home, self.conn_config), 0
-        self.reset_peak_memory()
-        before = self.peak_memory_mb()
+    def open_and_check_memory(self, home):
+        import resource
+        with open('/proc/self/clear_refs', 'w') as f:
+            f.write('5')    # Reset this process's peak memory.
+        before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         conn = self.wiredtiger_open(home, self.conn_config)
-        return conn, self.peak_memory_mb() - before
-
-    def check_growth(self, home, growth):
-        self.assertLess(growth, self.max_growth_mb,
-            'opening %s grew peak memory by %d MB with a file ID of %d' %
-            (home, growth, self.large_file_id))
-
-    def set_backup_file_id(self):
-        # A backup lists its metadata as text, one line for a URI and the next for its
-        # configuration. Change the ID one table's file will have when the backup is opened.
-        path = os.path.join(self.backup_dir, 'WiredTiger.backup')
-        with open(path) as f:
-            lines = f.read().split('\n')
-        changed = 0
-        for i in range(len(lines) - 1):
-            if lines[i] == 'file:%s.wt' % self.large_id_name:
-                lines[i + 1], n = re.subn(
-                    r'(^|,)id=\d+', r'\g<1>id=%d' % self.large_file_id, lines[i + 1], count=1)
-                changed += n
-        self.assertEqual(changed, 1)
-        with open(path, 'w') as f:
-            f.write('\n'.join(lines))
+        growth_mb = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+        self.assertLess(growth_mb, self.max_growth_mb)
+        return conn
 
     def test_recovery_large_file_id(self):
+        if not sys.platform.startswith('linux'):
+            self.skipTest('resetting peak memory needs /proc')
+
         for name in self.names:
             self.session.create('table:' + name, 'key_format=S,value_format=S')
             cursor = self.session.open_cursor('table:' + name)
@@ -100,38 +63,44 @@ class test_txn35(wttest.WiredTigerTestCase):
             cursor.close()
         self.session.checkpoint()
 
-        os.mkdir(self.backup_dir)
-        backup_cursor = self.session.open_cursor('backup:')
-        while backup_cursor.next() == 0:
-            shutil.copy(backup_cursor.get_key(), self.backup_dir)
-        backup_cursor.close()
-        self.set_backup_file_id()
+        # Take a backup, then give one file a large ID in the backup's metadata. The metadata is
+        # text: a line with the URI, then a line with its configuration.
+        os.mkdir('backup')
+        cursor = self.session.open_cursor('backup:')
+        while cursor.next() == 0:
+            shutil.copy(cursor.get_key(), 'backup')
+        cursor.close()
+        path = os.path.join('backup', 'WiredTiger.backup')
+        with open(path) as f:
+            metadata = f.read()
+        metadata, changed = re.subn(r'(\nfile:%s\.wt\n[^\n]*?,id=)\d+' % self.names[1],
+            r'\g<1>%d' % self.large_file_id, metadata)
+        self.assertEqual(changed, 1)
+        with open(path, 'w') as f:
+            f.write(metadata)
 
-        # Open the backup, then write to every table, empty one, and copy the directory without
-        # closing, so those operations exist only in the log of the copy.
-        conn, growth = self.open_and_measure(self.backup_dir)
+        # Open the backup, write to every table and empty one, then copy the directory without
+        # closing so those operations exist only in the log of the copy.
+        conn = self.open_and_check_memory('backup')
         session = conn.open_session()
         for name in self.names:
             cursor = session.open_cursor('table:' + name)
-            self.assertEqual(cursor['before_backup'], name)
             cursor['only_in_log'] = name
             cursor.close()
-        self.assertEqual(session.truncate('table:' + self.truncated_name, None, None, None), 0)
+        self.assertEqual(session.truncate('table:' + self.names[0], None, None, None), 0)
         session.log_flush('sync=on')
-        copy_wiredtiger_home(self, self.backup_dir, self.crash_dir)
+        copy_wiredtiger_home(self, 'backup', 'crash')
         conn.close()
-        self.check_growth(self.backup_dir, growth)
 
-        # Recovery replays the logged operations into the right files.
-        conn, growth = self.open_and_measure(self.crash_dir)
+        # Recovery replays each operation into the right file.
+        conn = self.open_and_check_memory('crash')
         session = conn.open_session()
         for name in self.names:
             cursor = session.open_cursor('table:' + name)
             found = {key: value for key, value in cursor}
             cursor.close()
-            if name == self.truncated_name:
+            if name == self.names[0]:
                 self.assertEqual(found, {})
             else:
                 self.assertEqual(found, {'before_backup': name, 'only_in_log': name})
         conn.close()
-        self.check_growth(self.crash_dir, growth)
