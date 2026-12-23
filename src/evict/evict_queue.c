@@ -187,6 +187,7 @@ __wti_evict_lru_walk(WT_SESSION_IMPL *session)
 
     /* If both queues are full and haven't been empty on recent refills, we're done. */
     if (__evict_queue_full(queue) && evict->evict_empty_score < WT_EVICT_SCORE_CUTOFF) {
+        evict->empty_walks = 0;
         WT_STAT_CONN_INCR(session, eviction_queue_not_empty);
         goto err;
     }

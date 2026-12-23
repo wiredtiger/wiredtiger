@@ -11,6 +11,51 @@
 #include "wt_internal.h"
 #include "wrappers/connection_wrapper.h"
 
+TEST_CASE("Only consecutive empty follower walks delay eviction", "[evict_walk_budget]")
+{
+    WT_EVICT evict{};
+    WTI_EVICT_QUEUE urgent{};
+    WTI_EVICT_ENTRY entry{};
+    evict.evict_urgent_queue = &urgent;
+    evict.flags = WT_EVICT_CACHE_DIRTY_HARD | WT_EVICT_CACHE_UPDATES_HARD;
+
+    for (unsigned int i = 1; i < WTI_EVICT_EMPTY_WALKS; ++i) {
+        __evict_update_empty_walks(&evict, true, true, false);
+        REQUIRE(evict.empty_walks < WTI_EVICT_EMPTY_WALKS);
+    }
+    __evict_update_empty_walks(&evict, true, true, true);
+    REQUIRE(evict.empty_walks == WTI_EVICT_EMPTY_WALKS - 1);
+    /* An urgent page does not interrupt the streak of empty ordinary walks. */
+    urgent.evict_queue = urgent.evict_current = &entry;
+    urgent.evict_candidates = 1;
+    __evict_update_empty_walks(&evict, true, true, false);
+    REQUIRE(evict.empty_walks == WTI_EVICT_EMPTY_WALKS);
+
+    __evict_update_empty_walks(&evict, true, true, true);
+    REQUIRE(evict.empty_walks == WTI_EVICT_EMPTY_WALKS);
+    __evict_update_empty_walks(&evict, true, true, false);
+    REQUIRE(evict.empty_walks > WTI_EVICT_EMPTY_WALKS);
+
+    SECTION("Productive or incomplete walk")
+    {
+        __evict_update_empty_walks(&evict, true, false, false);
+    }
+    SECTION("Interrupted after an ordinary admission")
+    {
+        __evict_update_empty_walks(&evict, true, false, true);
+    }
+    SECTION("Step up")
+    {
+        __evict_update_empty_walks(&evict, false, true, true);
+    }
+    SECTION("Total cache pressure")
+    {
+        evict.flags |= WT_EVICT_CACHE_CLEAN_HARD;
+        __evict_update_empty_walks(&evict, true, true, true);
+    }
+    REQUIRE(evict.empty_walks == 0);
+}
+
 TEST_CASE("Eviction walk budget scales with cache share", "[evict_walk_budget]")
 {
     struct {

@@ -91,6 +91,9 @@ __evict_thread_run(WT_SESSION_IMPL *session, WT_THREAD *thread)
         FLD_SET(session->lock_flags, WT_SESSION_LOCKED_PASS);
         FLD_SET(evict->walk_session->lock_flags, WT_SESSION_LOCKED_PASS);
         ret = __evict_server(session, &did_work);
+        /* Start the first empty-walk wait at the minimum, regardless of prior idle time. */
+        if (evict->empty_walks == WTI_EVICT_EMPTY_WALKS)
+            did_work = true;
         FLD_CLR(evict->walk_session->lock_flags, WT_SESSION_LOCKED_PASS);
         FLD_CLR(session->lock_flags, WT_SESSION_LOCKED_PASS);
         was_intr = __wt_atomic_load_uint32_v_relaxed(&evict->pass_intr) != 0;
@@ -654,7 +657,8 @@ __evict_pass(WT_SESSION_IMPL *session)
     eviction_needed = false;
     txn_global = &conn->txn_global;
     time_last = 0;
-    time_prev = 0; /* [-Wconditional-uninitialized] */
+    time_prev = evict->walk_progress_check;
+    evict->walk_progress_check = 0;
 
     /* Track whether pages are being evicted and progress is made. */
     eviction_progress = __wt_atomic_load_uint64_v_relaxed(&evict->eviction_progress);
@@ -663,7 +667,7 @@ __evict_pass(WT_SESSION_IMPL *session)
     /* Evict pages from the cache. */
     for (loop = 0; __wt_atomic_load_uint32_v_relaxed(&evict->pass_intr) == 0; loop++) {
         time_now = __wt_clock(session);
-        if (loop == 0)
+        if (loop == 0 && time_prev == 0)
             time_prev = time_now;
 
         /* Charge pass time every iteration: under sustained pressure the pass may not return. */
@@ -699,8 +703,10 @@ __evict_pass(WT_SESSION_IMPL *session)
         }
 
         WT_RET(__evict_update_work(session, &eviction_needed));
-        if (!eviction_needed)
+        if (!eviction_needed) {
+            evict->empty_walks = 0;
             break;
+        }
 
         __wt_verbose_debug2(session, WT_VERB_EVICTION,
           "Eviction pass with: Max: %" PRIu64 " In use: %" PRIu64 " Dirty: %" PRIu64
@@ -713,7 +719,8 @@ __evict_pass(WT_SESSION_IMPL *session)
         if (F_ISSET(evict, WT_EVICT_CACHE_ALL)) {
             WT_RET(__wti_evict_lru_walk(session));
             __evict_pass_charge(session, &time_last);
-        }
+        } else
+            evict->empty_walks = 0;
 
         /*
          * If the queue has been empty recently, keep queuing more pages to evict. If the rate of
@@ -755,6 +762,13 @@ __evict_pass(WT_SESSION_IMPL *session)
                 prev_oldest_id = oldest_id;
             }
 
+            /* Use the adaptive wait outside the pass lock, without restarting the progress timer.
+             */
+            if (evict->empty_walks >= WTI_EVICT_EMPTY_WALKS) {
+                evict->walk_progress_check = time_prev;
+                break;
+            }
+
             /*
              * Keep trying for long enough that we should be able to evict a page if the server
              * isn't interfering.
@@ -786,6 +800,8 @@ __evict_pass(WT_SESSION_IMPL *session)
             break;
         }
         __wt_atomic_decrement_if_positive(&evict->evict_aggressive_score);
+        if (evict->empty_walks >= WTI_EVICT_EMPTY_WALKS)
+            break;
         loop = 0;
         eviction_progress = __wt_atomic_load_uint64_v_relaxed(&evict->eviction_progress);
     }

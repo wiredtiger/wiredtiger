@@ -393,7 +393,8 @@ __wti_evict_walk(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, uint64_t *tre
     uint32_t dominating_flags, evict_walk_flags, evict_walk_period;
     u_int loop_count, max_entries, retries, slot, start_slot;
     u_int total_candidates;
-    bool aggressive, covered, dhandle_list_locked, resume, shutdown, try_publish, wanted;
+    bool aggressive, covered, dhandle_list_locked, interrupted, resume, shutdown, try_publish,
+      wanted;
 
     WT_TRACK_OP_INIT(session);
 
@@ -404,7 +405,7 @@ __wti_evict_walk(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, uint64_t *tre
     evict = conn->evict;
     btree = NULL;
     dhandle = NULL;
-    dhandle_list_locked = false;
+    dhandle_list_locked = interrupted = false;
     retries = 0;
 
     /*
@@ -443,6 +444,7 @@ retry:
          * give up.
          */
         if (__wt_atomic_load_uint32_v_relaxed(&evict->pass_intr) != 0) {
+            interrupted = true;
             WT_STAT_CONN_INCR(session, eviction_server_refill_end_interrupted);
             WT_ERR(EBUSY);
         }
@@ -459,8 +461,10 @@ retry:
                 time_stop = __wt_clock(session);
                 *lock_wait_nsp += WT_CLOCKDIFF_NS(time_stop, time_start);
             }
-            if (ret == EBUSY)
+            if (ret == EBUSY) {
+                interrupted = true;
                 WT_STAT_CONN_INCR(session, eviction_server_refill_end_interrupted);
+            }
             WT_ERR(ret);
             dhandle_list_locked = true;
         }
@@ -779,6 +783,10 @@ retry:
 err:
     if (dhandle_list_locked)
         __wt_readunlock(session, &conn->dhandle_lock);
+
+    __evict_update_empty_walks(evict, __evict_is_follower(session),
+      (ret == 0 || interrupted) && !shutdown && slot < max_entries && slot == queue->evict_entries,
+      interrupted);
 
     /*
      * If we didn't find any entries on a walk when we weren't interrupted, let our caller know.

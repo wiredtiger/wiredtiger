@@ -27,6 +27,7 @@
  * been unproductive for many consecutive walks.
  */
 #define WTI_EVICT_WALK_PERIOD_MAX 100 /* Ceiling on walks skipped for one tree */
+#define WTI_EVICT_EMPTY_WALKS 10      /* Empty follower walks before yielding the pass */
 
 /*
  * Cap the wait for callers that pin no transaction state: the stuck-cache escape cannot roll them
