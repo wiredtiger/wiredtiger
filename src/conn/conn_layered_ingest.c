@@ -208,8 +208,6 @@ __layered_clear_ingest_table(WT_SESSION_IMPL *session, const char *uri)
     /*
      * Clearing the ingest table is final and owned by no transaction. The session flag makes the
      * truncate write globally visible tombstones that are immediately visible to every reader.
-     *
-     * FIXME-WT-18058: Replace the whole-table clear with incremental per-page draining.
      */
     F_SET(session, WT_SESSION_NON_TRANSACTIONAL_TRUNCATE);
     /*
@@ -1094,6 +1092,8 @@ err:
 /*
  * __layered_drain_worker_run --
  *     Run function for drain workers.
+ *
+ * FIXME-WT-18058: Replace the whole-table drain with incremental per-page draining.
  */
 static int
 __layered_drain_worker_run(WT_SESSION_IMPL *session, WT_THREAD *ctx)

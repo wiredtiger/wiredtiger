@@ -66,10 +66,10 @@ class test_disagg_bug02(wttest.WiredTigerTestCase):
     def test_step_up_exceeds_cache(self):
         # One drain thread, so that the step-up handles the two tables one after the other and
         # starts the second with the cache already over its limit to trigger the eviction lock.
-        follower = self.wiredtiger_open('follower', self.extensionsConfig() +
+        conn_follower = self.wiredtiger_open('follower', self.extensionsConfig() +
             f',create,statistics=(all),cache_size={self.follower_cache_size},' +
             'disaggregated=(role="follower",drain_threads=1)')
-        follower_session = follower.open_session()
+        follower_session = conn_follower.open_session()
         for uri in self.uris:
             self.session.create(uri, 'key_format=i,value_format=S')
             follower_session.create(uri, 'key_format=i,value_format=S')
@@ -78,7 +78,7 @@ class test_disagg_bug02(wttest.WiredTigerTestCase):
         self.write(self.session, range(self.nrows), self.old_value, 1)
         self.session.checkpoint()
         (meta, checkpoint_lsn) = self.disagg_get_checkpoint_install()
-        follower.reconfigure(f'disaggregated=(checkpoint_meta="{meta}",' +
+        conn_follower.reconfigure(f'disaggregated=(checkpoint_meta="{meta}",' +
             f'checkpoint_lsn={checkpoint_lsn},last_materialized_lsn={checkpoint_lsn})')
 
         # The leader updates every third checkpointed row, a little under two thirds of the
@@ -89,22 +89,23 @@ class test_disagg_bug02(wttest.WiredTigerTestCase):
 
         # The leader steps down and the follower steps up.
         self.conn.reconfigure('disaggregated=(role="follower")')
-        follower.reconfigure('disaggregated=(role="leader")')
+        conn_follower.reconfigure('disaggregated=(role="leader")')
 
         # The step-up must have taken the cache over its limit, as that is the case under test.
-        self.assertGreater(self.get_stat(wiredtiger.stat.conn.cache_bytes_inuse, conn=follower),
+        self.assertGreater(
+            self.get_stat(wiredtiger.stat.conn.cache_bytes_inuse, conn=conn_follower),
             self.follower_cache_size)
 
         # Report everything as materialized, including pages written from now on, so that the new
         # leader can evict again and its tables can be read.
-        follower.reconfigure(f'disaggregated=(last_materialized_lsn={2**62})')
+        conn_follower.reconfigure(f'disaggregated=(last_materialized_lsn={2**62})')
 
         for uri in self.uris:
             cursor = follower_session.open_cursor(uri)
             for key in updated_keys:
                 self.assertEqual(cursor[key], self.new_value)
             cursor.close()
-        follower.close()
+        conn_follower.close()
 
 if __name__ == '__main__':
     wttest.run()
