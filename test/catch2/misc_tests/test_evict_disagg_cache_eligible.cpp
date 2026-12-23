@@ -147,13 +147,6 @@ struct eligibility_fixture {
         page.modify = &modify;
     }
 
-    /* The connection statistic the cold-tier gate updates. */
-    int64_t
-    cold_not_cached() const
-    {
-        return (conn->stats[session->stat_conn_bucket]->disagg_victim_cache_cold_not_cached);
-    }
-
     WTI_EVICT_VICTIM_REASON
     check(const WT_PAGE_HEADER **diskp)
     {
@@ -213,9 +206,6 @@ provoke(eligibility_fixture &f, WTI_EVICT_VICTIM_REASON reason)
         break;
     case WTI_EVICT_VICTIM_ROOT:
         f.ref.home = nullptr;
-        break;
-    case WTI_EVICT_VICTIM_COLD_TIER:
-        f.btree.storage_tier = WT_BTREE_STORAGE_TIER_COLD;
         break;
     case WTI_EVICT_VICTIM_ENCRYPTED:
         f.btree.kencryptor = &f.kencryptor;
@@ -347,18 +337,14 @@ TEST_CASE(
     }
 }
 
-TEST_CASE("Victim cache eligibility: rejecting a cold page is counted", "[evict][disagg_cache]")
+TEST_CASE("Victim cache eligibility: a cold page is eligible", "[evict][disagg_cache]")
 {
-    /* The rejection is only visible to an operator through this statistic. */
     eligibility_fixture f;
     f.btree.storage_tier = WT_BTREE_STORAGE_TIER_COLD;
 
-    int64_t before = f.cold_not_cached();
-
-    const WT_PAGE_HEADER *disk_image = f.dsk;
-    REQUIRE(f.check(&disk_image) == WTI_EVICT_VICTIM_COLD_TIER);
-    REQUIRE(disk_image == nullptr);
-    REQUIRE(f.cold_not_cached() == before + 1);
+    const WT_PAGE_HEADER *disk_image = nullptr;
+    REQUIRE(f.check(&disk_image) == WTI_EVICT_VICTIM_OK);
+    REQUIRE(disk_image == f.dsk);
 }
 
 TEST_CASE(
