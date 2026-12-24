@@ -1091,11 +1091,11 @@ __create_layered(WT_SESSION_IMPL *session, const char *uri, bool exclusive, cons
     char *tablecfg;
     char ts_string[WT_TS_INT_STRING_SIZE];
     const char *constituent_cfg;
-    const char *ingest_cfg[4] = {WT_CONFIG_BASE(session, table_meta), config, NULL, NULL};
+    const char *ingest_cfg[3] = {WT_CONFIG_BASE(session, table_meta), config, NULL};
     const char *ingest_uri, *stable_uri, *tablename;
     const char *layered_cfg[5] = {
       WT_CONFIG_BASE(session, layered_meta), "", config == NULL ? "" : config, NULL, NULL};
-    const char *stable_cfg[5] = {WT_CONFIG_BASE(session, table_meta), "", config, NULL, NULL};
+    const char *stable_cfg[4] = {WT_CONFIG_BASE(session, table_meta), "", config, NULL};
 
     conn = S2C(session);
 
@@ -1109,6 +1109,12 @@ __create_layered(WT_SESSION_IMPL *session, const char *uri, bool exclusive, cons
     WT_RET_NOTFOUND_OK(ret);
     if (ret == 0 && cval.val > 0)
         WT_RET_MSG(session, EINVAL, "Logging is not supported for layered.");
+
+    /* Only the ingest constituent is in-memory, the stable constituent never is. */
+    ret = __wt_config_getones(session, config, "in_memory", &cval);
+    WT_RET_NOTFOUND_OK(ret);
+    if (ret == 0 && cval.val != 0)
+        WT_RET_MSG(session, EINVAL, "In-memory is not supported for layered.");
 
     WT_RET(__wt_scr_alloc(session, 0, &disagg_config));
     WT_ERR(__wt_scr_alloc(session, 0, &ingest_uri_buf));
@@ -1155,33 +1161,16 @@ __create_layered(WT_SESSION_IMPL *session, const char *uri, bool exclusive, cons
     WT_ERR(__wt_metadata_insert(session, uri, tablecfg));
 
     /*
-     * Disable logging on the ingest table to ensure we have timestamps. Explicitly set
-     * block_manager=default so that the ingest btree is never mistakenly treated as shared.
-     */
-    ingest_cfg[2] =
-      "block_manager=default,in_memory=true,log=(enabled=false),disaggregated=(page_log=none)";
-
-    /*
      * Pass the full merged configuration string through. Otherwise file-specific metadata will be
      * stripped out.
      */
-    WT_ERR(__wt_config_merge(session, ingest_cfg, NULL, &constituent_cfg));
+    WT_ERR(__wt_layered_constituent_create_config(session, false, ingest_cfg, &constituent_cfg));
     WT_ERR(__wt_schema_create(session, ingest_uri, constituent_cfg));
     __wt_free(session, constituent_cfg);
 
     /* Build the stable constituent configuration for a later step-up. */
     stable_cfg[1] = disagg_config->data;
-
-    /*
-     * A stable constituent uses the disaggregated block manager. Persist this setting in metadata
-     * so readers can identify its base tree as shared without opening it.
-     *
-     * Disable logging on the stable table to ensure we have timestamps. Force block_manager=disagg:
-     * a legacy step-up derives a missing stable constituent from the ingest metadata, cannot
-     * recover the user's value and forces disagg, so the create-time metadata must match.
-     */
-    stable_cfg[3] = "block_manager=disagg,log=(enabled=false)";
-    WT_ERR(__wt_config_merge(session, stable_cfg, NULL, &constituent_cfg));
+    WT_ERR(__wt_layered_constituent_create_config(session, true, stable_cfg, &constituent_cfg));
 
     /*
      * A table created inside the step-down window is marked step_down_created, which sends every

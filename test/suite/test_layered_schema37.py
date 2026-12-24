@@ -96,7 +96,7 @@ class test_layered_schema37(DisaggSchemaEpochMixin, wttest.WiredTigerTestCase):
         self.assertTrue(self.follower_has_ingest_metadata(self.layered_uri))
 
         config = self.follower_metadata(self.ingest_uri)
-        for setting in (f'key_format="{self.key_format}"', f'value_format="{self.value_format}"',
+        for setting in (f'key_format={self.key_format}', f'value_format={self.value_format}',
             'in_memory=true', 'log=(enabled=false)'):
             self.assertIn(setting, config)
         with WiredTigerCursor(self.session_follow, 'file:WiredTigerShared.wt_stable') as cursor:
@@ -127,6 +127,25 @@ class test_layered_schema37(DisaggSchemaEpochMixin, wttest.WiredTigerTestCase):
 
         self.assert_ingest_open_fails('file:missing.wt_ingest')
         self.assert_ingest_open_fails('file:.wt_ingest')
+
+    # An ingest table created for a layered table that has no stable table has the settings recorded
+    # for the layered table itself.
+    def test_ingest_creation_without_stable(self):
+        self.session.create(self.uri + '_settings',
+            self.table_config() + ',app_metadata=test,write_timestamp_usage=ordered')
+        self.create_table_and_start_follower()
+
+        ingest_uri = self.ingest_uri.replace('.wt_ingest', '_settings.wt_ingest')
+        with WiredTigerCursor(self.session_follow, 'file:WiredTiger.wt') as cursor:
+            cursor.set_key(ingest_uri.replace('.wt_ingest', '.wt_stable'))
+            self.assertEqual(cursor.remove(), 0)
+
+        self.session_follow.open_cursor(ingest_uri).close()
+        config = self.follower_metadata(ingest_uri)
+        for setting in (f'key_format={self.key_format}', f'value_format={self.value_format}',
+            'app_metadata=test', 'write_timestamp_usage=ordered', 'in_memory=true'):
+            self.assertIn(setting, config)
+        self.close_follower(self.conn_follow, self.session_follow)
 
     def test_ingest_creation_mismatched_parent(self):
         self.create_table_and_start_follower()

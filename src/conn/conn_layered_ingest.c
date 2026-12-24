@@ -332,37 +332,40 @@ __layered_derive_layered_uri(WT_SESSION_IMPL *session, const char *ingest_uri, W
 
 /*
  * __layered_create_missing_ingest_table --
- *     Create a missing ingest table from its layered table's configuration, leaving an existing
+ *     Create a missing ingest table with the settings of its layered table, leaving an existing
  *     ingest table unchanged.
  */
 static int
 __layered_create_missing_ingest_table(
   WT_SESSION_IMPL *session, const char *ingest_uri, const char *layered_cfg)
 {
-    WT_CONFIG_ITEM key_format, value_format;
-    WT_DECL_ITEM(ingest_config);
     WT_DECL_RET;
+    char *stable_file_cfg;
+    const char *ingest_config, *settings[2];
 
-    WT_RET(__wt_config_getones(session, layered_cfg, "key_format", &key_format));
-    WT_RET(__wt_config_getones(session, layered_cfg, "value_format", &value_format));
+    stable_file_cfg = NULL;
+    ingest_config = NULL;
 
-    /* FIXME-WT-14728: Refactor this with __create_layered? */
-    WT_RET(__wt_scr_alloc(session, 0, &ingest_config));
-    WT_ERR(__wt_buf_fmt(session, ingest_config,
-      "key_format=\"%.*s\",value_format=\"%.*s\","
-      "in_memory=true,log=(enabled=false),"
-      "disaggregated=(page_log=none,storage_source=none)",
-      (int)key_format.len, key_format.str, (int)value_format.len, value_format.str));
+    /*
+     * The constituents of a layered table are created with the same settings, so take them from the
+     * stable table. Without one, all that is left of them is what the layered entry records.
+     */
+    WT_ERR_NOTFOUND_OK(
+      __wt_layered_constituent_file_config(session, layered_cfg, "stable", &stable_file_cfg),
+      false);
+    settings[0] = stable_file_cfg == NULL ? layered_cfg : stable_file_cfg;
+    settings[1] = NULL;
+    WT_ERR(__wt_layered_constituent_create_config(session, false, settings, &ingest_config));
 
     WT_WITH_SCHEMA_LOCK(
-      session, ret = __wt_schema_create_internal(session, ingest_uri, ingest_config->data, false));
+      session, ret = __wt_schema_create_internal(session, ingest_uri, ingest_config, false));
     WT_ERR(ret);
 
     __wt_verbose_debug2(session, WT_VERB_DISAGGREGATED_STORAGE,
       "Created missing ingest table \"%s\" from \"%s\"", ingest_uri, layered_cfg);
-
 err:
-    __wt_scr_free(session, &ingest_config);
+    __wt_free(session, ingest_config);
+    __wt_free(session, stable_file_cfg);
     return (ret);
 }
 
