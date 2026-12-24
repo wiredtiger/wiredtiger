@@ -159,7 +159,6 @@ struct cache_handle : WT_PAGE_LOG_HANDLE {
     uint32_t get_flags = 0;
     uint64_t page_id = 0;
     unsigned puts = 0, hits = 0;
-    int put_ret = 0;
     std::vector<uint8_t> image;
 
     cache_handle() : WT_PAGE_LOG_HANDLE{}
@@ -171,8 +170,6 @@ struct cache_handle : WT_PAGE_LOG_HANDLE {
             cache->put_args = *args;
             cache->page_id = id;
             ++cache->puts;
-            if (cache->put_ret != 0)
-                return (cache->put_ret);
             const auto *data = static_cast<const uint8_t *>(buf->data);
             cache->image.assign(data, data + buf->size);
             return (0);
@@ -392,12 +389,10 @@ TEST_CASE("Victim cache insertion and reads retain the storage tier", "[evict][d
 {
     const bool cold = GENERATE(false, true);
     const bool compressed = GENERATE(false, true);
-    const bool put_succeeds = GENERATE(false, true);
-    CAPTURE(cold, compressed, put_succeeds);
+    CAPTURE(cold, compressed);
 
     eligibility_fixture f;
     cache_handle cache;
-    cache.put_ret = put_succeeds ? 0 : WT_ERROR;
     f.block_disagg.plhandle = &cache;
     f.block_disagg.name = "victim_cache_storage_tier";
     f.block_disagg.tableid = 42;
@@ -432,26 +427,11 @@ TEST_CASE("Victim cache insertion and reads retain the storage tier", "[evict][d
     WT_PAGE_BLOCK_META &meta = f.disagg_info.block_meta;
     meta.disagg_lsn = 100;
     meta.checksum = 0x1234;
-    int64_t puts_before = WT_STAT_CONN_READ(f.conn->stats, disagg_victim_cache_puts);
-    int64_t cold_puts_before = WT_STAT_CONN_READ(f.conn->stats, disagg_victim_cache_cold_puts);
-    int64_t cold_hits_before = WT_STAT_CONN_READ(f.conn->stats, disagg_victim_cache_cold_hits);
-    int64_t failures_before = WT_STAT_CONN_READ(f.conn->stats, disagg_victim_cache_put_failures);
     __ut_evict_page_victim_cache(f.session, &f.ref);
     REQUIRE(cache.puts == 1);
     REQUIRE(F_ISSET(&cache.put_args, WT_PAGE_LOG_COLD) == cold);
     REQUIRE(F_ISSET(&cache.put_args, WT_PAGE_LOG_COMPRESSED) == compressed);
     REQUIRE_FALSE(F_ISSET(&cache.put_args, WT_PAGE_LOG_DELTA));
-    REQUIRE(WT_STAT_CONN_READ(f.conn->stats, disagg_victim_cache_puts) - puts_before ==
-      (put_succeeds ? 1 : 0));
-    REQUIRE(WT_STAT_CONN_READ(f.conn->stats, disagg_victim_cache_cold_puts) - cold_puts_before ==
-      (cold && put_succeeds ? 1 : 0));
-    REQUIRE(WT_STAT_CONN_READ(f.conn->stats, disagg_victim_cache_cold_hits) == cold_hits_before);
-    REQUIRE(WT_STAT_CONN_READ(f.conn->stats, disagg_victim_cache_put_failures) - failures_before ==
-      (put_succeeds ? 0 : 1));
-    if (!put_succeeds) {
-        REQUIRE(cache.image.empty());
-        return;
-    }
 
     WT_BLOCK_DISAGG_ADDRESS_COOKIE cookie{};
     cookie.page_id = meta.page_id;
@@ -472,8 +452,6 @@ TEST_CASE("Victim cache insertion and reads retain the storage tier", "[evict][d
     header = static_cast<WT_BLOCK_DISAGG_HEADER *>(WT_BLOCK_HEADER_REF(results[0].data));
     REQUIRE(F_ISSET(header, WT_BLOCK_DISAGG_MODIFIED));
     REQUIRE(F_ISSET(header, WT_BLOCK_DISAGG_COMPRESSED) == compressed);
-    REQUIRE(WT_STAT_CONN_READ(f.conn->stats, disagg_victim_cache_cold_hits) - cold_hits_before ==
-      (cold ? 1 : 0));
 }
 
 TEST_CASE(

@@ -425,8 +425,6 @@ corrupt:
     WT_STAT_CONN_INCRV(session, block_byte_read, total_size);
     if (F_ISSET(block_disagg, WT_BLOCK_DISAGG_HS))
         WT_STAT_CONN_INCRV(session, disagg_block_hs_byte_read, total_size);
-    if (from_cache && S2BT(session)->storage_tier == WT_BTREE_STORAGE_TIER_COLD)
-        WT_STAT_CONN_INCR(session, disagg_victim_cache_cold_hits);
 
 err:
     time_stop = __wt_clock(session);

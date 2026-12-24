@@ -3504,8 +3504,6 @@ static const char *const __stats_connection_desc[] = {
   "disagg: checkpoint metadata version of the most recently picked up checkpoint: 0 none",
   "disagg: checkpoint metadata version this binary writes",
   "disagg: checkpoint pick-ups deferred for active transaction snapshots",
-  "disagg: cold pages added to the victim cache",
-  "disagg: cold pages read from the victim cache",
   "disagg: connection reconfiguration",
   "disagg: database size",
   "disagg: drops refused because the table holds unpublished data",
@@ -4730,8 +4728,6 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_DISAGG_CHECKPOINT_STORAGE_VERSION,
   WT_STAT_CONN_DISAGG_CHECKPOINT_BINARY_VERSION,
   WT_STAT_CONN_DISAGG_CHECKPOINT_DEFER,
-  WT_STAT_CONN_DISAGG_VICTIM_CACHE_COLD_PUTS,
-  WT_STAT_CONN_DISAGG_VICTIM_CACHE_COLD_HITS,
   WT_STAT_CONN_DISAGG_CONN_RECONFIG,
   WT_STAT_CONN_DISAGG_DATABASE_SIZE,
   WT_STAT_CONN_DISAGG_DROP_REFUSED_UNPUBLISHED_DATA,
@@ -5961,8 +5957,6 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     /* not clearing disagg_checkpoint_storage_version */
     /* not clearing disagg_checkpoint_binary_version */
     stats->disagg_checkpoint_defer = 0;
-    stats->disagg_victim_cache_cold_puts = 0;
-    stats->disagg_victim_cache_cold_hits = 0;
     stats->disagg_conn_reconfig = 0;
     stats->disagg_database_size = 0;
     stats->disagg_drop_refused_unpublished_data = 0;
@@ -7318,8 +7312,6 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->disagg_checkpoint_binary_version +=
       WT_STAT_CONN_READ(from, disagg_checkpoint_binary_version);
     to->disagg_checkpoint_defer += WT_STAT_CONN_READ(from, disagg_checkpoint_defer);
-    to->disagg_victim_cache_cold_puts += WT_STAT_CONN_READ(from, disagg_victim_cache_cold_puts);
-    to->disagg_victim_cache_cold_hits += WT_STAT_CONN_READ(from, disagg_victim_cache_cold_hits);
     to->disagg_conn_reconfig += WT_STAT_CONN_READ(from, disagg_conn_reconfig);
     to->disagg_database_size += WT_STAT_CONN_READ(from, disagg_database_size);
     to->disagg_drop_refused_unpublished_data +=

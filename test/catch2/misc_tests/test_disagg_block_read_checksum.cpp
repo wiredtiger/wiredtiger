@@ -551,53 +551,6 @@ TEST_CASE_METHOD(read_checksum_fixture, "disagg block read: checksum validation"
     }
 }
 
-TEST_CASE_METHOD(read_checksum_fixture, "disagg block read: cold victim-cache hit statistics",
-  "[block_disagg][disagg_cache]")
-{
-    const bool cold = GENERATE(false, true);
-    CAPTURE(cold);
-    btree.storage_tier = cold ? WT_BTREE_STORAGE_TIER_COLD : WT_BTREE_STORAGE_TIER_NONE;
-    int64_t before = WT_STAT_CONN_READ(conn->stats, disagg_victim_cache_cold_hits);
-
-    SECTION("a page-service base image is not a cache hit")
-    {
-        uint32_t checksum = build_chain(blocks, 0, WT_BLOCK_DISAGG_DATA_CKSUM);
-        REQUIRE(read_multiple(checksum) == 0);
-        CHECK(WT_STAT_CONN_READ(conn->stats, disagg_victim_cache_cold_hits) == before);
-    }
-    SECTION("a page-service delta chain is not a cache hit")
-    {
-        uint32_t checksum = build_chain(blocks, 3, WT_BLOCK_DISAGG_DATA_CKSUM);
-        REQUIRE(read_multiple(checksum) == 0);
-        CHECK(WT_STAT_CONN_READ(conn->stats, disagg_victim_cache_cold_hits) == before);
-    }
-    SECTION("a cached image counts once regardless of its underlying delta count")
-    {
-        const uint32_t checksum = 0xabcd1234;
-        blocks = {make_offline_modified_page(checksum)};
-        page_log.delta_count = 3;
-        REQUIRE(read_multiple(checksum, 4096) == 0);
-        CHECK(WT_STAT_CONN_READ(conn->stats, disagg_victim_cache_cold_hits) - before ==
-          (cold ? 1 : 0));
-    }
-    SECTION("a corrupt cached image is not counted")
-    {
-        const uint32_t checksum = 0xabcd1234;
-        blocks = {make_offline_modified_page(checksum)};
-        blocks[0].corrupt_body(300);
-        REQUIRE(read_multiple(checksum, 4096) == WT_ERROR);
-        CHECK(WT_STAT_CONN_READ(conn->stats, disagg_victim_cache_cold_hits) == before);
-    }
-    SECTION("a failed page-log read is not counted")
-    {
-        plhandle.plh_get = [](WT_PAGE_LOG_HANDLE *, WT_SESSION *, uint64_t, uint64_t,
-                            WT_PAGE_LOG_GET_ARGS *, WT_ITEM *, uint32_t *) { return (WT_ERROR); };
-        uint32_t checksum = build_chain(blocks, 0, WT_BLOCK_DISAGG_DATA_CKSUM);
-        REQUIRE(read_multiple(checksum) == WT_ERROR);
-        CHECK(WT_STAT_CONN_READ(conn->stats, disagg_victim_cache_cold_hits) == before);
-    }
-}
-
 /*
  * The remaining header checks sit behind the checksum, so they are only reachable once a block has
  * verified.
