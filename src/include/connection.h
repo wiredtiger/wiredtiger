@@ -113,11 +113,30 @@ struct __wt_background_compact {
 };
 
 /*
+ * WT_LAYERED_TABLE_MAP_ENTRY --
+ *     A constituent btree ID and its layered table handle. A checkpoint btree shares the ID of its
+ *     live btree, so the entry counts the btree structures with that ID.
+ */
+struct __wt_layered_table_map_entry {
+    LIST_ENTRY(__wt_layered_table_map_entry) q;
+
+    WT_DATA_HANDLE *layered_dhandle; /* Layered table handle */
+    uint32_t btree_id;               /* Constituent btree ID */
+    uint32_t ref_count;              /* Btree structures with this ID */
+};
+
+#define WT_LAYERED_TABLE_MAP_BUCKETS 1024
+
+/*
  * WT_LAYERED_TABLE_MANAGER --
  *      Structure containing information related to running the layered table manager.
  */
 struct __wt_layered_table_manager {
     wt_shared bool leader; /* The node's disaggregated role, written on role reconfigure */
+
+    /* Btree ID to layered table map. */
+    LIST_HEAD(__wt_layered_table_map_hash, __wt_layered_table_map_entry) * map;
+    WT_SPINLOCK *map_locks;
 };
 
 /*

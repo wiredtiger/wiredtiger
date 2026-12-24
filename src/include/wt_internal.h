@@ -309,6 +309,8 @@ struct __wt_layered_table;
 typedef struct __wt_layered_table WT_LAYERED_TABLE;
 struct __wt_layered_table_manager;
 typedef struct __wt_layered_table_manager WT_LAYERED_TABLE_MANAGER;
+struct __wt_layered_table_map_entry;
+typedef struct __wt_layered_table_map_entry WT_LAYERED_TABLE_MAP_ENTRY;
 struct __wt_live_restore_fh_meta;
 typedef struct __wt_live_restore_fh_meta WT_LIVE_RESTORE_FH_META;
 struct __wt_log_manager;
