@@ -703,8 +703,7 @@ __debug_hs_cursor(WT_DBG *ds, WT_CURSOR *hs_cursor)
     WT_CURSOR_BTREE *cbt;
     WT_SESSION_IMPL *session;
     WT_TIME_WINDOW tw;
-    uint64_t hs_counter, hs_upd_type;
-    uint32_t hs_btree_id;
+    uint64_t hs_btree_id, hs_counter, hs_upd_type;
     char time_string[WT_TIME_STRING_SIZE];
 
     cbt = __wt_curhs_get_cbt(hs_cursor);
@@ -758,7 +757,7 @@ __debug_hs_key(WT_DBG *ds)
     WT_BTREE *btree;
     WT_DECL_RET;
     WT_SESSION_IMPL *session;
-    uint32_t hs_btree_id;
+    uint64_t hs_btree_id;
 
     session = ds->session;
     btree = S2BT(session);

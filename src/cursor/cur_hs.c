@@ -463,8 +463,8 @@ __curhs_set_key(WT_CURSOR *cursor, ...)
     WT_ITEM *datastore_key;
     WT_SESSION_IMPL *session;
     wt_timestamp_t start_ts;
-    uint64_t counter;
-    uint32_t arg_count, btree_id;
+    uint64_t btree_id, counter;
+    uint32_t arg_count;
     va_list ap;
 
     hs_cursor = (WT_CURSOR_HS *)cursor;
@@ -485,7 +485,7 @@ __curhs_set_key(WT_CURSOR *cursor, ...)
      * entries belonging to a given btree, it sets the start key to btree ID and the end key to
      * btree ID + 1.
      */
-    btree_id = va_arg(ap, uint32_t);
+    btree_id = va_arg(ap, uint64_t);
     WT_ASSERT(session, hs_cursor->btree_id == btree_id || hs_cursor->btree_id + 1 == btree_id);
     hs_cursor->btree_id = btree_id;
     F_SET(hs_cursor, WT_HS_CUR_BTREE_ID_SET);
@@ -535,8 +535,7 @@ __curhs_prev_visible(WT_SESSION_IMPL *session, WT_CURSOR_HS *hs_cursor)
     WT_DECL_ITEM(datastore_key);
     WT_DECL_RET;
     wt_timestamp_t start_ts;
-    uint64_t counter;
-    uint32_t btree_id;
+    uint64_t btree_id, counter;
     int cmp;
 
     file_cursor = hs_cursor->file_cursor;
@@ -638,8 +637,7 @@ __curhs_next_visible(WT_SESSION_IMPL *session, WT_CURSOR_HS *hs_cursor)
     WT_DECL_ITEM(datastore_key);
     WT_DECL_RET;
     wt_timestamp_t start_ts;
-    uint64_t counter;
-    uint32_t btree_id;
+    uint64_t btree_id, counter;
     int cmp;
 
     file_cursor = hs_cursor->file_cursor;
@@ -814,8 +812,7 @@ __curhs_search_near(WT_CURSOR *cursor, int *exactp)
     WT_DECL_RET;
     WT_SESSION_IMPL *session;
     wt_timestamp_t start_ts;
-    uint64_t counter;
-    uint32_t btree_id;
+    uint64_t btree_id, counter;
     int cmp, exact;
 
     hs_cursor = (WT_CURSOR_HS *)cursor;
@@ -1390,7 +1387,7 @@ __wt_curhs_next_hs_id(WT_SESSION_IMPL *session, uint32_t hs_id, uint32_t *next_h
  *     Get the HS ID that corresponds to the given btree ID.
  */
 static uint32_t
-__curhs_btree_id_to_hs_id(WT_SESSION_IMPL *session, uint32_t btree_id)
+__curhs_btree_id_to_hs_id(WT_SESSION_IMPL *session, uint64_t btree_id)
 {
     WT_ASSERT(session, btree_id != 0);
 
@@ -1413,7 +1410,7 @@ __curhs_btree_id_to_hs_id(WT_SESSION_IMPL *session, uint32_t btree_id)
  * __wt_curhs_get_btree_id --
  *     Get the HS cursor's btree ID.
  */
-uint32_t
+uint64_t
 __wt_curhs_get_btree_id(WT_SESSION_IMPL *session, WT_CURSOR *cursor)
 {
     WT_CURSOR_HS *hs_cursor;
@@ -1429,7 +1426,7 @@ __wt_curhs_get_btree_id(WT_SESSION_IMPL *session, WT_CURSOR *cursor)
  *     Change the HS cursor's btree ID, after first checking that the change is compatible.
  */
 int
-__wt_curhs_set_btree_id(WT_SESSION_IMPL *session, WT_CURSOR *cursor, uint32_t btree_id)
+__wt_curhs_set_btree_id(WT_SESSION_IMPL *session, WT_CURSOR *cursor, uint64_t btree_id)
 {
     WT_CURSOR_HS *hs_cursor;
     uint32_t hs_id;
@@ -1451,7 +1448,7 @@ __wt_curhs_set_btree_id(WT_SESSION_IMPL *session, WT_CURSOR *cursor, uint32_t bt
  *     Initialize a history store cursor.
  */
 int
-__wt_curhs_open(WT_SESSION_IMPL *session, uint32_t btree_id, const char *checkpoint_name,
+__wt_curhs_open(WT_SESSION_IMPL *session, uint64_t btree_id, const char *checkpoint_name,
   WT_CURSOR *owner, WT_CURSOR **cursorp)
 {
     uint32_t hs_id;
@@ -1467,7 +1464,7 @@ __wt_curhs_open(WT_SESSION_IMPL *session, uint32_t btree_id, const char *checkpo
  *     it.
  */
 int
-__wt_curhs_open_ext(WT_SESSION_IMPL *session, uint32_t hs_id, uint32_t btree_id,
+__wt_curhs_open_ext(WT_SESSION_IMPL *session, uint32_t hs_id, uint64_t btree_id,
   const char *checkpoint_name, WT_CURSOR *owner, WT_CURSOR **cursorp)
 {
     WT_CURSOR_STATIC_INIT(iface, __wt_cursor_get_key, /* get-key */

@@ -61,7 +61,7 @@ __txn_op_log_row_key_check(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *cbt)
  */
 static int
 __txn_op_log(
-  WT_SESSION_IMPL *session, WT_ITEM *logrec, WT_TXN_OP *op, WT_CURSOR_BTREE *cbt, uint32_t fileid)
+  WT_SESSION_IMPL *session, WT_ITEM *logrec, WT_TXN_OP *op, WT_CURSOR_BTREE *cbt, uint64_t fileid)
 {
     WT_CURSOR *cursor;
     WT_ITEM value;
@@ -262,7 +262,7 @@ __wt_txn_log_op(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *cbt)
     WT_ITEM *logrec;
     WT_TXN *txn;
     WT_TXN_OP *op;
-    uint32_t fileid;
+    uint64_t fileid;
 
     conn = S2C(session);
     txn = session->txn;
@@ -281,7 +281,7 @@ __wt_txn_log_op(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *cbt)
      */
     if (!F_ISSET(S2BT(session), WT_BTREE_LOGGED) &&
       FLD_ISSET(conn->debug.flags, WT_CONN_DEBUG_TABLE_LOGGING))
-        FLD_SET(fileid, WT_LOGOP_IGNORE);
+        fileid |= WT_LOG_FILE_ID_IGNORE;
 
     WT_RET(__txn_logrec_init(session));
     logrec = txn->txn_log.logrec;
@@ -348,7 +348,7 @@ __txn_log_file_sync(WT_SESSION_IMPL *session, uint32_t flags, WT_LSN *lsnp)
     btree = S2BT(session);
     rectype = WT_LOGREC_FILE_SYNC;
     start = LF_ISSET(WT_TXN_LOG_CKPT_START) ? 1 : 0;
-    fmt = WT_UNCHECKED_STRING(III);
+    fmt = WT_UNCHECKED_STRING(IQI);
     need_sync = LF_ISSET(WT_TXN_LOG_CKPT_SYNC);
 
     WT_RET(__wt_struct_size(session, &header_size, fmt, rectype, btree->id, start));
@@ -693,8 +693,8 @@ __txn_printlog(WT_SESSION_IMPL *session, WT_ITEM *rawrec, WT_LSN *lsnp, WT_LSN *
     WT_DECL_RET;
     WT_LOG_RECORD *logrec;
     WT_TXN_PRINTLOG_ARGS *args;
-    uint64_t txnid;
-    uint32_t fileid, lsnfile, lsnoffset, rectype;
+    uint64_t fileid, txnid;
+    uint32_t lsnfile, lsnoffset, rectype;
     int32_t start;
     const uint8_t *end, *p;
     char lsn_str[WT_MAX_LSN_STRING];
@@ -752,9 +752,9 @@ __txn_printlog(WT_SESSION_IMPL *session, WT_ITEM *rawrec, WT_LSN *lsnp, WT_LSN *
 
     case WT_LOGREC_FILE_SYNC:
         WT_ERR(__wt_struct_unpack(
-          session, p, WT_PTRDIFF(end, p), WT_UNCHECKED_STRING(Ii), &fileid, &start));
+          session, p, WT_PTRDIFF(end, p), WT_UNCHECKED_STRING(Qi), &fileid, &start));
         WT_ERR(__wt_fprintf(session, args->fs, "    \"type\" : \"file_sync\",\n"));
-        WT_ERR(__wt_fprintf(session, args->fs, "    \"fileid\" : %" PRIu32 ",\n", fileid));
+        WT_ERR(__wt_fprintf(session, args->fs, "    \"fileid\" : %" PRIu64 ",\n", fileid));
         WT_ERR(__wt_fprintf(session, args->fs, "    \"start\" : %" PRId32 "\n", start));
         break;
 

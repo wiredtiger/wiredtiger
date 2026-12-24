@@ -38,8 +38,8 @@ FieldType.Add('recno',
 FieldType.Add('uint32_t',
     'uint32_t', 'I', '%" PRIu32 "', 'arg', [ '' ], False, False),
 # The fileid may have the high bit set. Print in both decimal and hex.
-FieldType.Add('uint32_id',
-    'uint32_t', 'I', [ '%" PRIu32 "', '\\"0x%" PRIx32 "\\"' ], 'arg', [ '', '' ], True, False),
+FieldType.Add('uint64_id',
+    'uint64_t', 'Q', [ '%" PRIu64 "', '\\"0x%" PRIx64 "\\"' ], 'arg', [ '', '' ], True, False),
 FieldType.Add('uint64_t',
     'uint64_t', 'Q', '%" PRIu64 "', 'arg', [ '' ], False, False),
 FieldType.Add('wt_timestamp_t',
@@ -167,7 +167,7 @@ def rec_pack_fmt(r):
 # to be the metadata.
 def check_redact(optype):
     for f in optype.fields:
-        if f.typename == 'uint32_id':
+        if f.typename == 'uint64_id':
             redact_str = '    if (!FLD_ISSET(args->flags, WT_TXN_PRINTLOG_UNREDACT) && '
             redact_str += '%s != WT_METAFILE_ID)\n' % (f.fieldname)
             redact_str += '        return(__wt_fprintf(session, args->fs, " REDACTED"));\n'

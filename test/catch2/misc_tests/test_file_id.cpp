@@ -29,7 +29,7 @@ private:
     std::shared_ptr<mock_session> _mock{mock_session::build_test_mock_session()};
 
 protected:
-    static constexpr uint32_t max_file_id = UINT32_MAX >> WT_BTREE_ID_NAMESPACE_BITS;
+    static constexpr uint64_t max_file_id = uint64_t{INT64_MAX} >> WT_BTREE_ID_NAMESPACE_BITS;
     WT_SESSION_IMPL *session{_mock->get_wt_session_impl()};
     WT_CONNECTION_IMPL *connection{_mock->get_mock_connection()->get_wt_connection_impl()};
 };
@@ -44,7 +44,7 @@ SCENARIO_METHOD(file_id_fixture, "File IDs: allocation increments the counter", 
 
         WHEN("allocating a file ID")
         {
-            uint32_t file_id = 0;
+            uint64_t file_id = 0;
             const auto result = __wt_generate_file_id(session, "file:test.wt", false, &file_id);
 
             THEN("the return code is zero")
@@ -68,7 +68,7 @@ SCENARIO_METHOD(file_id_fixture, "File IDs: allocation rejects overflow", "[file
 
         WHEN("allocating a file ID")
         {
-            uint32_t file_id = 0;
+            uint64_t file_id = 0;
             const auto result = __wt_generate_file_id(session, "file:test.wt", false, &file_id);
 
             THEN("the return code is zero")
@@ -89,14 +89,14 @@ SCENARIO_METHOD(file_id_fixture, "File IDs: allocation rejects overflow", "[file
     GIVEN("a connection whose file ID counter is at or beyond the namespace boundary")
     {
         const auto next_file_ids = {max_file_id, max_file_id + 1};
-        const auto next_file_id = GENERATE_COPY(values<uint32_t>(next_file_ids));
+        const auto next_file_id = GENERATE_COPY(values<uint64_t>(next_file_ids));
 
         CAPTURE(next_file_id);
         connection->next_file_id = next_file_id;
 
         WHEN("allocating a file ID")
         {
-            uint32_t file_id = UINT32_MAX;
+            uint64_t file_id = UINT64_MAX;
             const auto result = __wt_generate_file_id(session, "file:test.wt", false, &file_id);
 
             THEN("the return code is WT_ERROR")

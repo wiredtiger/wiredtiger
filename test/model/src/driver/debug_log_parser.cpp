@@ -176,8 +176,7 @@ from_debug_log(
   WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end, debug_log_parser::col_put &out)
 {
     int ret;
-    uint32_t fileid;
-    uint64_t recno;
+    uint64_t fileid, recno;
     WT_ITEM value;
 
     if ((ret = __wt_logop_col_put_unpack(session, pp, end, &fileid, &recno, &value)) != 0)
@@ -198,8 +197,7 @@ from_debug_log(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
   debug_log_parser::col_remove &out)
 {
     int ret;
-    uint32_t fileid;
-    uint64_t recno;
+    uint64_t fileid, recno;
 
     if ((ret = __wt_logop_col_remove_unpack(session, pp, end, &fileid, &recno)) != 0)
         return ret;
@@ -218,8 +216,7 @@ from_debug_log(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
   debug_log_parser::col_truncate &out)
 {
     int ret;
-    uint32_t fileid;
-    uint64_t start, stop;
+    uint64_t fileid, start, stop;
 
     if ((ret = __wt_logop_col_truncate_unpack(session, pp, end, &fileid, &start, &stop)) != 0)
         return ret;
@@ -277,7 +274,7 @@ from_debug_log(
   WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end, debug_log_parser::row_put &out)
 {
     int ret;
-    uint32_t fileid;
+    uint64_t fileid;
     WT_ITEM key;
     WT_ITEM value;
 
@@ -299,7 +296,7 @@ from_debug_log(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
   debug_log_parser::row_remove &out)
 {
     int ret;
-    uint32_t fileid;
+    uint64_t fileid;
     WT_ITEM key;
 
     if ((ret = __wt_logop_row_remove_unpack(session, pp, end, &fileid, &key)) != 0)
@@ -319,7 +316,7 @@ from_debug_log(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
   debug_log_parser::row_truncate &out)
 {
     int ret;
-    uint32_t fileid;
+    uint64_t fileid;
     WT_ITEM start, stop;
     uint32_t mode;
 
@@ -368,8 +365,7 @@ from_debug_log(WT_SESSION_IMPL *session, const uint8_t **pp, const uint8_t *end,
 kv_table_ptr
 debug_log_parser::table_by_fileid(uint64_t fileid)
 {
-    /* Remove the WT_LOGOP_IGNORE bit from the file ID. */
-    uint64_t id = fileid & (WT_LOGOP_IGNORE - 1);
+    uint64_t id = fileid & ~WT_LOG_FILE_ID_IGNORE;
     auto table_itr = _fileid_to_table.find(id);
     if (table_itr == _fileid_to_table.end())
         throw model_exception("Unknown file ID: " + std::to_string(id));

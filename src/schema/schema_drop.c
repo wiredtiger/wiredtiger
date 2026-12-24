@@ -25,7 +25,7 @@ __drop_file(
     const char *filename;
     char *metadata_cfg = NULL;
     bool id_found, remove_files;
-    uint32_t id = 0;
+    uint64_t id = 0;
 
     conn = S2C(session);
 
@@ -50,7 +50,7 @@ __drop_file(
     id_found = __wt_metadata_search(session, uri, &metadata_cfg) == 0 &&
       __wt_config_getones(session, metadata_cfg, "id", &cval) == 0;
     if (id_found)
-        id = (uint32_t)cval.val;
+        id = (uint64_t)cval.val;
 
     /* Remove the metadata entry (ignore missing items). */
     WT_TRET(__wt_metadata_remove(session, uri));
@@ -140,7 +140,7 @@ __drop_issue_trim(WT_SESSION_IMPL *session, const char *uri)
     WT_CONFIG_ITEM cval;
     WT_DECL_RET;
     WT_PAGE_LOG *page_log;
-    uint32_t btree_id;
+    uint64_t btree_id;
     char *config;
     const char *cfg[2];
 
@@ -167,7 +167,7 @@ __drop_issue_trim(WT_SESSION_IMPL *session, const char *uri)
     cfg[1] = NULL;
 
     WT_ERR(__wt_config_getones(session, config, "id", &cval));
-    btree_id = (uint32_t)cval.val;
+    btree_id = (uint64_t)cval.val;
     WT_ERR(__wt_schema_page_log_from_config(session, cfg, &page_log));
 
     /* If the btree was already opened, the configuration we just got must agree. */

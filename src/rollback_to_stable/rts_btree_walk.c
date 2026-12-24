@@ -318,8 +318,7 @@ __wti_rts_btree_walk_btree_apply(
     WT_DECL_RET;
     wt_timestamp_t max_durable_ts, newest_start_durable_ts, newest_stop_durable_ts;
     size_t addr_size;
-    uint64_t rollback_txnid, write_gen;
-    uint32_t btree_id;
+    uint64_t btree_id, rollback_txnid, write_gen;
     char ts_string[2][WT_TS_INT_STRING_SIZE];
     bool file_skipped, has_txn_updates_gt_than_ckpt_snap, modified, prepared_updates;
 
@@ -466,7 +465,7 @@ __wti_rts_btree_walk_btree_apply(
     if ((file_skipped && !modified) && max_durable_ts == WT_TS_NONE &&
       !F_ISSET(S2C(session), WT_CONN_IN_MEMORY)) {
         WT_RET(__wt_config_getones(session, config, "id", &cval));
-        btree_id = (uint32_t)cval.val;
+        btree_id = (uint64_t)cval.val;
         WT_RET(__wti_rts_history_btree_hs_truncate(session, btree_id));
     }
 
