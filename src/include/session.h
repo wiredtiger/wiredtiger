@@ -372,6 +372,8 @@ struct __wt_session_impl {
 
     /* Hashed handle reference list array */
     TAILQ_HEAD(__dhandles_hash, __wt_data_handle_cache) * dhhash;
+    uint64_t dhhash_count; /* Handles in the hashed handle list */
+    uint64_t dhhash_size;  /* Buckets in the hashed handle list */
 
 /* Generations manager */
 #define WT_GEN_CHECKPOINT 0        /* Checkpoint generation */

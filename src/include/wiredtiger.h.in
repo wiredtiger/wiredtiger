@@ -3461,8 +3461,9 @@ struct __wt_connection {
  * buckets, configure the number of hash buckets for most system hash arrays., an integer between \c
  * 64 and \c 65536; default \c 512.}
  * @config{&nbsp;&nbsp;&nbsp;&nbsp;dhandle_buckets, configure the
- * number of hash buckets for hash arrays relating to data handles., an integer between \c 64 and \c
- * 65536; default \c 512.}
+ * number of hash buckets for hash arrays relating to data handles.  The arrays start with this
+ * number of buckets and grow as more data handles are open or cached., an integer between \c 64 and
+ * \c 65536; default \c 512.}
  * @config{ ),,}
  * @config{heuristic_controls = (, control the behavior of various optimizations.  This is primarily
  * used as a mechanism for rolling out changes to internal heuristics while providing a mechanism
