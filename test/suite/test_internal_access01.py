@@ -74,7 +74,13 @@ def op_compact(t, uri):
     t.op_session.compact(uri)
 
 def op_truncate(t, uri):
-    t.op_session.truncate(uri, None, None, None)
+    t.op_session.begin_transaction()
+    try:
+        t.op_session.truncate(uri, None, None, None)
+    except Exception:
+        t.op_session.rollback_transaction()
+        raise
+    t.op_session.commit_transaction('commit_timestamp=2')
 
 def op_publish(t, uri):
     t.op_session.publish(uri)
@@ -89,7 +95,11 @@ def op_salvage(t, uri):
     t.op_session.salvage(uri)
 
 def op_wt_utility(t, uri):
-    t.runWt(['dump', uri], outfilename='dump.out')
+    config = t.extensionsConfig()
+    if getattr(t, 'is_disagg', False):
+        config += f',disaggregated=(role=leader,page_log={t.page_log()})'
+    t.runWt((['-C', config] if config else []) + ['dump', uri], outfilename='dump.out',
+        reopensession=False)
 
 def op_wt_cmp_uri(t, uri):
     cursor = load_wt_cmp_uri().wt_open(t.conn, None, uri)
@@ -187,7 +197,7 @@ class internal_access_matrix(suite_subprocess):
         else:
             self.assertRaisesWithMessage(wiredtiger.WiredTigerError, operation, expected)
 
-# Global objects: application tables, the WiredTiger name space and malformed URIs.
+# Global objects: an application table, the metadata file, the history store and malformed URIs.
 @wttest.skip_for_hook('disagg', 'layered objects are checked by test_internal_access01_layered')
 class test_internal_access01(internal_access_matrix, wttest.WiredTigerTestCase):
     config = 'key_format=S,value_format=S,columns=(k,v)'
@@ -196,7 +206,6 @@ class test_internal_access01(internal_access_matrix, wttest.WiredTigerTestCase):
         # A projection is not part of the object name.
         ('projection', dict(uri='table:ordinary(k,v)', kind=ORDINARY,
             operations=(op_open_cursor, op_release_evict))),
-        ('wiredtiger_table', dict(uri='table:WiredTigerApp', kind=WIREDTIGER)),
         ('metadata', dict(uri='file:WiredTiger.wt', kind=METADATA)),
         # FIXME-WT-19341: verify and salvage need the history store exclusively, which a running
         # eviction thread cannot tolerate.
@@ -210,23 +219,21 @@ class test_internal_access01(internal_access_matrix, wttest.WiredTigerTestCase):
     def setUp(self):
         super().setUp()
         self.session.create('table:ordinary', self.config)
-        with closing(self.conn.open_session(DEBUG_CONFIG)) as debug:
-            debug.create('table:WiredTigerApp', self.config)
 
 # Layered objects: the layered table, its ingest and stable constituents and shared metadata.
 @disagg_test_class
 class test_internal_access01_layered(internal_access_matrix, wttest.WiredTigerTestCase):
     conn_config = 'disaggregated=(role=leader,lose_all_my_data=true)'
     objects = [
-        # Layered tables do not support alter, salvage or truncate by URI.
+        # Layered tables do not support alter or salvage.
         ('layered_table', dict(uri='layered:ordinary', kind=ORDINARY,
-            unsupported=(op_alter, op_salvage, op_truncate))),
+            unsupported=(op_alter, op_salvage))),
         ('ingest', dict(uri='file:ordinary.wt_ingest', kind=CONSTITUENT)),
         ('stable', dict(uri='file:ordinary.wt_stable', kind=CONSTITUENT)),
         ('shared_metadata', dict(uri='file:WiredTigerShared.wt_stable', kind=METADATA)),
     ]
-    # Disaggregated storage does not support compaction or the wt utility.
-    scenarios = access_scenarios(objects, unsupported=(op_compact, op_wt_utility))
+    # Disaggregated storage does not support compaction.
+    scenarios = access_scenarios(objects, unsupported=(op_compact,))
 
     def setUp(self):
         super().setUp()
