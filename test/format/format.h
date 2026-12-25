@@ -317,7 +317,17 @@ typedef struct {
      */
     RWLOCK timestamp_lock;
 
-    /* Pause worker writes for the step-down checkpoint and role transition. */
+    /*
+     * Step-down state shared with the workers, protected by the mutex. A prepared transaction may
+     * stay open while a step-down is in progress and resolve once the reconfiguration is done.
+     */
+    pthread_mutex_t stepdown_mutex;
+    bool stepdown_in_progress;     /* Prepares may be held until the reconfiguration completes */
+    bool stepdown_prepare_enabled; /* All workload tables support prepares spanning step-down */
+    wt_timestamp_t stepdown_ts;    /* Step-down timestamp once set, else zero */
+    u_int stepdown_held_count;     /* Prepares held so far during this step-down */
+
+    /* Pause worker writes for the step-down reconfiguration. */
     volatile bool stepdown_pause_writes;
 
     volatile bool checkpoint_quit; /* Signal checkpoint thread to stop before workers finish. */
@@ -455,6 +465,8 @@ typedef struct {
     WT_ITEM *lastkey, _lastkey;
 
     bool ignore_prepare;       /* read with ignore_prepare */
+    bool stepdown_held;        /* Prepare held across the step-down, protected by stepdown_mutex */
+    bool txn_wrote;            /* Current transaction has written, protected by stepdown_mutex */
     bool repeatable_reads;     /* if read ops repeatable */
     bool repeatable_wrap;      /* if circular buffer wrapped */
     uint64_t opid;             /* Operation ID */
@@ -517,6 +529,8 @@ void config_single(TABLE *, const char *, bool);
 void create_database(const char *home, WT_CONNECTION **connp);
 void cursor_dump_page(WT_CURSOR *, const char *);
 void disagg_async_stepdown(wt_thread_t *, wt_thread_t *);
+bool disagg_stepdown_hold_prepared(TINFO *);
+bool disagg_stepdown_resolution_paused(void);
 WT_THREAD_RET disagg_stepdown_thread(void *);
 bool disagg_is_mode_switch(void);
 bool disagg_is_multi_node(void);
@@ -551,6 +565,7 @@ void table_dump_page(WT_SESSION *, const char *, TABLE *, uint64_t, const char *
 void table_verify(TABLE *, void *);
 void timestamp_init(void);
 wt_timestamp_t timestamp_minimum_committed(void);
+wt_timestamp_t timestamp_minimum_committed_for_stepdown(void);
 uint64_t next_timestamp(WT_SESSION *);
 void timestamp_once(WT_SESSION *, bool, bool);
 void timestamp_once_internal(WT_SESSION *, bool, bool, uint32_t);
