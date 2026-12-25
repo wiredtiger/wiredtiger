@@ -73,6 +73,8 @@ TEST_CASE("Palite victim cache is off by default", "[palite_victim_cache]")
 TEST_CASE(
   "Palite victim cache get is not reused and put drops the cached copy", "[palite_victim_cache]")
 {
+    const bool cold = GENERATE(false, true);
+    CAPTURE(cold);
     connection_wrapper conn(DB_HOME, palite_conn_cfg("victim_cache_max_entries=10000").c_str());
     WT_CONNECTION *wt_conn = conn.get_wt_connection();
     WT_SESSION *session = (WT_SESSION *)conn.create_session();
@@ -91,6 +93,8 @@ TEST_CASE(
     WT_ITEM cache_buf = item_from_string(cache_bytes);
 
     WT_PAGE_LOG_PUT_ARGS put_args{};
+    if (cold)
+        F_SET(&put_args, WT_PAGE_LOG_COLD);
     REQUIRE(handle->plh_put(handle, session, page_id, 0, &put_args, &store_buf) == 0);
     const uint64_t lsn = put_args.lsn;
     REQUIRE(lsn > 0);
@@ -101,6 +105,8 @@ TEST_CASE(
     cache_args.base_lsn = 3;
     cache_args.backlink_checkpoint_id = 11;
     cache_args.base_checkpoint_id = 13;
+    if (cold)
+        F_SET(&cache_args, WT_PAGE_LOG_COLD);
     REQUIRE(handle->plh_cache_put(handle, session, page_id, 99, &cache_args, &cache_buf) == 0);
     REQUIRE(handle->plh_cache_has(handle, session, page_id, 0, &cache_args) == 0);
 
@@ -109,6 +115,8 @@ TEST_CASE(
     WT_PAGE_LOG_GET_ARGS bypass_args{};
     bypass_args.lsn = lsn;
     bypass_args.flags = WT_PAGE_LOG_CACHE_BYPASS;
+    if (cold)
+        F_SET(&bypass_args, WT_PAGE_LOG_COLD);
     REQUIRE(handle->plh_get(handle, session, page_id, 0, &bypass_args, results, &n) == 0);
     REQUIRE(n == 1);
     REQUIRE(results[0].size == std::strlen(store_bytes));
@@ -119,7 +127,10 @@ TEST_CASE(
     n = 4;
     WT_PAGE_LOG_GET_ARGS get_args{};
     get_args.lsn = lsn;
+    if (cold)
+        F_SET(&get_args, WT_PAGE_LOG_COLD);
     REQUIRE(handle->plh_get(handle, session, page_id, 0, &get_args, results, &n) == 0);
+    REQUIRE(F_ISSET(&get_args, WT_PAGE_LOG_COLD) == cold);
     REQUIRE(n == 1);
     REQUIRE(results[0].size == std::strlen(cache_bytes));
     REQUIRE(std::memcmp(results[0].data, cache_bytes, results[0].size) == 0);
@@ -135,6 +146,8 @@ TEST_CASE(
     n = 4;
     get_args = {};
     get_args.lsn = lsn;
+    if (cold)
+        F_SET(&get_args, WT_PAGE_LOG_COLD);
     REQUIRE(handle->plh_get(handle, session, page_id, 0, &get_args, results, &n) == 0);
     REQUIRE(n == 1);
     REQUIRE(results[0].size == std::strlen(store_bytes));

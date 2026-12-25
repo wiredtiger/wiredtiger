@@ -275,7 +275,9 @@ conn_stats = [
     BlockStat('block_byte_write_saved_delta_intl', 'bytes saved from being written when using internal page deltas', 'size'),
     BlockStat('block_byte_write_saved_delta_leaf', 'bytes saved from being written when using leaf page deltas', 'size'),
     BlockStat('block_byte_write_syscall', 'bytes written via system call API', 'size'),
-    BlockStat('block_first_srch_walk_time', 'time spent(usecs) on the most recent linear walk of extents during first-fit allocation', 'no_clear,no_scale'),
+    BlockStat('block_first_srch_buckets', 'first-fit allocation size buckets scanned'),
+    BlockStat('block_first_srch_searches', 'first-fit allocation searches'),
+    BlockStat('block_first_srch_walk_time', 'time spent(usecs) on the most recent search of available extents during first-fit allocation', 'no_clear,no_scale'),
     BlockStat('block_map_read', 'mapped blocks read'),
     BlockStat('block_preload', 'blocks pre-loaded'),
     BlockStat('block_read', 'blocks read'),
@@ -423,6 +425,7 @@ conn_stats = [
     EvictStat('eviction_server_evict_attempt', 'evict page attempts by eviction server'),
     EvictStat('eviction_server_evict_fail', 'evict page failures by eviction server'),
     EvictStat('eviction_server_oldest_id_time', 'eviction server time updating the pinned timestamp and oldest transaction ID (usecs)'),
+    EvictStat('eviction_server_pages_queued_ahead_of_checkpoint', 'eviction server queued pages with updates above the checkpoint timestamp for the running checkpoint to adopt'),
     EvictStat('eviction_server_pass_time', 'eviction server time in eviction passes, including backoff waits and server-driven eviction (usecs)'),
     EvictStat('eviction_server_push_pages_failed_when_flaging', 'eviction server push pages to queue failed because of racing with setting flag'),
     # Note eviction_server_evict_attempt - eviction_server_evict_fail = evict page successes by eviction server.
@@ -690,7 +693,6 @@ conn_stats = [
     DisaggStat('disagg_step_up_time', 'step up most recent time (msecs)'),
     DisaggStat('disagg_victim_cache_app_thread_put_time', 'time application threads spent adding pages to the victim cache (usecs)'),
     DisaggStat('disagg_victim_cache_app_thread_puts', 'pages added to the victim cache by application threads'),
-    DisaggStat('disagg_victim_cache_cold_not_cached', 'cold collection pages not added to the victim cache during eviction'),
     DisaggStat('disagg_victim_cache_put_failures', 'failed page inserts into the victim cache'),
     DisaggStat('disagg_victim_cache_put_time', 'time spent adding pages to the victim cache (usecs)'),
     DisaggStat('disagg_victim_cache_put_time_max', 'maximum time spent adding a single page to the victim cache, reset per checkpoint (usecs)', 'no_clear,no_scale'),
@@ -1075,9 +1077,17 @@ conn_stats = [
     ##########################################
     # Verify statistics
     ##########################################
+    VerifyStat('verify_block_addresses', 'block addresses verified', otel_type='otel_counter'),
+    VerifyStat('verify_btrees', 'btrees verified', otel_type='otel_counter'),
+    VerifyStat('verify_bytes', 'bytes verified', otel_type='otel_counter'),
     VerifyStat('verify_disagg_bm_time', 'disaggregated storage block manager time (usecs)', otel_type='otel_counter'),
     VerifyStat('verify_dsk_image_time', 'disk image time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_dsk_images', 'disk images verified', otel_type='otel_counter'),
+    VerifyStat('verify_hs_keys', 'history store keys verified', otel_type='otel_counter'),
     VerifyStat('verify_hs_time', 'history store time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_keys', 'keys verified', otel_type='otel_counter'),
+    VerifyStat('verify_overflow', 'overflow items verified', otel_type='otel_counter'),
+    VerifyStat('verify_pages', 'pages verified', otel_type='otel_counter'),
     VerifyStat('verify_row_key_order_time', 'row key order time (usecs)', otel_type='otel_counter'),
     VerifyStat('verify_state', 'progress state', 'no_clear,no_scale', otel_type='otel_gauge'),
 

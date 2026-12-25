@@ -1690,8 +1690,9 @@ __checkpoint_log_stage(WT_SESSION_IMPL *session, uint32_t log_flags)
 /*
  * __wt_ckpt_eviction_snap_current --
  *     Return the buffer the running checkpoint published, else NULL. The buffer carries both the
- *     snapshot and the generation identifying the checkpoint that published it. Callers must hold
- *     the checkpoint snapshot generation across this call and any use of the result.
+ *     snapshot and the generation identifying the checkpoint that published it. Callers that read
+ *     the result must hold the checkpoint snapshot generation across this call and the read.
+ *     Diagnostic builds read the buffer here too, so there every caller must hold it.
  */
 WT_CKPT_EVICTION_SNAP *
 __wt_ckpt_eviction_snap_current(WT_SESSION_IMPL *session)
