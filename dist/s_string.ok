@@ -362,7 +362,6 @@ Mutexes
 MySecret
 NN
 NNN
-NOCONFIG
 NOLINT
 NOLINTNEXTLINE
 NONINFRINGEMENT
@@ -1019,6 +1018,7 @@ disagg
 disaggregated
 discoverable
 disproportionally
+distro
 distros
 disttop
 dlclose
@@ -2159,6 +2159,7 @@ wts
 wtscenario
 wtscenarios
 wttest
+wtthread
 wttop
 xF
 xX
