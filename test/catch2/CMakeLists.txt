@@ -62,6 +62,7 @@ else()
         misc_tests/test_rwlock_api.cpp
         misc_tests/test_rwlock_writer_waiting.cpp
         misc_tests/test_layered_ingest_uri.cpp
+        misc_tests/test_rwlock_ticket_wrap.cpp
         misc_tests/test_semaphore.cpp
         misc_tests/test_session_config.cpp
         misc_tests/test_string_match.cpp
