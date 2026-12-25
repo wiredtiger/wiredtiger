@@ -2,40 +2,36 @@ config_bool(
     HAVE_BUILTIN_EXTENSION_SNAPPY
     "Builtin snappy compression library."
     DEFAULT OFF
-    DEPENDS "HAVE_LIBSNAPPY"
-    DEPENDS_ERROR ON "Failed to find snappy library."
+    DEPENDS "ENABLE_SNAPPY"
 )
 
-if (HAVE_BUILTIN_EXTENSION_SNAPPY AND ENABLE_SNAPPY)
-    message(FATAL_ERROR "Only one of 'ENABLE_SNAPPY' or 'HAVE_BUILTIN_EXTENSION_SNAPPY' can be enabled.")
+if(NOT ENABLE_SNAPPY)
+    return()
 endif()
 
-set(sources "snappy_compress.c")
-set(link_type)
 if(HAVE_BUILTIN_EXTENSION_SNAPPY)
     set(link_type "OBJECT")
 else()
     set(link_type "MODULE")
 endif()
 
-if(HAVE_BUILTIN_EXTENSION_SNAPPY OR ENABLE_SNAPPY)
-    add_library(wiredtiger_snappy ${link_type} ${sources})
-    target_include_directories(
-        wiredtiger_snappy
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/src/include
-            ${CMAKE_BINARY_DIR}/include
-            ${CMAKE_BINARY_DIR}/config
-        )
-    target_link_libraries(wiredtiger_snappy PRIVATE wt::snappy)
-    target_compile_options(
-        wiredtiger_snappy
-        PRIVATE ${COMPILER_DIAGNOSTIC_C_FLAGS}
-    )
-    set_property(TARGET wiredtiger_snappy PROPERTY POSITION_INDEPENDENT_CODE ON)
-endif()
+add_library(wiredtiger_snappy ${link_type} snappy_compress.c)
+target_include_directories(
+    wiredtiger_snappy
+    PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_BINARY_DIR}/include
+        ${CMAKE_BINARY_DIR}/config
+)
+target_link_libraries(wiredtiger_snappy PRIVATE Snappy::snappy)
+target_compile_options(
+    wiredtiger_snappy
+    PRIVATE ${COMPILER_DIAGNOSTIC_C_FLAGS}
+)
 
-if(ENABLE_SNAPPY)
+set_property(TARGET wiredtiger_snappy PROPERTY POSITION_INDEPENDENT_CODE ON)
+
+if(NOT HAVE_BUILTIN_EXTENSION_SNAPPY)
     install(TARGETS wiredtiger_snappy
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
