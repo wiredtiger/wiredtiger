@@ -353,8 +353,10 @@ err:
 int
 __wt_verify_metadata_consistency(WT_SESSION_IMPL *session)
 {
+    WT_DECL_RET;
+
     WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_META_CONSISTENCY);
-    WT_RET(__verify_unique_btree_ids(session));
+    WT_ERR(__verify_unique_btree_ids(session));
 
     /*
      * The shared metadata is only reachable on a disaggregated leader; followers rely on the
@@ -362,9 +364,12 @@ __wt_verify_metadata_consistency(WT_SESSION_IMPL *session)
      */
     if (__wt_conn_is_disagg(session) &&
       __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
-        WT_RET(__verify_unique_shared_ids(session));
+        WT_ERR(__verify_unique_shared_ids(session));
 
-    return (0);
+err:
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_INACTIVE);
+
+    return (ret);
 }
 
 /*
@@ -426,7 +431,7 @@ int
 __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
 {
     WT_CONNECTION_IMPL *conn;
-    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_DISAGG_DB_SIZE);
+    WT_DECL_RET;
     uint64_t database_size, total_size;
 
     /*
@@ -437,10 +442,11 @@ __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
     if (!__wt_disagg_has_picked_up_checkpoint(session))
         return (0);
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_DISAGG_DB_SIZE);
     conn = S2C(session);
     database_size = conn->disaggregated_storage.database_size;
 
-    WT_RET(__wt_disagg_get_database_size(session, &total_size));
+    WT_ERR(__wt_disagg_get_database_size(session, &total_size));
 
     /*
      * Three cases to consider after the metadata walk:
@@ -464,13 +470,16 @@ __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
         total_size += WT_DISAGG_CHECKPOINT_SIZE_BUFFER;
 
         if (total_size != database_size)
-            WT_RET_MSG(session, WT_ERROR,
+            WT_ERR_MSG(session, WT_ERROR,
               "database size mismatch: sum of btree checkpoint sizes %" PRIu64
               " does not match stored database size %" PRIu64,
               total_size, database_size);
     }
 
-    return (0);
+err:
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_INACTIVE);
+
+    return (ret);
 }
 
 /*
@@ -495,6 +504,8 @@ __verify_one_checkpoint(
 
     size_t root_addr_size;
     uint8_t root_addr[WT_ADDR_MAX_COOKIE];
+
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LOAD);
     WT_RET(bm->checkpoint_load(
       bm, session, ckpt->raw.data, ckpt->raw.size, root_addr, &root_addr_size, true));
 
@@ -616,6 +627,7 @@ err:
     }
 
     /* Unload the checkpoint. */
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_UNLOAD);
     WT_TRET(bm->checkpoint_unload(bm, session));
 
     return (ret);
@@ -677,6 +689,7 @@ __wt_verify(WT_SESSION_IMPL *session, const char *cfg[])
      * Get a list of the checkpoints for this file. Empty objects and ingest tables have no
      * checkpoints, in which case there's no work to do.
      */
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LIST_GET);
     WT_ERR_NOTFOUND_OK(__wt_meta_ckptlist_get(session, name, false, &ckptbase, NULL), true);
     if (ret == WT_NOTFOUND) {
         ret = 0;
@@ -731,8 +744,10 @@ __wt_verify(WT_SESSION_IMPL *session, const char *cfg[])
      * If any checkpoint's size was corrected, write the updated checkpoint list back to the
      * metadata.
      */
-    if (vs->size_fixed)
+    if (vs->size_fixed) {
+        WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LIST_SET);
         WT_ERR(__wt_meta_ckptlist_set(session, session->dhandle, ckptbase, NULL));
+    }
 
 done:
 err:
@@ -984,6 +999,7 @@ __verify_tree(
     uint32_t entry;
     bool from_delta;
     uint64_t vrfy_key_order_time = 0;
+    uint64_t vrfy_keys_checked = 0;
 
     btree = S2BT(session);
     bm = btree->bm;
@@ -999,7 +1015,7 @@ __verify_tree(
      * well.
      */
     if (__wt_session_prefetch_check(session, &session->pf, ref, 0))
-        WT_RET(__wti_btree_prefetch(session, &session->pf, ref));
+        WT_RET(__wti_btree_prefetch(session, &session->pf, ref, false));
 
     __wt_verbose(session, WT_VERB_VERIFY, "%s, %s, write_gen: %" PRIu64 ", entries: %" PRIu32,
       __wt_page_type_string(page->type), __verify_block_meta_string(session, ref, vs->tmp1),
@@ -1102,6 +1118,7 @@ __verify_tree(
         time_stop = __wt_clock(session);
         WT_STAT_CONN_INCRV(
           session, verify_row_key_order_time, WT_CLOCKDIFF_US(time_stop, time_start));
+        WT_STAT_CONN_INCR(session, verify_keys);
         break;
     }
 
@@ -1304,6 +1321,7 @@ celltype_err:
                 WT_RET(__verify_row_int_key_order(session, page, child_ref, entry, vs));
                 time_stop = __wt_clock(session);
                 vrfy_key_order_time += WT_CLOCKDIFF_US(time_stop, time_start);
+                vrfy_keys_checked++;
             }
 
             /* Unpack the address block and check timestamps */
@@ -1356,6 +1374,7 @@ celltype_err:
         }
         WT_INTL_FOREACH_END;
         WT_STAT_CONN_INCRV(session, verify_row_key_order_time, vrfy_key_order_time);
+        WT_STAT_CONN_INCRV(session, verify_keys, vrfy_keys_checked);
         if (vs->dump_tree_shape)
             printf("%s  =  children: %" PRIu64 "  keys: %" PRIu64 "  keys_size: %" PRIu64
                    "  values_size: %" PRIu64 "  total_size: %" PRIu64 "\n",
@@ -1364,6 +1383,9 @@ celltype_err:
               vs->val_sz_stack[my_stack_level], vs->total_sz_stack[my_stack_level]);
         break;
     }
+    WT_STAT_CONN_INCR(session, verify_pages);
+    if (__wt_ref_is_root(ref))
+        WT_STAT_CONN_INCR(session, verify_btrees);
     return (0);
 }
 
@@ -1503,6 +1525,7 @@ __verify_overflow(WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr_siz
           __wt_addr_string(session, addr, addr_size, vs->tmp1));
 
     WT_RET(bm->verify_addr(bm, session, addr, addr_size));
+    WT_STAT_CONN_INCR(session, verify_overflow);
     return (0);
 }
 
@@ -1610,6 +1633,7 @@ __verify_page_content_int(
     }
     WT_CELL_FOREACH_END;
 
+    WT_STAT_CONN_INCRV(session, verify_bytes, dsk->mem_size);
     return (0);
 }
 
@@ -1722,6 +1746,7 @@ __verify_page_content_leaf(
           __verify_addr_string(session, ref, vs->tmp1), __wt_page_type_string(ref->page->type),
           __wti_cell_type_string(parent->raw));
 
+    WT_STAT_CONN_INCRV(session, verify_bytes, dsk->mem_size);
     return (0);
 }
 
