@@ -153,6 +153,7 @@ locks_init(WT_CONNECTION *conn)
 
     testutil_check(conn->open_session(conn, NULL, NULL, &session));
     lock_init(session, &g.backup_lock);
+    testutil_check(pthread_mutex_init(&g.stepdown_mutex, NULL));
     lock_init(session, &g.timestamp_lock);
 
     u_int first = ntables == 0 ? 0 : 1;
@@ -173,6 +174,7 @@ locks_destroy(WT_CONNECTION *conn)
 
     testutil_check(conn->open_session(conn, NULL, NULL, &session));
     lock_destroy(session, &g.backup_lock);
+    testutil_check(pthread_mutex_destroy(&g.stepdown_mutex));
     lock_destroy(session, &g.timestamp_lock);
 
     u_int first = ntables == 0 ? 0 : 1;

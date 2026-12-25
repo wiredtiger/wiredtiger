@@ -246,6 +246,7 @@ extern const WT_PAGE_HEADER *__ut_evict_page_disagg_image(WT_PAGE *page)
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
 extern const char *__ut_evict_page_victim_cache_reason_str(WTI_EVICT_VICTIM_REASON reason)
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
+extern void __ut_evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref);
 
 #endif
 
