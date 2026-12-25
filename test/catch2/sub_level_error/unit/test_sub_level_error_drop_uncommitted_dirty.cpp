@@ -32,6 +32,7 @@ TEST_CASE("Test WT_UNCOMMITTED_DATA and WT_DIRTY_DATA",
     std::string config = "key_format=S,value_format=S";
     WT_SESSION *session = NULL;
     WT_ERROR_INFO *err_info = NULL;
+    int ret;
 
     connection_wrapper conn_wrapper = connection_wrapper(".", "create");
     utils::prepare_session_and_error(&conn_wrapper, &session, &err_info);
@@ -72,9 +73,9 @@ TEST_CASE("Test WT_UNCOMMITTED_DATA and WT_DIRTY_DATA",
 
     SECTION("Test WT_DIRTY_DATA is not thrown (btree is unmodified, is not bulk, is not metadata)")
     {
-        FLD_SET(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
-        REQUIRE(__wt_conn_dhandle_close(session_impl, false, false, false) == 0);
-        FLD_CLR(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
+        WT_WITH_SCHEMA_LOCK(
+          session_impl, ret = __wt_conn_dhandle_close(session_impl, false, false, false));
+        REQUIRE(ret == 0);
 
         utils::check_error_info(err_info, 0, WT_NONE, WT_ERROR_INFO_SUCCESS);
     }
@@ -83,9 +84,9 @@ TEST_CASE("Test WT_UNCOMMITTED_DATA and WT_DIRTY_DATA",
     {
         F_SET(session_impl->dhandle, WT_DHANDLE_IS_METADATA);
 
-        FLD_SET(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
-        REQUIRE(__wt_conn_dhandle_close(session_impl, false, false, false) == 0);
-        FLD_CLR(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
+        WT_WITH_SCHEMA_LOCK(
+          session_impl, ret = __wt_conn_dhandle_close(session_impl, false, false, false));
+        REQUIRE(ret == 0);
 
         utils::check_error_info(err_info, 0, WT_NONE, WT_ERROR_INFO_SUCCESS);
     }
@@ -94,9 +95,9 @@ TEST_CASE("Test WT_UNCOMMITTED_DATA and WT_DIRTY_DATA",
     {
         F_SET(S2BT(session_impl), WT_BTREE_BULK);
 
-        FLD_SET(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
-        REQUIRE(__wt_conn_dhandle_close(session_impl, false, false, false) == 0);
-        FLD_CLR(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
+        WT_WITH_SCHEMA_LOCK(
+          session_impl, ret = __wt_conn_dhandle_close(session_impl, false, false, false));
+        REQUIRE(ret == 0);
 
         utils::check_error_info(err_info, 0, WT_NONE, WT_ERROR_INFO_SUCCESS);
     }
@@ -106,9 +107,9 @@ TEST_CASE("Test WT_UNCOMMITTED_DATA and WT_DIRTY_DATA",
         F_SET(S2BT(session_impl), WT_BTREE_BULK);
         F_SET(session_impl->dhandle, WT_DHANDLE_IS_METADATA);
 
-        FLD_SET(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
-        REQUIRE(__wt_conn_dhandle_close(session_impl, false, false, false) == 0);
-        FLD_CLR(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
+        WT_WITH_SCHEMA_LOCK(
+          session_impl, ret = __wt_conn_dhandle_close(session_impl, false, false, false));
+        REQUIRE(ret == 0);
 
         utils::check_error_info(err_info, 0, WT_NONE, WT_ERROR_INFO_SUCCESS);
     }
@@ -117,9 +118,9 @@ TEST_CASE("Test WT_UNCOMMITTED_DATA and WT_DIRTY_DATA",
     {
         __wt_atomic_store_bool_relaxed(&S2BT(session_impl)->modified, true);
 
-        FLD_SET(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
-        REQUIRE(__wt_conn_dhandle_close(session_impl, false, false, false) == EBUSY);
-        FLD_CLR(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
+        WT_WITH_SCHEMA_LOCK(
+          session_impl, ret = __wt_conn_dhandle_close(session_impl, false, false, false));
+        REQUIRE(ret == EBUSY);
 
         utils::check_error_info(err_info, EBUSY, WT_DIRTY_DATA, DIRTY_DATA_MSG);
     }
@@ -129,9 +130,9 @@ TEST_CASE("Test WT_UNCOMMITTED_DATA and WT_DIRTY_DATA",
         __wt_atomic_store_bool_relaxed(&S2BT(session_impl)->modified, true);
         F_SET(session_impl->dhandle, WT_DHANDLE_IS_METADATA);
 
-        FLD_SET(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
-        REQUIRE(__wt_conn_dhandle_close(session_impl, false, false, false) == 0);
-        FLD_CLR(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
+        WT_WITH_SCHEMA_LOCK(
+          session_impl, ret = __wt_conn_dhandle_close(session_impl, false, false, false));
+        REQUIRE(ret == 0);
 
         utils::check_error_info(err_info, 0, WT_NONE, WT_ERROR_INFO_SUCCESS);
     }
@@ -141,9 +142,9 @@ TEST_CASE("Test WT_UNCOMMITTED_DATA and WT_DIRTY_DATA",
         __wt_atomic_store_bool_relaxed(&S2BT(session_impl)->modified, true);
         F_SET(S2BT(session_impl), WT_BTREE_BULK);
 
-        FLD_SET(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
-        REQUIRE(__wt_conn_dhandle_close(session_impl, false, false, false) == 0);
-        FLD_CLR(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
+        WT_WITH_SCHEMA_LOCK(
+          session_impl, ret = __wt_conn_dhandle_close(session_impl, false, false, false));
+        REQUIRE(ret == 0);
 
         utils::check_error_info(err_info, 0, WT_NONE, WT_ERROR_INFO_SUCCESS);
     }
@@ -154,9 +155,9 @@ TEST_CASE("Test WT_UNCOMMITTED_DATA and WT_DIRTY_DATA",
         F_SET(S2BT(session_impl), WT_BTREE_BULK);
         F_SET(session_impl->dhandle, WT_DHANDLE_IS_METADATA);
 
-        FLD_SET(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
-        REQUIRE(__wt_conn_dhandle_close(session_impl, false, false, false) == 0);
-        FLD_CLR(session_impl->lock_flags, WT_SESSION_LOCKED_SCHEMA);
+        WT_WITH_SCHEMA_LOCK(
+          session_impl, ret = __wt_conn_dhandle_close(session_impl, false, false, false));
+        REQUIRE(ret == 0);
 
         utils::check_error_info(err_info, 0, WT_NONE, WT_ERROR_INFO_SUCCESS);
     }

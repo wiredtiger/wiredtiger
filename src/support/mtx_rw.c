@@ -251,6 +251,19 @@ __wt_rwlock_islocked(WT_SESSION_IMPL *session, WT_RWLOCK *l)
       __wt_atomic_load_bool_relaxed(&l->writer_active));
 }
 
+/*
+ * __wt_rwlock_iswritelocked --
+ *     Return if a read/write lock is currently locked for writing. The lock does not record its
+ *     owner, so the writer can be any session.
+ */
+bool
+__wt_rwlock_iswritelocked(WT_SESSION_IMPL *session, WT_RWLOCK *l)
+{
+    WT_UNUSED(session);
+
+    return (l->initialized && __wt_atomic_load_bool_relaxed(&l->writer_active));
+}
+
 #elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_WIREDTIGER
 
 /*
@@ -675,6 +688,22 @@ __wt_rwlock_islocked(WT_SESSION_IMPL *session, WT_RWLOCK *l)
 
     old.u.v = __wt_atomic_load_uint64_v_relaxed(&l->u.v);
     return (old.u.s.current != old.u.s.next || old.u.s.readers_active != 0);
+}
+
+/*
+ * __wt_rwlock_iswritelocked --
+ *     Return if a read/write lock is currently locked for writing. The lock does not record its
+ *     owner, so the writer can be any session.
+ */
+bool
+__wt_rwlock_iswritelocked(WT_SESSION_IMPL *session, WT_RWLOCK *l)
+{
+    WT_RWLOCK old;
+
+    WT_UNUSED(session);
+
+    old.u.v = __wt_atomic_load_uint64_v_relaxed(&l->u.v);
+    return (old.u.s.current != old.u.s.next && old.u.s.readers_active == 0);
 }
 
 #else
