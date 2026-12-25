@@ -484,6 +484,8 @@ struct __wt_connection_stats {
     int64_t block_byte_write_leaf;
     int64_t block_byte_write_mmap;
     int64_t block_byte_write_syscall;
+    int64_t block_first_srch_searches;
+    int64_t block_first_srch_buckets;
     int64_t block_map_read;
     int64_t block_byte_map_read;
     int64_t block_byte_write_intl_delta_lt20;
@@ -554,6 +556,7 @@ struct __wt_connection_stats {
     int64_t eviction_queue_not_empty;
     int64_t eviction_dhandle_complete_walk;
     int64_t eviction_server_push_pages_failed_when_flaging;
+    int64_t eviction_server_pages_queued_ahead_of_checkpoint;
     int64_t eviction_server_refill_end_lap_complete;
     int64_t eviction_server_refill_end_interrupted;
     int64_t eviction_server_refill_end_shutdown;
@@ -1043,7 +1046,6 @@ struct __wt_connection_stats {
     int64_t disagg_checkpoint_storage_version;
     int64_t disagg_checkpoint_binary_version;
     int64_t disagg_checkpoint_defer;
-    int64_t disagg_victim_cache_cold_not_cached;
     int64_t disagg_conn_reconfig;
     int64_t disagg_database_size;
     int64_t disagg_drop_refused_unpublished_data;
@@ -1564,9 +1566,17 @@ struct __wt_connection_stats {
     int64_t txn_truncate_dirty_cache_rollback;
     int64_t txn_update_conflict;
     int64_t txn_rollback_stepdown;
+    int64_t verify_block_addresses;
+    int64_t verify_btrees;
+    int64_t verify_bytes;
     int64_t verify_disagg_bm_time;
     int64_t verify_dsk_image_time;
+    int64_t verify_dsk_images;
+    int64_t verify_hs_keys;
     int64_t verify_hs_time;
+    int64_t verify_keys;
+    int64_t verify_overflow;
+    int64_t verify_pages;
     int64_t verify_state;
     int64_t verify_row_key_order_time;
 };
