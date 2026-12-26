@@ -1390,7 +1390,7 @@ __layered_update_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const ch
     WT_BTREE *btree;
     WT_DECL_RET;
     WT_LAYERED_TABLE *layered_table;
-    wt_timestamp_t btree_prune_timestamp, prune_timestamp;
+    wt_timestamp_t btree_prune_timestamp, checkpoint_ts, prune_timestamp;
     int64_t ckpt_inuse, last_ckpt;
     int32_t layered_dhandle_inuse, stable_dhandle_inuse;
     bool ingest_is_open;
@@ -1449,8 +1449,20 @@ __layered_update_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const ch
         /* If one exists, read all the required info, then release. */
         if (ret == 0) {
             stable_dhandle_inuse = __wt_atomic_load_int32_acquire(&session->dhandle->session_inuse);
-            WT_ASSERT(session, prune_timestamp <= S2BT(session)->checkpoint_timestamp);
-            prune_timestamp = S2BT(session)->checkpoint_timestamp;
+            /*
+             * The handle can still be opening: its checkpoint timestamp is not published until the
+             * open completes. Skip pruning this round if we cannot get a stable view of it.
+             */
+            if (__wt_try_readlock(session, &session->dhandle->rwlock) != 0) {
+                prune_timestamp = WT_TS_NONE;
+                stable_dhandle_inuse = 1;
+            } else {
+                checkpoint_ts = S2BT(session)->checkpoint_timestamp;
+                __wt_readunlock(session, &session->dhandle->rwlock);
+                /* Checkpoint timestamps need not follow checkpoint order; prune conservatively. */
+                if (prune_timestamp == WT_TS_NONE || checkpoint_ts < prune_timestamp)
+                    prune_timestamp = checkpoint_ts;
+            }
             WT_DHANDLE_RELEASE(session->dhandle);
         }
 
@@ -1500,7 +1512,13 @@ __layered_update_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const ch
     btree = (WT_BTREE *)session->dhandle->handle;
 
     btree_prune_timestamp = __wt_atomic_load_uint64_relaxed(&btree->prune_timestamp);
-    WT_ASSERT(session, prune_timestamp >= btree_prune_timestamp);
+    if (prune_timestamp <= btree_prune_timestamp) {
+        __wt_verbose_level(session, WT_VERB_LAYERED, WT_VERBOSE_DEBUG_5,
+          "GC %s: No newer prune timestamp than %" PRIu64, layered_table->iface.name,
+          btree_prune_timestamp);
+        ret = 0;
+        goto err;
+    }
 
     __wt_verbose_level(session, WT_VERB_LAYERED, WT_VERBOSE_DEBUG_5,
       "GC %s: update prune timestamp from %" PRIu64 " to %" PRIu64
