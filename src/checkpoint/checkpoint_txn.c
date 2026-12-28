@@ -2647,7 +2647,6 @@ static int
 __checkpoint_lock_dirty_tree(WT_SESSION_IMPL *session, bool is_checkpoint, bool force,
   bool need_tracking, WTI_CHECKPOINT_DB_CONFIG *ckpt_cfg)
 {
-    WT_BM *bm;
     WT_BTREE *btree;
     WT_CKPT *ckpt, *ckptbase;
     WT_CONFIG dropconf;
@@ -2661,7 +2660,6 @@ __checkpoint_lock_dirty_tree(WT_SESSION_IMPL *session, bool is_checkpoint, bool 
     bool is_drop, is_wt_ckpt, seen_ckpt_add, skip_ckpt;
 
     btree = S2BT(session);
-    bm = btree->bm;
     ckpt = ckptbase = NULL;
     ckpt_bytes_allocated = 0;
     dhandle = session->dhandle;
@@ -2704,7 +2702,7 @@ __checkpoint_lock_dirty_tree(WT_SESSION_IMPL *session, bool is_checkpoint, bool 
     /* The handle gather cannot call the block manager and checks the timer instead. */
     WT_ASSERT(session,
       __wt_atomic_load_bool_relaxed(&btree->modified) || btree->clean_ckpt_timer == 0 ||
-        !bm->can_truncate(bm, session));
+        !btree->bm->can_truncate(btree->bm, session));
 
     /*
      * This is a complicated test to determine if we can avoid the expensive call of getting the
