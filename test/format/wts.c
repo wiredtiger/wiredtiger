@@ -969,7 +969,7 @@ static void
 stats_victim_cache_print(WT_SESSION *session, FILE *fp)
 {
     WT_CURSOR *cursor;
-    int64_t app_puts, cold_skipped, put_failures, put_time, puts;
+    int64_t app_puts, put_failures, put_time, puts;
 
     testutil_assert(fprintf(fp, "\n\n====== Victim cache:\n") >= 0);
 
@@ -981,7 +981,6 @@ stats_victim_cache_print(WT_SESSION *session, FILE *fp)
     wt_wrap_open_cursor(session, "statistics:", NULL, &cursor);
     puts = stats_conn_value(cursor, WT_STAT_CONN_DISAGG_VICTIM_CACHE_PUTS);
     app_puts = stats_conn_value(cursor, WT_STAT_CONN_DISAGG_VICTIM_CACHE_APP_THREAD_PUTS);
-    cold_skipped = stats_conn_value(cursor, WT_STAT_CONN_DISAGG_VICTIM_CACHE_COLD_NOT_CACHED);
     put_failures = stats_conn_value(cursor, WT_STAT_CONN_DISAGG_VICTIM_CACHE_PUT_FAILURES);
     put_time = stats_conn_value(cursor, WT_STAT_CONN_DISAGG_VICTIM_CACHE_PUT_TIME);
     testutil_check(cursor->close(cursor));
@@ -990,12 +989,11 @@ stats_victim_cache_print(WT_SESSION *session, FILE *fp)
                       "enabled, %" PRIu32 "MB\n"
                       "pages cached=%" PRId64 "\n"
                       "pages cached by application threads=%" PRId64 "\n"
-                      "cold pages not cached=%" PRId64 "\n"
                       "failed page inserts=%" PRId64 "\n"
                       "time spent adding pages=%" PRId64 "us\n"
                       "average per page=%" PRId64 "us\n",
-                      GV(DISAGG_VICTIM_CACHE_SIZE), puts, app_puts, cold_skipped, put_failures,
-                      put_time, puts == 0 ? 0 : put_time / puts) >= 0);
+                      GV(DISAGG_VICTIM_CACHE_SIZE), puts, app_puts, put_failures, put_time,
+                      puts == 0 ? 0 : put_time / puts) >= 0);
 
     if (GV(QUIET))
         return;

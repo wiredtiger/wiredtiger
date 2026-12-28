@@ -147,17 +147,48 @@ struct eligibility_fixture {
         page.modify = &modify;
     }
 
-    /* The connection statistic the cold-tier gate updates. */
-    int64_t
-    cold_not_cached() const
-    {
-        return (conn->stats[session->stat_conn_bucket]->disagg_victim_cache_cold_not_cached);
-    }
-
     WTI_EVICT_VICTIM_REASON
     check(const WT_PAGE_HEADER **diskp)
     {
         return (__ut_evict_page_victim_cache_eligible(session, &ref, diskp));
+    }
+};
+
+struct cache_handle : WT_PAGE_LOG_HANDLE {
+    WT_PAGE_LOG_PUT_ARGS put_args{};
+    uint32_t get_flags = 0;
+    uint64_t page_id = 0;
+    unsigned puts = 0, hits = 0;
+    std::vector<uint8_t> image;
+
+    cache_handle() : WT_PAGE_LOG_HANDLE{}
+    {
+        plh_cache_available = dummy_plh_cache_available;
+        plh_cache_put = [](WT_PAGE_LOG_HANDLE *handle, WT_SESSION *, uint64_t id, uint64_t,
+                          WT_PAGE_LOG_PUT_ARGS *args, const WT_ITEM *buf) {
+            auto *cache = static_cast<cache_handle *>(handle);
+            cache->put_args = *args;
+            cache->page_id = id;
+            ++cache->puts;
+            const auto *data = static_cast<const uint8_t *>(buf->data);
+            cache->image.assign(data, data + buf->size);
+            return (0);
+        };
+        plh_get = [](WT_PAGE_LOG_HANDLE *handle, WT_SESSION *, uint64_t id, uint64_t,
+                    WT_PAGE_LOG_GET_ARGS *args, WT_ITEM *results, uint32_t *count) {
+            auto *cache = static_cast<cache_handle *>(handle);
+            cache->get_flags = args->flags;
+            if (id != cache->page_id || args->lsn != cache->put_args.lsn || cache->image.empty())
+                return (WT_NOTFOUND);
+            ++cache->hits;
+            results[0].data = cache->image.data();
+            results[0].size = cache->image.size();
+            args->backlink_lsn = cache->put_args.backlink_lsn;
+            args->base_lsn = cache->put_args.base_lsn;
+            args->delta_count = cache->put_args.delta_count;
+            *count = 1;
+            return (0);
+        };
     }
 };
 
@@ -213,9 +244,6 @@ provoke(eligibility_fixture &f, WTI_EVICT_VICTIM_REASON reason)
         break;
     case WTI_EVICT_VICTIM_ROOT:
         f.ref.home = nullptr;
-        break;
-    case WTI_EVICT_VICTIM_COLD_TIER:
-        f.btree.storage_tier = WT_BTREE_STORAGE_TIER_COLD;
         break;
     case WTI_EVICT_VICTIM_ENCRYPTED:
         f.btree.kencryptor = &f.kencryptor;
@@ -347,18 +375,83 @@ TEST_CASE(
     }
 }
 
-TEST_CASE("Victim cache eligibility: rejecting a cold page is counted", "[evict][disagg_cache]")
+TEST_CASE("Victim cache eligibility: a cold page is eligible", "[evict][disagg_cache]")
 {
-    /* The rejection is only visible to an operator through this statistic. */
     eligibility_fixture f;
     f.btree.storage_tier = WT_BTREE_STORAGE_TIER_COLD;
 
-    int64_t before = f.cold_not_cached();
+    const WT_PAGE_HEADER *disk_image = nullptr;
+    REQUIRE(f.check(&disk_image) == WTI_EVICT_VICTIM_OK);
+    REQUIRE(disk_image == f.dsk);
+}
 
-    const WT_PAGE_HEADER *disk_image = f.dsk;
-    REQUIRE(f.check(&disk_image) == WTI_EVICT_VICTIM_COLD_TIER);
-    REQUIRE(disk_image == nullptr);
-    REQUIRE(f.cold_not_cached() == before + 1);
+TEST_CASE("Victim cache insertion and reads retain the storage tier", "[evict][disagg_cache]")
+{
+    const bool cold = GENERATE(false, true);
+    const bool compressed = GENERATE(false, true);
+    CAPTURE(cold, compressed);
+
+    eligibility_fixture f;
+    cache_handle cache;
+    f.block_disagg.plhandle = &cache;
+    f.block_disagg.name = "victim_cache_storage_tier";
+    f.block_disagg.tableid = 42;
+    f.btree.storage_tier = cold ? WT_BTREE_STORAGE_TIER_COLD : WT_BTREE_STORAGE_TIER_NONE;
+    f.btree.allocsize = 512;
+    f.bm.write_size = [](WT_BM *, WT_SESSION_IMPL *, size_t *) { return (0); };
+
+    /* A one-byte encoding makes the compression scenario independent of optional extensions. */
+    WT_COMPRESSOR compressor{};
+    compressor.compress = [](WT_COMPRESSOR *, WT_SESSION *, uint8_t *src, size_t, uint8_t *dst,
+                            size_t, size_t *result_len, int *failed) {
+        dst[0] = src[0];
+        *result_len = 1;
+        *failed = 0;
+        return (0);
+    };
+    if (compressed)
+        f.btree.compressor = &compressor;
+
+    free(f.dsk);
+    f.dsk = static_cast<WT_PAGE_HEADER *>(calloc(1, 4096));
+    REQUIRE(f.dsk != nullptr);
+    f.page.dsk = f.dsk;
+    f.dsk->mem_size = 4096;
+    f.dsk->u.entries = 1;
+    auto *header = static_cast<WT_BLOCK_DISAGG_HEADER *>(WT_BLOCK_HEADER_REF(f.dsk));
+    header->magic = WT_BLOCK_DISAGG_MAGIC_BASE;
+    header->version = WT_BLOCK_DISAGG_VERSION;
+    header->compatible_version = WT_BLOCK_DISAGG_COMPATIBLE_VERSION;
+    header->combined_header_size = WT_BLOCK_DISAGG_HEADER_WRITE_COMBINED_SIZE;
+
+    WT_PAGE_BLOCK_META &meta = f.disagg_info.block_meta;
+    meta.disagg_lsn = 100;
+    meta.checksum = 0x1234;
+    __ut_evict_page_victim_cache(f.session, &f.ref);
+    REQUIRE(cache.puts == 1);
+    REQUIRE(F_ISSET(&cache.put_args, WT_PAGE_LOG_COLD) == cold);
+    REQUIRE(F_ISSET(&cache.put_args, WT_PAGE_LOG_COMPRESSED) == compressed);
+    REQUIRE_FALSE(F_ISSET(&cache.put_args, WT_PAGE_LOG_DELTA));
+
+    WT_BLOCK_DISAGG_ADDRESS_COOKIE cookie{};
+    cookie.page_id = meta.page_id;
+    cookie.lsn = meta.disagg_lsn;
+    cookie.size = f.dsk->mem_size;
+    cookie.checksum = meta.checksum;
+    uint8_t addr[WT_ADDR_MAX_COOKIE];
+    uint8_t *end = addr;
+    REQUIRE(__wti_block_disagg_addr_pack(f.session, &end, &cookie) == 0);
+    WT_PAGE_BLOCK_META read_meta{};
+    WT_ITEM results[WT_DELTA_LIMIT + 1]{};
+    u_int count = WT_DELTA_LIMIT + 1;
+    REQUIRE(__wti_block_disagg_read_multiple(&f.bm, f.session, &read_meta, addr,
+              static_cast<size_t>(end - addr), results, &count) == 0);
+    REQUIRE(cache.hits == 1);
+    REQUIRE(count == 1);
+    REQUIRE(FLD_ISSET(cache.get_flags, WT_PAGE_LOG_COLD) == cold);
+    header = static_cast<WT_BLOCK_DISAGG_HEADER *>(WT_BLOCK_HEADER_REF(results[0].data));
+    REQUIRE(F_ISSET(header, WT_BLOCK_DISAGG_MODIFIED));
+    REQUIRE(F_ISSET(header, WT_BLOCK_DISAGG_COMPRESSED) == compressed);
 }
 
 TEST_CASE(

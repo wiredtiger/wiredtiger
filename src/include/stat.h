@@ -484,6 +484,8 @@ struct __wt_connection_stats {
     int64_t block_byte_write_leaf;
     int64_t block_byte_write_mmap;
     int64_t block_byte_write_syscall;
+    int64_t block_first_srch_searches;
+    int64_t block_first_srch_buckets;
     int64_t block_map_read;
     int64_t block_byte_map_read;
     int64_t block_byte_write_intl_delta_lt20;
@@ -1045,7 +1047,6 @@ struct __wt_connection_stats {
     int64_t disagg_checkpoint_storage_version;
     int64_t disagg_checkpoint_binary_version;
     int64_t disagg_checkpoint_defer;
-    int64_t disagg_victim_cache_cold_not_cached;
     int64_t disagg_conn_reconfig;
     int64_t disagg_database_size;
     int64_t disagg_drop_refused_unpublished_data;

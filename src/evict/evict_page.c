@@ -146,8 +146,6 @@ __evict_page_victim_cache_reason_str(WTI_EVICT_VICTIM_REASON reason)
         return ("block metadata has no valid page id");
     case WTI_EVICT_VICTIM_ROOT:
         return ("page is a root page");
-    case WTI_EVICT_VICTIM_COLD_TIER:
-        return ("btree is on the cold storage tier");
     case WTI_EVICT_VICTIM_ENCRYPTED:
         return ("btree is encrypted");
     case WTI_EVICT_VICTIM_COUNT:
@@ -181,7 +179,6 @@ __evict_page_victim_cache_reason_per_page(WTI_EVICT_VICTIM_REASON reason)
     case WTI_EVICT_VICTIM_CHECKPOINT_CURSOR:
     case WTI_EVICT_VICTIM_NO_BLOCK_MANAGER:
     case WTI_EVICT_VICTIM_NO_PAGE_LOG:
-    case WTI_EVICT_VICTIM_COLD_TIER:
     case WTI_EVICT_VICTIM_ENCRYPTED:
     case WTI_EVICT_VICTIM_COUNT:
         return (false);
@@ -282,16 +279,6 @@ __evict_page_victim_cache_eligible(
     /* Cannot cache root pages. */
     if (__wt_ref_is_root(ref))
         return (WTI_EVICT_VICTIM_ROOT);
-
-    /*
-     * Pages from cold collections must never enter the victim cache: caching cold data wastes
-     * capacity that should serve hot pages. Skipping here also avoids the compression and checksum
-     * work below.
-     */
-    if (S2BT(session)->storage_tier == WT_BTREE_STORAGE_TIER_COLD) {
-        WT_STAT_CONN_INCR(session, disagg_victim_cache_cold_not_cached);
-        return (WTI_EVICT_VICTIM_COLD_TIER);
-    }
 
     *diskp = disk_image;
     return (WTI_EVICT_VICTIM_OK);
@@ -433,6 +420,8 @@ __evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
       .flags = compressed ? WT_PAGE_LOG_COMPRESSED : 0,
       .lsn = block_meta->disagg_lsn,
     };
+    if (S2BT(session)->storage_tier == WT_BTREE_STORAGE_TIER_COLD)
+        F_SET(&args, WT_PAGE_LOG_COLD);
 
     /* Caching here is best effort, don't bubble up the error if it fails. */
     if ((ret = plh->plh_cache_put(
@@ -1815,6 +1804,16 @@ __evict_reconcile(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_flags,
 }
 
 #ifdef HAVE_UNITTEST
+/*
+ * __ut_evict_page_victim_cache --
+ *     Exercise victim-cache insertion in unit tests.
+ */
+void
+__ut_evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
+{
+    __evict_page_victim_cache(session, ref);
+}
+
 const WT_PAGE_HEADER *
 __ut_evict_page_disagg_image(WT_PAGE *page)
 {
