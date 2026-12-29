@@ -254,11 +254,14 @@ __evict_page_victim_cache_eligible(
         return (WTI_EVICT_VICTIM_NO_DISAGG_INFO);
 
     /*
-     * The page was read on the expectation it would not be needed again, and eviction is about to
+     * An explicit won't-need read expects the page not to be read again, and eviction is about to
      * discard it for exactly that reason: caching its image would spend victim cache capacity and
-     * compression work on data we hold no expectation of re-reading.
+     * compression work on data we hold no expectation of re-reading. The read generation alone
+     * cannot tell: a normal read while the cache is over the eviction trigger also marks pages as
+     * wont need, and those pages still want caching.
      */
-    if (__wt_atomic_load_uint64_relaxed(&page->read_gen) == WT_READGEN_WONT_NEED)
+    if (F_ISSET_ATOMIC_16(page, WT_PAGE_READ_WONT_NEED) &&
+      __wt_atomic_load_uint64_relaxed(&page->read_gen) == WT_READGEN_WONT_NEED)
         return (WTI_EVICT_VICTIM_WONT_NEED);
 
     /*

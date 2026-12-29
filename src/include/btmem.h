@@ -825,9 +825,10 @@ struct __wt_page {
 #define WT_PAGE_INTL_OVERFLOW_KEYS 0x0200u /* Internal page has overflow keys (historic only) */
 #define WT_PAGE_INTL_PINDEX_UPDATE 0x0400u /* Page index updated */
 #define WT_PAGE_PREFETCH 0x0800u           /* The page is being pre-fetched */
-#define WT_PAGE_REC_FAIL 0x1000u           /* The previous reconciliation failed on the page. */
-#define WT_PAGE_SPLIT_INSERT 0x2000u       /* A leaf page was split for append */
-#define WT_PAGE_UPDATE_IGNORE 0x4000u      /* Ignore updates on page discard */
+#define WT_PAGE_READ_WONT_NEED 0x1000u     /* The page was read as explicitly not needed again */
+#define WT_PAGE_REC_FAIL 0x2000u           /* The previous reconciliation failed on the page. */
+#define WT_PAGE_SPLIT_INSERT 0x4000u       /* A leaf page was split for append */
+#define WT_PAGE_UPDATE_IGNORE 0x8000u      /* Ignore updates on page discard */
                                            /* AUTOMATIC FLAG VALUE GENERATION STOP 16 */
     wt_shared uint16_t flags_atomic;       /* Atomic flags, use F_*_ATOMIC_16 */
 

@@ -215,6 +215,7 @@ provoke(eligibility_fixture &f, WTI_EVICT_VICTIM_REASON reason)
         f.ref.home = nullptr;
         break;
     case WTI_EVICT_VICTIM_WONT_NEED:
+        F_SET_ATOMIC_16(&f.page, WT_PAGE_READ_WONT_NEED);
         f.page.read_gen = WT_READGEN_WONT_NEED;
         break;
     case WTI_EVICT_VICTIM_COLD_TIER:
@@ -362,6 +363,38 @@ TEST_CASE("Victim cache eligibility: rejecting a cold page is counted", "[evict]
     REQUIRE(f.check(&disk_image) == WTI_EVICT_VICTIM_COLD_TIER);
     REQUIRE(disk_image == nullptr);
     REQUIRE(f.cold_not_cached() == before + 1);
+}
+
+TEST_CASE("Victim cache eligibility: a page marked wont need by cache pressure stays cacheable",
+  "[evict][disagg_cache]")
+{
+    /*
+     * While the cache is over the eviction trigger, ordinary reads mark pages as wont need. That is
+     * a statement about cache pressure, not about the page, and must not keep the page out of the
+     * victim cache: it is exactly then that a victim cache hit saves a read.
+     */
+    eligibility_fixture f;
+    f.page.read_gen = WT_READGEN_WONT_NEED;
+
+    const WT_PAGE_HEADER *disk_image = f.dsk;
+    REQUIRE(f.check(&disk_image) == WTI_EVICT_VICTIM_OK);
+    REQUIRE(disk_image == f.dsk);
+}
+
+TEST_CASE("Victim cache eligibility: an explicitly re-read wont-need page is cacheable again",
+  "[evict][disagg_cache]")
+{
+    /*
+     * A later read that needs the page moves its read generation off wont need; the flag records
+     * only how the page was first read, so the eviction generation decides.
+     */
+    eligibility_fixture f;
+    F_SET_ATOMIC_16(&f.page, WT_PAGE_READ_WONT_NEED);
+    f.page.read_gen = WT_READGEN_START_VALUE + 1;
+
+    const WT_PAGE_HEADER *disk_image = f.dsk;
+    REQUIRE(f.check(&disk_image) == WTI_EVICT_VICTIM_OK);
+    REQUIRE(disk_image == f.dsk);
 }
 
 TEST_CASE(
