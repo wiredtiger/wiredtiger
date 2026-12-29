@@ -45,12 +45,19 @@ __wti_layered_table_manager_destroy(WT_SESSION_IMPL *session)
     WT_LAYERED_TABLE_MAP_ENTRY *entry;
     uint64_t leaked_entries = 0;
     uint32_t first_btree_id = 0;
+    bool check_leaks = !F_ISSET_ATOMIC_32(conn, WT_CONN_PANIC | WT_CONN_LEAK_MEMORY);
 
     if (manager->map != NULL)
         for (size_t i = 0; i < WT_LAYERED_TABLE_MAP_BUCKETS; ++i)
             while ((entry = LIST_FIRST(&manager->map[i])) != NULL) {
-                if (leaked_entries++ == 0)
+                if (leaked_entries == 0)
                     first_btree_id = entry->btree_id;
+                ++leaked_entries;
+                if (check_leaks)
+                    __wt_verbose_debug1(session, WT_VERB_LAYERED,
+                      "layered table map: btree ID %" PRIu32 " still mapped at close with %" PRIu32
+                      " references",
+                      entry->btree_id, entry->ref_count);
                 LIST_REMOVE(entry, q);
                 __wt_free(session, entry);
             }
@@ -60,7 +67,7 @@ __wti_layered_table_manager_destroy(WT_SESSION_IMPL *session)
     __wt_free(session, manager->map);
     __wt_free(session, manager->map_locks);
 
-    if (leaked_entries != 0 && !F_ISSET_ATOMIC_32(conn, WT_CONN_PANIC | WT_CONN_LEAK_MEMORY))
+    if (leaked_entries != 0 && check_leaks)
         __wt_errx(session,
           "layered table map: %" PRIu64 " btree IDs still mapped at close, first %" PRIu32,
           leaked_entries, first_btree_id);
@@ -107,7 +114,7 @@ __layered_table_map_find(WT_SESSION_IMPL *session, size_t bucket, uint32_t btree
 
 /*
  * __wt_layered_table_map_add --
- *     Add a constituent btree ID to the map.
+ *     Take a reference to a constituent btree ID, adding it to the map on the first reference.
  */
 int
 __wt_layered_table_map_add(
@@ -145,7 +152,7 @@ __wt_layered_table_map_add(
 
 /*
  * __wt_layered_table_map_remove --
- *     Remove a constituent btree ID from the map.
+ *     Drop a reference to a constituent btree ID, removing it from the map on the last reference.
  */
 void
 __wt_layered_table_map_remove(WT_SESSION_IMPL *session, uint32_t btree_id)
@@ -158,8 +165,8 @@ __wt_layered_table_map_remove(WT_SESSION_IMPL *session, uint32_t btree_id)
     lock = __layered_table_map_bucket_lock(session, bucket);
     __wt_spin_lock(session, lock);
     entry = __layered_table_map_find(session, bucket, btree_id);
-    WT_ASSERT(session, entry != NULL);
-    if (entry != NULL && --entry->ref_count == 0)
+    WT_ASSERT(session, entry != NULL && entry->ref_count > 0);
+    if (--entry->ref_count == 0)
         LIST_REMOVE(entry, q);
     else
         entry = NULL;
