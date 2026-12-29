@@ -38,6 +38,10 @@ __wt_encode_signed_as_positive
 __wt_futex_wait
 __wt_futex_wake
 __wt_get_verbose_categories
+# FIXME-WT-19368: The layered table map functions have no callers yet. Remove each once it has one.
+__wt_layered_table_map_add
+__wt_layered_table_map_lookup
+__wt_layered_table_map_remove
 __wt_lex_compare
 __wt_lex_compare_skip
 __wt_log_scan
