@@ -30,8 +30,9 @@
 # connection_api
 # [END_TAGS]
 #
-# The connection's data handle hash array grows as tables are opened. Every table stays reachable
-# through it from new sessions, after drops, after a restart and while other threads open tables.
+# The connection's data handle hash array grows as tables are opened, up to its configured maximum.
+# Every table stays reachable through it from new sessions, after drops, after a restart and while
+# other threads open tables.
 
 import wtthread
 import wttest
@@ -75,6 +76,14 @@ class test_dhandle_hash02(wttest.WiredTigerTestCase):
 
         self.reopen_conn()
         self.check_in_new_session(range(1, self.ntables, 2))
+
+    def test_dhandle_hash_max(self):
+        self.reopen_conn(
+            config='hash=(dhandle_buckets=64,dhandle_buckets_max=128),statistics=(fast)')
+        self.create_tables(self.session, range(self.ntables))
+        self.assertEqual(self.get_stat(stat.conn.buckets_dh), 128)
+        self.check_tables(self.session, range(self.ntables))
+        self.check_in_new_session(range(self.ntables))
 
     @wttest.skip_for_hook(
         "disagg", "the hook publishes each create and advances the epoch, racing other threads",

@@ -145,7 +145,8 @@ __session_add_dhandle(WT_SESSION_IMPL *session)
     uint64_t bucket;
 
     /* Keep the chains short: a lookup that misses walks a whole chain. */
-    if (session->dhhash_count >= session->dhhash_size)
+    if (session->dhhash_count >= session->dhhash_size &&
+      session->dhhash_size < S2C(session)->dh_hash_size_max)
         WT_RET(__session_dhandle_hash_grow(session));
 
     /* Allocate a handle cache entry. */

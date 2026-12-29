@@ -288,7 +288,8 @@ __wt_conn_dhandle_alloc(WT_SESSION_IMPL *session, const char *uri, const char *c
     WT_RELEASE_BARRIER();
 
     /* Keep the chains short: a lookup that misses walks a whole chain. */
-    if (S2C(session)->dh_hash_count >= S2C(session)->dh_hash_size)
+    if (S2C(session)->dh_hash_count >= S2C(session)->dh_hash_size &&
+      S2C(session)->dh_hash_size < S2C(session)->dh_hash_size_max)
         WT_ERR(__conn_dhandle_hash_grow(session));
 
     /*

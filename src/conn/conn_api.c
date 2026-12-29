@@ -1994,6 +1994,16 @@ __conn_hash_config(WT_SESSION_IMPL *session, const char *cfg[])
           "Data handle hash bucket size %" PRIu64 " invalid. Must be power of 2",
           (uint64_t)cval.val);
     conn->dh_hash_size = conn->dh_hash_size_initial = (uint64_t)cval.val;
+    WT_RET(__wt_config_gets(session, cfg, "hash.dhandle_buckets_max", &cval));
+    if (!__wt_ispo2((uint32_t)cval.val))
+        WT_RET_MSG(session, EINVAL,
+          "Data handle hash bucket maximum %" PRIu64 " invalid. Must be power of 2",
+          (uint64_t)cval.val);
+    if ((uint64_t)cval.val < conn->dh_hash_size_initial)
+        WT_RET_MSG(session, EINVAL,
+          "Data handle hash bucket maximum %" PRIu64 " is smaller than dhandle_buckets %" PRIu64,
+          (uint64_t)cval.val, conn->dh_hash_size_initial);
+    conn->dh_hash_size_max = (uint64_t)cval.val;
     /* Don't set the values in the statistics here. They're set after the connection is set up. */
 
     /* Hash bucket arrays. */

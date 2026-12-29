@@ -983,6 +983,7 @@ struct __wt_connection_impl {
     uint64_t dh_hash_count;        /* Locked: handles in the data handle hash array */
     uint64_t dh_hash_size;         /* Locked: data handle hash bucket array size */
     uint64_t dh_hash_size_initial; /* Configured data handle hash bucket array size */
+    uint64_t dh_hash_size_max;     /* Data handle hash bucket array size limit */
     uint64_t hash_size;            /* General hash bucket array size */
 
     WT_VERSION recovery_version; /* Version of the database being recovered */
