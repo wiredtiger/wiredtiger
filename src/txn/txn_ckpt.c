@@ -1131,10 +1131,14 @@ __txn_checkpoint(WT_SESSION_IMPL *session, const char *cfg[])
     WT_STAT_CONN_SET(session, checkpoint_state, WT_CHECKPOINT_STATE_ESTABLISH);
     WT_ASSERT_SPINLOCK_OWNED(session, &conn->checkpoint_lock);
 
-    /* Avoid doing work if possible. */
-    WT_RET(__txn_checkpoint_can_skip(session, cfg, &full, &use_timestamp, &can_skip));
+    /* Avoid doing work if possible. On failure, reset the checkpoint state before returning. */
+    if ((ret = __txn_checkpoint_can_skip(session, cfg, &full, &use_timestamp, &can_skip)) != 0) {
+        WT_STAT_CONN_SET(session, checkpoint_state, WT_CHECKPOINT_STATE_INACTIVE);
+        return (ret);
+    }
     if (can_skip) {
         WT_STAT_CONN_INCR(session, checkpoint_skipped);
+        WT_STAT_CONN_SET(session, checkpoint_state, WT_CHECKPOINT_STATE_INACTIVE);
         return (0);
     }
 
@@ -1149,9 +1153,13 @@ __txn_checkpoint(WT_SESSION_IMPL *session, const char *cfg[])
     }
 
     /*
-     * Do a pass over the configuration arguments and figure out what kind of checkpoint this is.
+     * Do a pass over the configuration arguments and figure out what kind of checkpoint this is. On
+     * failure, reset the checkpoint state before returning.
      */
-    WT_RET(__checkpoint_apply_operation(session, cfg, NULL));
+    if ((ret = __checkpoint_apply_operation(session, cfg, NULL)) != 0) {
+        WT_STAT_CONN_SET(session, checkpoint_state, WT_CHECKPOINT_STATE_INACTIVE);
+        return (ret);
+    }
 
     logging = FLD_ISSET(conn->log_flags, WT_CONN_LOG_ENABLED);
 
