@@ -128,10 +128,13 @@ handle_general(WT_EVENT_HANDLER *handler, WT_CONNECTION *conn, WT_SESSION *sessi
 {
     (void)handler;
     (void)conn;
-    (void)arg;
 
     if (type != WT_EVENT_INTERRUPT_EVICTION)
         return (0);
+
+    testutil_assert(arg != NULL);
+    testutil_assert(
+      *((WT_EVICTION_INTERRUPT_SOURCE *)arg) == WT_EVICTION_INTERRUPT_SOURCE_PAGE_LOCKED);
 
     /* The target session bypasses cache assistance, so this is its eviction page-wait callback. */
     testutil_assert(session == target_session);
