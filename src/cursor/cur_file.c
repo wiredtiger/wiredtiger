@@ -784,6 +784,14 @@ __curfile_reopen_int(WT_CURSOR *cursor)
     }
 
     /*
+     * A non-blocking reopen hit a busy handle that is still usable: return EBUSY before setting
+     * WT_CURSTD_DEAD or un-caching the cursor so the caller can retry later.
+     */
+    if (ret == EBUSY && !is_dead && FLD_ISSET(session->lock_flags, WT_SESSION_NO_DHANDLE_WAIT) &&
+      WT_DHANDLE_CAN_REOPEN(dhandle))
+        return (EBUSY);
+
+    /*
      * The data handle may not be available, in which case handle it like a dead handle: fail the
      * reopen, and flag the cursor so that the handle won't be unlocked when subsequently closed.
      */
