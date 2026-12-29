@@ -1108,10 +1108,8 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
     WT_CONFIG_ITEM cval;
     WT_CURSOR *cdump, *cursor;
     WT_CURSOR_BTREE *cbt;
-    WT_DATA_HANDLE *dhandle;
     WT_DECL_RET;
     uint64_t bucket, overwrite_flag;
-    int t_ret;
     bool cacheable, have_config, readonly;
 
     /* cacheable */
@@ -1158,17 +1156,12 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
         if (cursor->uri_hash == hash_value && strcmp(cursor->uri, uri) == 0) {
             if ((ret = cursor->reopen(cursor, false)) != 0) {
                 /*
-                 * A transient dhandle lock conflict is reported like a dead handle. Keep the cursor
-                 * cached when the handle is still usable, otherwise discard it.
+                 * A non-blocking reopen reports EBUSY without un-caching the cursor, so leave it
+                 * cached for a later retry.
                  */
-                if (ret == WT_NOTFOUND && F_ISSET(cursor, WT_CURSTD_DEAD)) {
-                    dhandle = ((WT_CURSOR_BTREE *)cursor)->dhandle;
-                    if (dhandle != NULL && WT_DHANDLE_CAN_REOPEN(dhandle)) {
-                        F_CLR(cursor, WT_CURSTD_DEAD);
-                        t_ret = __wti_cursor_cache(cursor, dhandle);
-                        WT_DHANDLE_CLEAR(session);
-                        return (t_ret == 0 ? EBUSY : t_ret);
-                    }
+                if (ret == EBUSY) {
+                    WT_DHANDLE_CLEAR(session);
+                    return (ret);
                 }
                 F_CLR(cursor, WT_CURSTD_CACHEABLE);
                 WT_DHANDLE_CLEAR(session);

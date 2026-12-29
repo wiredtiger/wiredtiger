@@ -927,10 +927,11 @@ __evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)
 
     /*
      * The checkpoint keeps writing metadata pages as it checkpoints other trees, so reconciling
-     * them ahead of it is wasted work. Shared history store pages hold historical updates bounded
-     * by the checkpoint's pinned stable timestamp, so reconciling them under the checkpoint's
-     * snapshot is safe and prevents dirty history store content piling up until its checkpoint
-     * pass.
+     * them ahead of it is wasted work. Under precise checkpoints, data-page reconciliation only
+     * moves updates at or below the pinned stable timestamp into the history store, and history
+     * store reconciliation ignores snapshot visibility. Allowing the shared history store ahead of
+     * a running checkpoint avoids piling up dirty pages until its pass; the gate remains in place
+     * between checkpoints to limit extra writes when no checkpoint is running.
      */
     if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED) || WT_IS_ANY_METADATA(btree->dhandle))
         return (false);
@@ -1007,6 +1008,10 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
                     WT_STAT_CONN_INCR(session, eviction_server_skip_pages_checkpoint_timestamp);
                     return (true);
                 }
+                /*
+                 * Keep the shared history store subject to the low-pressure skip and out of the
+                 * ahead-of-checkpoint stat because the checkpoint keeps appending to it.
+                 */
                 ahead_of_checkpoint = !WT_IS_SHARED_HS(btree);
             }
         }

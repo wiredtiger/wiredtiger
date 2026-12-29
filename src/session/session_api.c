@@ -136,7 +136,9 @@ __wt_session_cursor_cache_sweep(WT_SESSION_IMPL *session, bool big_sweep)
             t_ret = cursor->reopen(cursor, true);
             if (t_ret != 0) {
                 WT_TRET_NOTFOUND_OK(t_ret);
-                WT_TRET_NOTFOUND_OK(cursor->reopen(cursor, false));
+                if ((t_ret = cursor->reopen(cursor, false)) == EBUSY)
+                    continue;
+                WT_TRET_NOTFOUND_OK(t_ret);
                 WT_TRET(cursor->close(cursor));
                 ++nclosed;
             }

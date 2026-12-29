@@ -157,15 +157,36 @@ TEST_CASE("Eviction work tolerates a busy history store dhandle", "[dhandle][evi
     auto *hs_dhandle = locker->dhandle;
     REQUIRE(__wt_session_release_dhandle(locker) == 0);
 
-    __wt_writelock(locker, &hs_dhandle->rwlock);
+    auto *pass_lock = &S2C(session)->evict->evict_pass_lock;
+    auto *cache = S2C(session)->cache;
     bool eviction_needed = false;
     int ret;
+
+    /* Seed the cached history store byte counter before the handle becomes busy. */
     {
-        pass_lock_guard hold(session, &S2C(session)->evict->evict_pass_lock);
+        pass_lock_guard hold(session, pass_lock);
+        ret = __ut_evict_update_work(session, &eviction_needed);
+    }
+    REQUIRE(ret == 0);
+    const uint64_t seeded_bytes = cache->bytes_hs;
+    REQUIRE(seeded_bytes > 0);
+
+    __wt_writelock(locker, &hs_dhandle->rwlock);
+    {
+        pass_lock_guard hold(session, pass_lock);
         ret = __ut_evict_update_work(session, &eviction_needed);
     }
     __wt_writeunlock(locker, &hs_dhandle->rwlock);
     REQUIRE(ret == 0);
+    CHECK(cache->bytes_hs == seeded_bytes);
+
+    /* The busy lookup must keep the cached cursor and continue reporting history store bytes. */
+    {
+        pass_lock_guard hold(session, pass_lock);
+        ret = __ut_evict_update_work(session, &eviction_needed);
+    }
+    REQUIRE(ret == 0);
+    CHECK(cache->bytes_hs > 0);
 }
 
 TEST_CASE("Cached history store lookup does not wait on a stale cursor in the cursor cache sweep",

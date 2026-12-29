@@ -11,6 +11,7 @@
 #include <filesystem>
 
 #include "wiredtiger.h"
+#include "layered_disagg_utils.h"
 #include "wrappers/connection_wrapper.h"
 #include "wt_internal.h"
 
@@ -185,7 +186,8 @@ TEST_CASE("Shared history store dirty pages can evict ahead of a running checkpo
   "[ckpt_eviction_snapshot][evict]")
 {
     std::filesystem::remove_all(k_db);
-    connection_wrapper wrapper(k_db, "create,precise_checkpoint=true,statistics=(all)");
+    connection_wrapper wrapper(
+      k_db, (layered_disagg_build_cfg("leader") + ",precise_checkpoint=true").c_str());
     WT_SESSION_IMPL *session = wrapper.create_session();
     WT_SESSION_IMPL *writer = wrapper.create_session();
     retire_on_exit guard{session};
@@ -258,6 +260,15 @@ TEST_CASE("Shared history store dirty pages can evict ahead of a running checkpo
 
     SECTION("disaggregated data trees still reconcile ahead of the checkpoint")
     {
+        F_CLR(&dhandle, WT_DHANDLE_HS);
+        REQUIRE_FALSE(__ut_evict_skip_dirty_candidate(session, &page));
+    }
+
+    SECTION("shared history store still hits the low-pressure skip while data trees do not")
+    {
+        modify.page_state = 1; /* Below the low-pressure modify-count threshold. */
+        REQUIRE(__ut_evict_skip_dirty_candidate(session, &page));
+
         F_CLR(&dhandle, WT_DHANDLE_HS);
         REQUIRE_FALSE(__ut_evict_skip_dirty_candidate(session, &page));
     }
