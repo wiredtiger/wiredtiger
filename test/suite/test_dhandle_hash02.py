@@ -33,7 +33,7 @@
 # The connection's data handle hash array grows as tables are opened. Every table stays reachable
 # through it from new sessions, after drops, after a restart and while other threads open tables.
 
-import threading
+import wtthread
 import wttest
 from wiredtiger import stat
 
@@ -76,6 +76,9 @@ class test_dhandle_hash02(wttest.WiredTigerTestCase):
         self.reopen_conn()
         self.check_in_new_session(range(1, self.ntables, 2))
 
+    @wttest.skip_for_hook(
+        "disagg", "the hook publishes each create and advances the epoch, racing other threads",
+        param="schema_epochs")
     def test_dhandle_hash_threads(self):
         errors = []
 
@@ -88,7 +91,7 @@ class test_dhandle_hash02(wttest.WiredTigerTestCase):
             except Exception as e:
                 errors.append(e)
 
-        threads = [threading.Thread(target=worker,
+        threads = [wtthread.Thread(target=worker,
             args=(range(n, self.ntables, self.nthreads),)) for n in range(self.nthreads)]
         for t in threads:
             t.start()
