@@ -1109,9 +1109,9 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
     WT_CURSOR *cdump, *cursor;
     WT_CURSOR_BTREE *cbt;
     WT_DATA_HANDLE *dhandle;
-    int t_ret;
     WT_DECL_RET;
     uint64_t bucket, overwrite_flag;
+    int t_ret;
     bool cacheable, have_config, readonly;
 
     /* cacheable */
