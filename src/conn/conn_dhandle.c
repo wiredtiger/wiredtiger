@@ -200,10 +200,6 @@ __conn_dhandle_hash_grow(WT_SESSION_IMPL *session)
     for (i = 0; i < size; i++)
         TAILQ_INIT(&dhhash[i]);
 
-    /*
-     * Keep the order of each chain, so that a walk of one name's handles that holds a handle across
-     * a release of the handle list lock still finds that name's later handles after it.
-     */
     for (i = 0; i < conn->dh_hash_size; i++)
         while ((dhandle = TAILQ_FIRST(&conn->dhhash[i])) != NULL) {
             TAILQ_REMOVE(&conn->dhhash[i], dhandle, hashq);
@@ -840,75 +836,52 @@ __conn_btree_apply_internal(WT_SESSION_IMPL *session, WT_DATA_HANDLE *dhandle,
 
 /*
  * __wt_conn_btree_apply --
- *     Apply a function to all open btree handles with the given URI.
+ *     Apply a function to all open btree handles.
  */
 int
-__wt_conn_btree_apply(WT_SESSION_IMPL *session, const char *uri,
-  int (*file_func)(WT_SESSION_IMPL *, const char *[]),
+__wt_conn_btree_apply(WT_SESSION_IMPL *session, int (*file_func)(WT_SESSION_IMPL *, const char *[]),
   int (*name_func)(WT_SESSION_IMPL *, const char *, bool *), const char *cfg[])
 {
     WT_CONNECTION_IMPL *conn;
     WT_DATA_HANDLE *dhandle;
     WT_DECL_RET;
-    uint64_t bucket, hash, time_diff, time_start, time_stop;
+    uint64_t time_diff, time_start, time_stop;
 
     conn = S2C(session);
-    /*
-     * If we're given a URI, then we walk only the hash list for that name. If we don't have a URI
-     * we walk the entire dhandle list.
-     */
-    if (uri != NULL) {
-        hash = __wt_hash_city64(uri, strlen(uri));
 
-        for (dhandle = NULL;;) {
-            /* The hash array can grow while the lock is released: find the bucket under it. */
-            WT_WITH_HANDLE_LIST_READ_LOCK(session, bucket = hash & (conn->dh_hash_size - 1);
-              WT_DHANDLE_NEXT(session, dhandle, &conn->dhhash[bucket], hashq));
-            if (dhandle == NULL)
-                return (0);
-
-            if (!F_ISSET(dhandle, WT_DHANDLE_OPEN) || F_ISSET(dhandle, WT_DHANDLE_DEAD) ||
-              __wt_atomic_load_bool_relaxed(&dhandle->outdated) || dhandle->checkpoint != NULL ||
-              strcmp(uri, dhandle->name) != 0)
-                continue;
-            WT_ERR(__conn_btree_apply_internal(session, dhandle, file_func, name_func, cfg));
-        }
-    } else {
-        time_start = 0;
-        if (WT_SESSION_IS_CHECKPOINT(session)) {
-            time_start = __wt_clock(session);
-            __wt_checkpoint_handle_stats_clear(session);
-            F_SET_ATOMIC_32(conn, WT_CONN_CKPT_GATHER);
-        }
-        /*
-         * Walk backwards. The sweep server walks this list forwards, write-locking each handle
-         * across a close that can run long; if both walks went the same way at similar speeds, this
-         * one would keep catching up to whichever handle sweep is currently closing. Walking the
-         * other way, the two cross once per pass instead.
-         */
-        for (dhandle = NULL;;) {
-            WT_WITH_HANDLE_LIST_READ_LOCK(
-              session, WT_DHANDLE_PREV(session, dhandle, &conn->dhqh, __wt_dhandle_qh, q));
-            if (dhandle == NULL)
-                goto done;
-
-            if (!F_ISSET(dhandle, WT_DHANDLE_OPEN) || F_ISSET(dhandle, WT_DHANDLE_DEAD) ||
-              __wt_atomic_load_bool_relaxed(&dhandle->outdated) || !WT_DHANDLE_BTREE(dhandle) ||
-              dhandle->checkpoint != NULL || WT_IS_ANY_METADATA(dhandle))
-                continue;
-
-            WT_ERR(__conn_btree_apply_internal(session, dhandle, file_func, name_func, cfg));
-        }
-done:
-        if (time_start != 0) {
-            F_CLR_ATOMIC_32(conn, WT_CONN_CKPT_GATHER);
-            time_stop = __wt_clock(session);
-            time_diff = WT_CLOCKDIFF_US(time_stop, time_start);
-            __wt_checkpoint_handle_stats(session, time_diff);
-            WT_STAT_CONN_SET(session, checkpoint_handle_walked, conn->dhandle_count);
-        }
-        return (0);
+    time_start = 0;
+    if (WT_SESSION_IS_CHECKPOINT(session)) {
+        time_start = __wt_clock(session);
+        __wt_checkpoint_handle_stats_clear(session);
+        F_SET_ATOMIC_32(conn, WT_CONN_CKPT_GATHER);
     }
+    /*
+     * Walk backwards. The sweep server walks this list forwards, write-locking each handle across a
+     * close that can run long; if both walks went the same way at similar speeds, this one would
+     * keep catching up to whichever handle sweep is currently closing. Walking the other way, the
+     * two cross once per pass instead.
+     */
+    for (dhandle = NULL;;) {
+        WT_WITH_HANDLE_LIST_READ_LOCK(
+          session, WT_DHANDLE_PREV(session, dhandle, &conn->dhqh, __wt_dhandle_qh, q));
+        if (dhandle == NULL)
+            break;
+
+        if (!F_ISSET(dhandle, WT_DHANDLE_OPEN) || F_ISSET(dhandle, WT_DHANDLE_DEAD) ||
+          __wt_atomic_load_bool_relaxed(&dhandle->outdated) || !WT_DHANDLE_BTREE(dhandle) ||
+          dhandle->checkpoint != NULL || WT_IS_ANY_METADATA(dhandle))
+            continue;
+
+        WT_ERR(__conn_btree_apply_internal(session, dhandle, file_func, name_func, cfg));
+    }
+    if (time_start != 0) {
+        F_CLR_ATOMIC_32(conn, WT_CONN_CKPT_GATHER);
+        time_stop = __wt_clock(session);
+        time_diff = WT_CLOCKDIFF_US(time_stop, time_start);
+        __wt_checkpoint_handle_stats(session, time_diff);
+        WT_STAT_CONN_SET(session, checkpoint_handle_walked, conn->dhandle_count);
+    }
+    return (0);
 
 err:
     F_CLR_ATOMIC_32(conn, WT_CONN_CKPT_GATHER);
