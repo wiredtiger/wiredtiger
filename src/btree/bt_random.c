@@ -184,6 +184,11 @@ __random_leaf_insert(WT_CURSOR_BTREE *cbt, bool *validp)
      */
     if (page->entries > 0) {
         start = __wt_random(&cbt->rnd) % page->entries;
+
+        /* Skip the walk if there are no insert lists, that's common for pages read from disk. */
+        if (page->modify == NULL || page->modify->mod_row_insert == NULL)
+            return (0);
+
         for (slot = start; slot < page->entries; ++slot) {
             ins_head = WT_ROW_INSERT(page, &page->pg_row[slot]);
             entries = __random_skip_entries(cbt, ins_head);
