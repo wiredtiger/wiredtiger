@@ -109,17 +109,16 @@ __wt_session_dhandle_try_writelock(WT_SESSION_IMPL *session)
 }
 
 /*
- * __session_dhandle_hash_grow --
- *     Double the number of buckets in the session's handle cache.
+ * __session_dhandle_hash_resize --
+ *     Rehash the session's handle cache into an array of the given number of buckets.
  */
 static int
-__session_dhandle_hash_grow(WT_SESSION_IMPL *session)
+__session_dhandle_hash_resize(WT_SESSION_IMPL *session, uint64_t size)
 {
     struct __dhandles_hash *dhhash;
     WT_DATA_HANDLE_CACHE *dhandle_cache;
-    uint64_t bucket, i, size;
+    uint64_t bucket, i;
 
-    size = session->dhhash_size * 2;
     WT_RET(__wt_calloc_def(session, size, &dhhash));
     for (i = 0; i < size; i++)
         TAILQ_INIT(&dhhash[i]);
@@ -147,7 +146,7 @@ __session_add_dhandle(WT_SESSION_IMPL *session)
     /* Keep the chains short: a lookup that misses walks a whole chain. */
     if (session->dhhash_count >= session->dhhash_size &&
       session->dhhash_size < S2C(session)->dh_hash_size_max)
-        WT_RET(__session_dhandle_hash_grow(session));
+        WT_RET(__session_dhandle_hash_resize(session, session->dhhash_size * 2));
 
     /* Allocate a handle cache entry. */
     WT_RET(__wt_calloc_one(session, &dhandle_cache));
@@ -912,7 +911,7 @@ __wt_session_dhandle_sweep(WT_SESSION_IMPL *session)
     WT_CONNECTION_IMPL *conn;
     WT_DATA_HANDLE *dhandle;
     WT_DATA_HANDLE_CACHE *dhandle_cache, *dhandle_cache_tmp;
-    uint64_t now;
+    uint64_t now, size;
 
     conn = S2C(session);
 
@@ -952,6 +951,16 @@ __wt_session_dhandle_sweep(WT_SESSION_IMPL *session)
             __session_discard_dhandle(session, dhandle_cache);
         }
     }
+
+    /*
+     * Sessions can live long in an application's pool. Shrink only below 1/8 full, so a cache whose
+     * size hovers around a resize point does not rehash on every sweep.
+     */
+    size = session->dhhash_size;
+    while (size > conn->dh_hash_size_initial && session->dhhash_count < size / 8)
+        size /= 2;
+    if (size != session->dhhash_size)
+        WT_IGNORE_RET(__session_dhandle_hash_resize(session, size));
 }
 
 /*
