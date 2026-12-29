@@ -499,9 +499,7 @@ __evict_update_work(WT_SESSION_IMPL *session, bool *eviction_needed)
                 total_dirty += __wt_atomic_load_uint64_relaxed(&hs_tree->bytes_dirty_intl) +
                   __wt_atomic_load_uint64_relaxed(&hs_tree->bytes_dirty_leaf);
                 total_updates += __wt_atomic_load_uint64_relaxed(&hs_tree->bytes_updates);
-            } else if (ret == EBUSY)
-                ret = 0;
-            else {
+            } else if (ret != EBUSY) {
                 WT_RET_NOTFOUND_OK(ret);
                 if (hs_id == WT_HS_ID)
                     WT_STAT_CONN_INCR(session, cache_eviction_hs_cursor_not_cached);
