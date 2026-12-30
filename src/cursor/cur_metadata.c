@@ -62,70 +62,83 @@ err:
 }
 
 /*
- * The settings a layered table decides for each of its constituents, whatever it was created with.
- * They describe a constituent, not the table.
- */
-#define WT_LAYERED_CONSTITUENT_SETTINGS "block_manager=,disaggregated=(page_log=),in_memory=,log="
-
-/*
  * __schema_layered_constituent_config --
- *     Return the configuration of a layered table's constituent, less the settings the table
- *     decides for it. Return WT_NOTFOUND if the table has no such constituent.
+ *     Return the file settings a layered table's constituent was created with, less the settings
+ *     the table decides for it. Return WT_NOTFOUND if the table has no such constituent.
  */
 static int
-__schema_layered_constituent_config(WT_SESSION_IMPL *session, WT_CURSOR *srch,
-  const char *layered_cfg, const char *constituent, const char **configp)
+__schema_layered_constituent_config(
+  WT_SESSION_IMPL *session, const char *layered_cfg, const char *constituent, const char **configp)
 {
-    WT_CONFIG_ITEM cval;
-    WT_DECL_ITEM(buf);
     WT_DECL_RET;
+    char *file_cfg;
     const char *cfg[] = {NULL, NULL};
 
-    WT_ERR(__wt_scr_alloc(session, 0, &buf));
-    WT_ERR(__wt_config_getones(session, layered_cfg, constituent, &cval));
-    WT_ERR(__wt_buf_fmt(session, buf, "%.*s", (int)cval.len, cval.str));
-    srch->set_key(srch, buf->data);
-    WT_ERR_NOTFOUND_OK(srch->search(srch), true);
+    file_cfg = NULL;
+    *configp = NULL;
 
-    if (ret == 0) {
-        WT_ERR(srch->get_value(srch, &cfg[0]));
-        WT_ERR(__wt_config_merge(session, cfg, WT_LAYERED_CONSTITUENT_SETTINGS, configp));
-    }
+    WT_ERR(__wt_layered_constituent_file_config(session, layered_cfg, constituent, &file_cfg));
+    cfg[0] = file_cfg;
+    WT_ERR(__wt_config_merge(session, cfg, WT_LAYERED_CONSTITUENT_SETTINGS, configp));
 
 err:
-    __wt_scr_free(session, &buf);
+    __wt_free(session, file_cfg);
     return (ret);
+}
+
+/*
+ * __schema_layered_assert_same_settings --
+ *     In diagnostic builds, assert that the ingest constituent of a layered table, if it has one,
+ *     was created with the same settings as the stable constituent.
+ */
+static int
+__schema_layered_assert_same_settings(
+  WT_SESSION_IMPL *session, const char *layered_cfg, const char *stable_cfg)
+{
+#ifdef HAVE_DIAGNOSTIC
+    WT_DECL_RET;
+    const char *ingest_cfg;
+
+    ret = __schema_layered_constituent_config(session, layered_cfg, "ingest", &ingest_cfg);
+    if (ret == WT_NOTFOUND)
+        return (0);
+    WT_RET(ret);
+
+    WT_ASSERT_ALWAYS(session, strcmp(ingest_cfg, stable_cfg) == 0,
+      "the constituents of a layered table have different settings: ingest \"%s\", stable \"%s\"",
+      ingest_cfg, stable_cfg);
+    __wt_free(session, ingest_cfg);
+#else
+    WT_UNUSED(session);
+    WT_UNUSED(layered_cfg);
+    WT_UNUSED(stable_cfg);
+#endif
+    return (0);
 }
 
 /*
  * __schema_layered_file_config --
  *     Return the file settings a layered table was created with. Its entry doesn't record them, its
- *     constituents do.
+ *     constituents do. Both stable and ingest have the same config so it doesn't matter which one
+ *     to get.
  */
 static int
-__schema_layered_file_config(
-  WT_SESSION_IMPL *session, WT_CURSOR *srch, const char *layered_cfg, const char **cfgp)
+__schema_layered_file_config(WT_SESSION_IMPL *session, const char *layered_cfg, const char **cfgp)
 {
-    WT_CONFIG_ITEM cval;
     WT_DECL_RET;
 
-    /*
-     * FIXME-WT-19489: An ingest constituent created on first use doesn't have the table's settings.
-     * Once it does, the two constituents can be checked to always have the same content here.
-     * Currently stable has preference.
-     */
-    ret = __schema_layered_constituent_config(session, srch, layered_cfg, "stable", cfgp);
-    if (ret == WT_NOTFOUND)
-        ret = __schema_layered_constituent_config(session, srch, layered_cfg, "ingest", cfgp);
+    ret = __schema_layered_constituent_config(session, layered_cfg, "stable", cfgp);
+    if (ret == 0)
+        return (__schema_layered_assert_same_settings(session, layered_cfg, *cfgp));
+    WT_RET_NOTFOUND_OK(ret);
 
-    if (ret == WT_NOTFOUND) {
-        WT_RET(__wt_config_getones(session, layered_cfg, "ingest", &cval));
-        WT_RET_MSG(session, ret,
-          "metadata information for layered table constituent \"%.*s\" not found", (int)cval.len,
-          cval.str);
-    }
+    /* The ingest constituent stands in on a table that has no stable constituent yet. */
+    ret = __schema_layered_constituent_config(session, layered_cfg, "ingest", cfgp);
+    if (ret != WT_NOTFOUND)
+        return (ret);
 
-    return (ret);
+    WT_RET_MSG(session, WT_NOTFOUND,
+      "metadata information for the constituents of a layered table not found: %s", layered_cfg);
 }
 
 /*
@@ -190,10 +203,9 @@ __schema_create_collapse(WT_SESSION_IMPL *session, WT_CURSOR_METADATA *mdc, cons
         WT_ERR(__schema_source_config(session, c, v, --cfg, &layered_source));
         if (layered_source)
             layered_cfg = *cfg;
-    } else if (WT_PREFIX_MATCH(key, "layered:")) {
-        c = mdc->create_cursor;
+    } else if (WT_PREFIX_MATCH(key, "layered:"))
         layered_cfg = value;
-    } else if (WT_PREFIX_SKIP(key, "colgroup:") || WT_PREFIX_SKIP(key, "index:")) {
+    else if (WT_PREFIX_SKIP(key, "colgroup:") || WT_PREFIX_SKIP(key, "index:")) {
         if (strchr(key, ':') != NULL) {
             c = mdc->create_cursor;
             WT_ERR(__wt_strdup(session, value, --cfg));
@@ -203,7 +215,7 @@ __schema_create_collapse(WT_SESSION_IMPL *session, WT_CURSOR_METADATA *mdc, cons
     }
 
     if (layered_cfg != NULL)
-        WT_ERR(__schema_layered_file_config(session, c, layered_cfg, --cfg));
+        WT_ERR(__schema_layered_file_config(session, layered_cfg, --cfg));
 
     WT_ASSERT(session, cfg > _cfg);
 

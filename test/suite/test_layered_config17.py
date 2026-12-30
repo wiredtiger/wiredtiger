@@ -30,7 +30,7 @@
 # same settings. Test this for layered tables, with every setting that can be given to them.
 
 import os, sys
-import wttest
+import wiredtiger, wttest
 from helper import WiredTigerCursor
 from helper_disagg import disagg_test_class, DisaggSchemaEpochMixin, gen_disagg_storages
 from wtscenario import make_scenarios
@@ -248,3 +248,9 @@ class test_layered_config17(DisaggSchemaEpochMixin, wttest.WiredTigerTestCase):
 
         reported = self.created_config(self.session, self.uri)
         self.assertEqual(config_to_dict(reported), self.expected(self.all_settings))
+
+    # A layered table cannot be in-memory: its stable table never is.
+    def test_in_memory_rejected(self):
+        self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
+            lambda: self.session.create(self.uri, f'in_memory=true,{self.layered_config}'),
+            '/In-memory is not supported for layered/')

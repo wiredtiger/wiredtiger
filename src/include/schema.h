@@ -105,6 +105,18 @@ struct __wt_truncate_list {
 };
 
 /*
+ * The settings a layered table decides for each of its constituents, whatever it was created with.
+ * The stable constituent is the table's durable data in shared storage; the ingest constituent is
+ * the node's own in-memory layer over it. Neither is logged, so every update has a timestamp. The
+ * block manager is set on both because it tells a shared tree from a local one without opening it.
+ */
+#define WT_LAYERED_INGEST_CONFIG \
+    "block_manager=default,in_memory=true,log=(enabled=false),disaggregated=(page_log=none)"
+#define WT_LAYERED_STABLE_CONFIG "block_manager=disagg,in_memory=false,log=(enabled=false)"
+/* The same settings by name, to take them out of a constituent's configuration. */
+#define WT_LAYERED_CONSTITUENT_SETTINGS "block_manager=,disaggregated=(page_log=),in_memory=,log="
+
+/*
  * WT_LAYERED_TABLE --
  *	Handle for a layered table.
  */

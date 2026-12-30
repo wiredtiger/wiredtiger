@@ -96,7 +96,7 @@ class test_layered_schema37(DisaggSchemaEpochMixin, wttest.WiredTigerTestCase):
         self.assertTrue(self.follower_has_ingest_metadata(self.layered_uri))
 
         config = self.follower_metadata(self.ingest_uri)
-        for setting in (f'key_format="{self.key_format}"', f'value_format="{self.value_format}"',
+        for setting in (f'key_format={self.key_format}', f'value_format={self.value_format}',
             'in_memory=true', 'log=(enabled=false)'):
             self.assertIn(setting, config)
         with WiredTigerCursor(self.session_follow, 'file:WiredTigerShared.wt_stable') as cursor:

@@ -339,12 +339,14 @@ def session_create_replace(orig_session_create, session_self, uri, config):
     # This makes the logic easier.
     config_str = '' if config == None else config
 
-    # If the test isn't creating a table (i.e., it's a column store or lsm) create it as a
-    # regular (not layered) object.  Otherwise we get disagg storage from the connection defaults.
+    # If the test isn't creating a table (i.e., it's a column store or lsm), or is creating an
+    # in-memory table, create it as a regular (not layered) object.  Otherwise we get disagg storage
+    # from the connection defaults.
     mark_table_as_layered = (
         uri.startswith("table:")
         and 'colgroups=' not in config_str
         and 'import=' not in config_str
+        and 'in_memory=true' not in config_str
         and 'key_format=r' not in config_str
         and 'type=lsm' not in config_str
         and not marked_as_non_layered(uri)
