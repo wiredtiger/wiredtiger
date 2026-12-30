@@ -513,7 +513,7 @@ retry:
               create_epoch <= __wt_get_stable_disaggregated_schema_epoch(session);
 
             try_publish = covered && F_ISSET_ATOMIC_32(btree, WT_BTREE_AWAITS_PUBLISH) &&
-              __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader);
+              __wt_conn_is_leader(conn);
             if (!try_publish) {
                 WT_STAT_CONN_INCR(session, eviction_server_skip_trees_eviction_disabled);
                 __evict_disagg_btree_skip_count(session, btree);

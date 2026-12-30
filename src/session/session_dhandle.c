@@ -999,7 +999,7 @@ __session_dhandle_stable_delay_stress(WT_SESSION_IMPL *session, const char *uri)
         return;
 
     /* Only followers race a checkpoint pickup. */
-    if (__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+    if (__wt_conn_is_leader(S2C(session)))
         return;
 
     /*

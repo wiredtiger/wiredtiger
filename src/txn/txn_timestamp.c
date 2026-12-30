@@ -426,7 +426,7 @@ __wt_txn_global_set_timestamp(WT_SESSION_IMPL *session, const char *cfg[])
      * one is already set. These are hard invariants, so validate them even under force.
      */
     if (has_step_down) {
-        if (!__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+        if (!__wt_conn_is_leader(S2C(session)))
             WT_RET_MSG(session, EINVAL,
               "set_timestamp: step down timestamp can only be set on a disaggregated leader");
         if (__wt_atomic_load_uint64_relaxed(&txn_global->step_down_timestamp) != WT_TS_NONE)
@@ -506,8 +506,7 @@ __wt_txn_global_set_timestamp(WT_SESSION_IMPL *session, const char *cfg[])
      */
     last_ckpt_disagg_epoch = __wt_atomic_load_uint64_acquire(
       &S2C(session)->disaggregated_storage.last_checkpoint_schema_epoch);
-    if (has_stable_disagg_epoch &&
-      __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader) &&
+    if (has_stable_disagg_epoch && __wt_conn_is_leader(S2C(session)) &&
       stable_disagg_epoch < last_ckpt_disagg_epoch) {
         __wt_readunlock(session, &txn_global->rwlock);
         WT_RET_MSG(session, EINVAL,
@@ -894,8 +893,7 @@ __txn_check_follower_checkpoint_ts(WT_SESSION_IMPL *session, const char *name, w
     wt_timestamp_t checkpoint_ts;
     char ts_string[2][WT_TS_INT_STRING_SIZE];
 
-    if (!__wt_conn_is_disagg(session) ||
-      __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+    if (!__wt_conn_is_disagg(session) || __wt_conn_is_leader(S2C(session)))
         return (0);
 
     checkpoint_ts = __wt_atomic_load_uint64_acquire(

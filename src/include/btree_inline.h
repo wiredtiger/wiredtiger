@@ -2720,7 +2720,7 @@ __wt_btree_can_discard(WT_SESSION_IMPL *session)
     if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED))
         return (true);
 
-    if (!__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader))
+    if (!__wt_conn_is_leader(conn))
         return (true);
 
     rec_lsn_max = __wt_atomic_load_uint64_relaxed(&btree->rec_lsn_max);

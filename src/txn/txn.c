@@ -240,7 +240,7 @@ __txn_snapshot_record_disagg(WT_SESSION_IMPL *session)
      * is bumped, so a snapshot that records the new role also observes the new generation and
      * cannot validate against the era it just left.
      */
-    if (__wt_atomic_load_bool_acquire(&conn->layered_table_manager.leader))
+    if (__wt_conn_is_leader(conn))
         F_SET(session->txn, WT_TXN_DISAGG_ROLE_LEADER);
     else
         F_CLR(session->txn, WT_TXN_DISAGG_ROLE_LEADER);
@@ -280,8 +280,7 @@ static WT_INLINE bool
 __txn_snapshot_validate_disagg(WT_SESSION_IMPL *session)
 {
     if (__wt_gen(session, WT_GEN_DISAGG_ROLE) != __wt_session_gen(session, WT_GEN_DISAGG_ROLE) ||
-      __wt_atomic_load_bool_acquire(&S2C(session)->layered_table_manager.leader) !=
-        F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER))
+      __wt_conn_is_leader(S2C(session)) != F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER))
         return (false);
     if (F_ISSET(session->txn, WT_TXN_DISAGG_ROLE_LEADER))
         return (true);
@@ -3388,8 +3387,7 @@ __wt_txn_global_shutdown(WT_SESSION_IMPL *session, const char **cfg)
          * real leader, the storage layer services should return an error as it is not allowed to
          * write.
          */
-        if (!skip_checkpoint &&
-          (!conn_is_disagg || __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader))) {
+        if (!skip_checkpoint && (!conn_is_disagg || __wt_conn_is_leader(conn))) {
             WT_TRET(__wt_open_internal_session(conn, "close_ckpt", true, 0, 0, &s));
             if (s != NULL) {
                 const char *checkpoint_cfg[] = {

@@ -706,9 +706,7 @@ __clayered_enter(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode, bool p
     uint32_t flags;
 
 restart:
-    role = __wt_atomic_load_bool_acquire(&conn->layered_table_manager.leader) ?
-      WTI_CLAYERED_ROLE_LEADER :
-      WTI_CLAYERED_ROLE_FOLLOWER;
+    role = __wt_conn_is_leader(conn) ? WTI_CLAYERED_ROLE_LEADER : WTI_CLAYERED_ROLE_FOLLOWER;
     role_gen = __wt_gen(session, WT_GEN_DISAGG_ROLE);
     flags = __clayered_enter_flags(clayered, mode, role, role_gen);
 
@@ -1507,8 +1505,7 @@ __clayered_ignore_missing_stable(WT_SESSION_IMPL *session, WTI_CLAYERED_ROLE rol
      * attempt the open.
 
      */
-    return (role == WTI_CLAYERED_ROLE_LEADER &&
-      !__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+    return (role == WTI_CLAYERED_ROLE_LEADER && !__wt_conn_is_leader(S2C(session)));
 }
 
 /*
@@ -1917,7 +1914,7 @@ __wt_clayered_range_truncate_stable_replay(WT_TRUNCATE_INFO *trunc_info)
     WT_ASSERT(session, F_ISSET(session, WT_SESSION_INGEST_REPLAY));
     WT_ASSERT(session,
       __wt_dhandle_shared_btree_kind(CUR2BT(trunc_info->start)->dhandle) == WT_SHARED_BTREE_LIVE);
-    WT_ASSERT(session, __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+    WT_ASSERT(session, __wt_conn_is_leader(S2C(session)));
 
     /* Both boundary cursors must be fully positioned. */
     WT_ASSERT(session, F_ISSET(trunc_info->start, WT_CURSTD_KEY_INT));
@@ -1957,7 +1954,7 @@ __wt_layered_truncate(WT_TRUNCATE_INFO *trunc_info)
      * mode, we need to perform truncate on the ingest table and add an entry inside the truncate
      * list.
      */
-    if (__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+    if (__wt_conn_is_leader(S2C(session)))
         WT_RET(__clayered_truncate_leader(trunc_info));
     else {
         WT_ASSERT(session,

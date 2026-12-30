@@ -1191,7 +1191,7 @@ __create_layered(WT_SESSION_IMPL *session, const char *uri, bool exclusive, cons
      * boundary. The schema lock held here serializes the timestamp, making the relaxed load safe.
      */
     step_down_ts = __wt_atomic_load_uint64_relaxed(&conn->txn_global.step_down_timestamp);
-    if (__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader)) {
+    if (__wt_conn_is_leader(conn)) {
         if (step_down_ts == WT_TS_NONE) {
             WT_ERR(__wt_schema_create(session, stable_uri, constituent_cfg));
         } else {

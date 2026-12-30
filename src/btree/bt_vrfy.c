@@ -132,7 +132,7 @@ __verify_config(WT_SESSION_IMPL *session, const char *cfg[], WT_VSTUFF *vs)
     if (vs->fix_btree_size) {
         if (F_ISSET(S2C(session), WT_CONN_READONLY))
             WT_RET_MSG(session, ENOTSUP, "fix_btree_size requires a writable connection");
-        if (!__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+        if (!__wt_conn_is_leader(S2C(session)))
             WT_RET_MSG(
               session, ENOTSUP, "fix_btree_size requires a disaggregated leader connection");
     }
@@ -362,8 +362,7 @@ __wt_verify_metadata_consistency(WT_SESSION_IMPL *session)
      * The shared metadata is only reachable on a disaggregated leader; followers rely on the
      * equivalent check performed during checkpoint pickup.
      */
-    if (__wt_conn_is_disagg(session) &&
-      __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+    if (__wt_conn_is_disagg(session) && __wt_conn_is_leader(S2C(session)))
         WT_ERR(__verify_unique_shared_ids(session));
 
 err:

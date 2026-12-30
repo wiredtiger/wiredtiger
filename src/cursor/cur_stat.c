@@ -520,7 +520,7 @@ retry:
      * Now do the stable table. A table created while the step-down timestamp was set has no stable
      * constituent until a later step-up creates one, so it reports the same way a follower does.
      */
-    if (!__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader) ||
+    if (!__wt_conn_is_leader(S2C(session)) ||
       __wt_atomic_load_bool_relaxed(&layered->step_down_created)) {
         /*
          * Neither case has the stable's pages resident in the local cache, so its non-walk stats

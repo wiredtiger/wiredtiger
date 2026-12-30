@@ -668,7 +668,7 @@ __wt_schema_open_layered(WT_SESSION_IMPL *session)
      * held here serializes the timestamp, making the relaxed load safe.
      */
     conn = S2C(session);
-    if (__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader) &&
+    if (__wt_conn_is_leader(conn) &&
       __wt_atomic_load_uint64_relaxed(&conn->txn_global.step_down_timestamp) != WT_TS_NONE) {
         WT_RET_NOTFOUND_OK(ret = __wt_metadata_search(session, layered->stable_uri, &stable_value));
         if (ret == WT_NOTFOUND)

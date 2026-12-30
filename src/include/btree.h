@@ -269,9 +269,8 @@ struct __wt_btree {
  * btree may only be dirtied by the leader, except that an outdated one can still be dirtied, for
  * example when resolving prepared updates; eviction discards its dirty pages without writing them.
  */
-#define WT_BTREE_DISAGG_DIRTY_ALLOWED(session)                                      \
-    (!F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) ||                             \
-      __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader) || \
+#define WT_BTREE_DISAGG_DIRTY_ALLOWED(session)                                               \
+    (!F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) || __wt_conn_is_leader(S2C(session)) || \
       __wt_btree_is_outdated_disagg(session))
 #endif
 

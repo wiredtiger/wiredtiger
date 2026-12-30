@@ -356,8 +356,7 @@ __wt_checkpoint_get_handles(WT_SESSION_IMPL *session, const char *cfg[])
 
     if (__wt_conn_is_disagg(session)) {
         /* Skip checkpointing shared tables if we are not a leader. */
-        if (F_ISSET(btree, WT_BTREE_DISAGGREGATED) &&
-          !__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+        if (F_ISSET(btree, WT_BTREE_DISAGGREGATED) && !__wt_conn_is_leader(S2C(session)))
             return (0);
         /* Skip checkpointing outdated trees. */
         if (__wt_atomic_load_bool_relaxed(&btree->dhandle->outdated))
@@ -1325,8 +1324,7 @@ __checkpoint_parse_config(WT_SESSION_IMPL *session, const char *cfg[])
     WT_RET(__wt_config_gets(session, cfg, "debug.database_size_fix", &cval));
     ckpt_cfg->database_size_fix = cval.val != 0;
     if (ckpt_cfg->database_size_fix &&
-      !(__wt_conn_is_disagg(session) &&
-        __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader)))
+      !(__wt_conn_is_disagg(session) && __wt_conn_is_leader(S2C(session))))
         WT_RET_MSG(
           session, ENOTSUP, "database_size_fix requires a disaggregated leader connection");
 
@@ -1837,8 +1835,7 @@ __checkpoint_db_internal(WT_SESSION_IMPL *session, const char *cfg[])
     conn->disaggregated_storage.cur_checkpoint_timestamp = ckpt_tmp_ts;
     conn->disaggregated_storage.cur_schema_epoch = ckpt_disagg_schema_epoch;
     ckpt_disagg_write_epoch = ckpt_disagg_schema_epoch;
-    if (__wt_conn_is_disagg(session) &&
-      __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader)) {
+    if (__wt_conn_is_disagg(session) && __wt_conn_is_leader(conn)) {
         WT_ERR(__checkpoint_disagg_get_write_epoch(
           session, ckpt_disagg_schema_epoch, &ckpt_disagg_write_epoch));
         __wt_verbose_debug1(session, WT_VERB_DISAGGREGATED_STORAGE,
@@ -1873,8 +1870,7 @@ __checkpoint_db_internal(WT_SESSION_IMPL *session, const char *cfg[])
     __checkpoint_timing_stress(session, WT_TIMING_STRESS_HS_CHECKPOINT_DELAY, &tsp);
 
     /* Get the handle to the shared history store. */
-    if (__wt_conn_is_disagg(session) &&
-      __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader)) {
+    if (__wt_conn_is_disagg(session) && __wt_conn_is_leader(conn)) {
         WT_ERR_ERROR_OK(
           __wt_session_get_dhandle(session, WT_HS_URI_SHARED, NULL, NULL, 0), ENOENT, false);
         hs_dhandle_shared = session->dhandle;
@@ -1895,8 +1891,7 @@ __checkpoint_db_internal(WT_SESSION_IMPL *session, const char *cfg[])
      * Copy any updated metadata to the shared metadata table. Compute the drop size first so we can
      * adjust the overall database size after the checkpoint completes.
      */
-    if (__wt_conn_is_disagg(session) &&
-      __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader)) {
+    if (__wt_conn_is_disagg(session) && __wt_conn_is_leader(conn)) {
         WT_WITH_SCHEMA_LOCK(session,
           ret = __wt_disagg_shared_metadata_queue_process(
             session, ckpt_disagg_schema_epoch, &drop_size));
@@ -2957,8 +2952,7 @@ __checkpoint_disagg_put(
 
     WT_CONNECTION_IMPL *conn = S2C(session);
 
-    if (!__wt_conn_is_disagg(session) ||
-      !__wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader))
+    if (!__wt_conn_is_disagg(session) || !__wt_conn_is_leader(conn))
         return (0);
 
     /*
@@ -3507,8 +3501,7 @@ __checkpoint_metadata(WT_SESSION_IMPL *session, const char *cfg[], WT_TXN *txn)
      * uncommitted updates). In that case, we may evict it and the checkpoint transaction cannot
      * commit as the updates have gone from memory.
      */
-    if (__wt_conn_is_disagg(session) &&
-      __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader)) {
+    if (__wt_conn_is_disagg(session) && __wt_conn_is_leader(conn)) {
         WT_RET(__wt_session_get_dhandle(session, WT_DISAGG_METADATA_URI, NULL, NULL, 0));
         if (__wt_atomic_load_bool_relaxed(&S2BT(session)->modified))
             ret = __wt_checkpoint_file(session, cfg);
