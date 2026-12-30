@@ -146,7 +146,7 @@ class test_layered_fast_truncate25(LayeredFastTruncateConfigMixin, wttest.WiredT
             self.assertGreater(after['examined'], before['examined'])
             self.assertEqual(after['removed'] - before['removed'], 1)
 
-    # 1. Search before any truncates and check one call and miss with no entries walked.
+    # 1. Search, write, and roll back a truncate on an empty list and check calls, hits, misses and walked stay zero.
     # 2. Commit a truncate, search inside and outside its range, and check call, hit, miss and walk counts.
     # 3. Check table-level counts and that searches leave the other table's counts unchanged.
     # 4. Attempt a duplicate insert outside the range and check misses increase without additional hits.
@@ -162,10 +162,29 @@ class test_layered_fast_truncate25(LayeredFastTruncateConfigMixin, wttest.WiredT
         before = self.get_conn_lt_stats(counters)
         self.key_exists(80)
         after = self.get_conn_lt_stats(counters)
-        self.assertEqual(after['calls'] - before['calls'], 1, 'empty-list search should count one call')
+        self.assertEqual(after['calls'] - before['calls'], 0, 'empty-list search should skip searching')
         self.assertEqual(after['hits'] - before['hits'], 0, 'empty-list search should not count a hit')
-        self.assertEqual(after['misses'] - before['misses'], 1, 'empty-list search should count one miss')
+        self.assertEqual(after['misses'] - before['misses'], 0, 'empty-list search should not count a miss')
         self.assertEqual(after['walked'] - before['walked'], 0, 'empty-list search should walk no entries')
+
+        before = after
+        with closing(self.session.open_cursor(self.uri)) as cursor:
+            with self.transaction(rollback=True):
+                cursor[200] = 'v'
+        after = self.get_conn_lt_stats(counters)
+        self.assertEqual(after['calls'] - before['calls'], 0, 'empty-list write should skip searching')
+        self.assertEqual(after['hits'] - before['hits'], 0, 'empty-list write should not count a hit')
+        self.assertEqual(after['misses'] - before['misses'], 0, 'empty-list write should not count a miss')
+        self.assertEqual(after['walked'] - before['walked'], 0, 'empty-list write should walk no entries')
+
+        before = after
+        with self.transaction(rollback=True):
+            self.truncate_on(self.session, 20, 40)
+        after = self.get_conn_lt_stats(counters)
+        self.assertEqual(after['calls'] - before['calls'], 0, 'empty-list truncate should skip searching')
+        self.assertEqual(after['hits'] - before['hits'], 0, 'empty-list truncate should not count a hit')
+        self.assertEqual(after['misses'] - before['misses'], 0, 'empty-list truncate should not count a miss')
+        self.assertEqual(after['walked'] - before['walked'], 0, 'empty-list truncate should walk no entries')
 
         self.truncate(20, 40, commit_timestamp=20)
         before = self.get_conn_lt_stats(counters)

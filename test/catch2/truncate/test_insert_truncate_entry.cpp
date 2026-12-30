@@ -134,6 +134,8 @@ SCENARIO("adding an entry inserts one entry into the truncate list", "[truncate_
     GIVEN("a follower with an empty truncate list")
     {
         follower_connection connection;
+        REQUIRE(__wt_atomic_load_uint64_relaxed(
+                  &connection.layered_table().truncate_list.entry_count) == 0);
 
         WHEN("an entry is inserted")
         {
@@ -142,6 +144,8 @@ SCENARIO("adding an entry inserts one entry into the truncate list", "[truncate_
             THEN("exactly one entry appears on the truncate list")
             {
                 REQUIRE(truncate_list_size(connection.layered_table()) == 1);
+                REQUIRE(__wt_atomic_load_uint64_relaxed(
+                          &connection.layered_table().truncate_list.entry_count) == 1);
             }
         }
     }
@@ -234,6 +238,8 @@ SCENARIO("adding multiple entries stores them in insertion order", "[truncate_li
             THEN("the entries appear on the truncate list in insertion order")
             {
                 REQUIRE(truncate_list_size(connection.layered_table()) == keys.size());
+                REQUIRE(__wt_atomic_load_uint64_relaxed(
+                          &connection.layered_table().truncate_list.entry_count) == keys.size());
 
                 const auto *entry = truncate_list_head(connection.layered_table());
                 for (const auto &[start_key, stop_key] : keys) {

@@ -50,6 +50,8 @@ SCENARIO(
             THEN("the truncate list entry is removed")
             {
                 REQUIRE(truncate_list_size(fixture.layered_table()) == 0);
+                REQUIRE(__wt_atomic_load_uint64_relaxed(
+                          &fixture.layered_table().truncate_list.entry_count) == 0);
             }
         }
     }
@@ -159,6 +161,8 @@ SCENARIO("rolling back affects only the targeted entry in a multi-entry truncate
             {
                 const auto expected_size = size - 1u;
                 REQUIRE(truncate_list_size(fixture.layered_table()) == expected_size);
+                REQUIRE(__wt_atomic_load_uint64_relaxed(
+                          &fixture.layered_table().truncate_list.entry_count) == expected_size);
             }
         }
     }

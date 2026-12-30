@@ -45,6 +45,7 @@ struct TruncVisibleCheckFixture {
         REQUIRE(__wt_calloc(session, 1, sizeof(WT_LAYERED_TABLE), &layered_table) == 0);
         layered_table->iface.name = "layered:unit_test_table";
         TAILQ_INIT(&layered_table->truncate_list.qh);
+        __wt_atomic_store_uint64_relaxed(&layered_table->truncate_list.entry_count, 0);
         REQUIRE(__wt_rwlock_init(session, &layered_table->truncate_list.lock) == 0);
         layered_table->collator = nullptr;
     }
@@ -57,6 +58,7 @@ struct TruncVisibleCheckFixture {
             TAILQ_REMOVE(&layered_table->truncate_list.qh, t, q);
             __wt_free(session, t);
         }
+        __wt_atomic_store_uint64_relaxed(&layered_table->truncate_list.entry_count, 0);
 
         __wt_rwlock_destroy(session, &layered_table->truncate_list.lock);
         __wt_free(session, layered_table);
@@ -86,7 +88,7 @@ struct TruncVisibleCheckFixture {
         t->stop_key.data = stop_key;
         t->stop_key.size = strlen(stop_key);
 
-        TAILQ_INSERT_TAIL(&layered_table->truncate_list.qh, t, q);
+        truncate_list_helpers::append_truncate_entry(layered_table->truncate_list, t);
     }
 
     /* Build a stack-allocated WT_ITEM pointing at a string literal. */

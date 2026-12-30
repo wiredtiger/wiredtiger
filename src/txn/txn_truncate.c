@@ -72,6 +72,10 @@ __truncate_entry_remove(
     WT_ASSERT(session, __wt_atomic_load_uint32_relaxed(&layered_table->iface.references) > 0);
 
     TAILQ_REMOVE(&truncate_list->qh, entry, q);
+    uint64_t count = __wt_atomic_load_uint64_relaxed(&truncate_list->entry_count);
+    WT_ASSERT(session, count > 0);
+    WT_ASSERT(session, TAILQ_EMPTY(&truncate_list->qh) == (count == 1));
+    __wt_atomic_store_uint64_relaxed(&truncate_list->entry_count, count - 1);
 
     if (TAILQ_EMPTY(&truncate_list->qh))
         WT_DHANDLE_RELEASE(&layered_table->iface);
@@ -182,10 +186,14 @@ __txn_insert_truncate_entry_helper(
         !__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader),
       "truncate list entries cannot be inserted during step-up or leader mode");
 
+    uint64_t count = __wt_atomic_load_uint64_relaxed(&truncate_list->entry_count);
+    WT_ASSERT(session, TAILQ_EMPTY(&truncate_list->qh) == (count == 0));
+
     if (TAILQ_EMPTY(&truncate_list->qh))
         WT_DHANDLE_ACQUIRE(&layered_table->iface);
 
     TAILQ_INSERT_TAIL(&truncate_list->qh, entry, q);
+    __wt_atomic_store_uint64_relaxed(&truncate_list->entry_count, count + 1);
 
     __wt_writeunlock(session, &truncate_list->lock);
 
@@ -269,6 +277,9 @@ __truncate_search(WT_SESSION_IMPL *session, WT_TRUNCATE_LIST *truncate_list, WT_
 {
     WT_ASSERT(session, is_foundp != NULL);
     WT_ASSERT(session, __wt_rwlock_islocked(session, &truncate_list->lock));
+    WT_ASSERT(session,
+      TAILQ_EMPTY(&truncate_list->qh) ==
+        (__wt_atomic_load_uint64_relaxed(&truncate_list->entry_count) == 0));
     *is_foundp = false;
 
     WT_STAT_CONN_DSRC_INCR(session, layered_truncate_list_search_calls);
@@ -326,7 +337,13 @@ __wt_layered_table_truncate_detect_write_conflict(WT_SESSION_IMPL *session,
     if (FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_DISAGG_SLOW_TRUNCATE_FOLLOWER))
         return (0);
 
-    /* FIXME-WT-17384: Investigate the use of atomics to minimize locking. */
+    /*
+     * Non-zero readers take the read lock before touching the list; zero matches the existing
+     * check-then-insert window.
+     */
+    if (__wt_atomic_load_uint64_relaxed(&truncate_list->entry_count) == 0)
+        return (0);
+
     __wt_readlock(session, &truncate_list->lock);
 
     /*
@@ -366,9 +383,15 @@ __wt_layered_table_truncate_detect_non_ingest_write_conflict(WT_SESSION_IMPL *se
     bool is_found = false;
     uint64_t walked = 0;
 
+    if (__wt_atomic_load_uint64_relaxed(&truncate_list->entry_count) == 0)
+        return (0);
+
     WT_STAT_CONN_DSRC_INCR(session, layered_truncate_list_search_calls);
 
     __wt_readlock(session, &truncate_list->lock);
+    WT_ASSERT(session,
+      TAILQ_EMPTY(&truncate_list->qh) ==
+        (__wt_atomic_load_uint64_relaxed(&truncate_list->entry_count) == 0));
 
     TAILQ_FOREACH (entry, &truncate_list->qh, q) {
         ++walked;
@@ -460,7 +483,9 @@ __wt_truncate_delete_visible_check(WT_SESSION_IMPL *session, WT_TRUNCATE_LIST *t
     if (FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_DISAGG_SLOW_TRUNCATE_FOLLOWER))
         return (WT_NOTFOUND);
 
-    /* FIXME-WT-17384: Investigate the use of atomics to minimize locking. */
+    if (__wt_atomic_load_uint64_relaxed(&truncate_list->entry_count) == 0)
+        return (WT_NOTFOUND);
+
     __wt_readlock(session, &truncate_list->lock);
 
     /*
@@ -609,6 +634,7 @@ __wt_layered_table_truncate_clear(WT_SESSION_IMPL *session, WT_LAYERED_TABLE *la
         __disagg_truncate_free(session, &entry);
         ++removed;
     }
+    WT_ASSERT(session, __wt_atomic_load_uint64_relaxed(&truncate_list->entry_count) == 0);
     __wt_writeunlock(session, &truncate_list->lock);
     /* Batch statistics updates to reduce atomic operations and shorten the write-locked region. */
     if (removed != 0)

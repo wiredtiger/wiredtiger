@@ -30,6 +30,8 @@ SCENARIO("clearing empties the truncate list", "[truncate_list][clear]")
             THEN("the truncate list entries are removed")
             {
                 REQUIRE(truncate_list_size(fixture.layered_table()) == 0);
+                REQUIRE(__wt_atomic_load_uint64_relaxed(
+                          &fixture.layered_table().truncate_list.entry_count) == 0);
             }
         }
     }
@@ -71,6 +73,8 @@ SCENARIO("clearing an empty truncate list is a no-op", "[truncate_list][clear]")
             THEN("the truncate list is empty and the reference count is unchanged")
             {
                 REQUIRE(truncate_list_size(fixture.layered_table()) == 0);
+                REQUIRE(__wt_atomic_load_uint64_relaxed(
+                          &fixture.layered_table().truncate_list.entry_count) == 0);
                 REQUIRE(fixture.reference_count() == reference_count);
             }
         }

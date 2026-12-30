@@ -143,6 +143,8 @@ SCENARIO("garbage collection removes an entry at the prune timestamp", "[truncat
             THEN("the entry is removed")
             {
                 REQUIRE(truncate_list_size(fixture.layered_table()) == 0u);
+                REQUIRE(__wt_atomic_load_uint64_relaxed(
+                          &fixture.layered_table().truncate_list.entry_count) == 0u);
             }
         }
     }
@@ -195,6 +197,8 @@ SCENARIO(
             {
                 const auto expected_size = initial_size - 1u;
                 REQUIRE(truncate_list_size(fixture.layered_table()) == expected_size);
+                REQUIRE(__wt_atomic_load_uint64_relaxed(
+                          &fixture.layered_table().truncate_list.entry_count) == expected_size);
 
                 const auto *head = truncate_list_head(fixture.layered_table());
                 REQUIRE(head->durable_ts == surviving_durable_ts);
