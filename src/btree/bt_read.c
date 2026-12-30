@@ -290,6 +290,13 @@ __page_read(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
         FLD_SET(page_flags, WT_PAGE_EVICT_NO_PROGRESS);
     if (LF_ISSET(WT_READ_PREFETCH))
         FLD_SET(page_flags, WT_PAGE_PREFETCH);
+    /*
+     * Record an explicit won't-need read on the page. The cache-wide no-keep mode also marks pages
+     * as wont need, but that is a statement about cache pressure, not about the page, and must not
+     * be recorded here.
+     */
+    if (LF_ISSET(WT_READ_WONT_NEED) || F_ISSET(session, WT_SESSION_READ_WONT_NEED))
+        FLD_SET(page_flags, WT_PAGE_READ_WONT_NEED);
 
     /* Lock the WT_REF. */
     switch (previous_state = WT_REF_GET_STATE(ref)) {

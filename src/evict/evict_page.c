@@ -144,6 +144,8 @@ __evict_page_victim_cache_reason_str(WTI_EVICT_VICTIM_REASON reason)
         return ("no image matches the page's block metadata");
     case WTI_EVICT_VICTIM_INVALID_PAGE_ID:
         return ("block metadata has no valid page id");
+    case WTI_EVICT_VICTIM_WONT_NEED:
+        return ("page is marked as not needed again");
     case WTI_EVICT_VICTIM_ROOT:
         return ("page is a root page");
     case WTI_EVICT_VICTIM_ENCRYPTED:
@@ -190,6 +192,7 @@ __evict_page_victim_cache_reason_per_page(WTI_EVICT_VICTIM_REASON reason)
     case WTI_EVICT_VICTIM_NO_IMAGE:
     case WTI_EVICT_VICTIM_INVALID_PAGE_ID:
     case WTI_EVICT_VICTIM_ROOT:
+    case WTI_EVICT_VICTIM_WONT_NEED:
         return (true);
     }
 
@@ -246,6 +249,17 @@ __evict_page_victim_cache_eligible(
 
     if (page->disagg_info == NULL)
         return (WTI_EVICT_VICTIM_NO_DISAGG_INFO);
+
+    /*
+     * An explicit won't-need read expects the page not to be read again, and eviction is about to
+     * discard it for exactly that reason: caching its image would spend victim cache capacity and
+     * compression work on data we hold no expectation of re-reading. The read generation alone
+     * cannot tell: a normal read while the cache is over the eviction trigger also marks pages as
+     * wont need, and those pages still want caching.
+     */
+    if (F_ISSET_ATOMIC_16(page, WT_PAGE_READ_WONT_NEED) &&
+      __wt_atomic_load_uint64_relaxed(&page->read_gen) == WT_READGEN_WONT_NEED)
+        return (WTI_EVICT_VICTIM_WONT_NEED);
 
     /*
      * Only cache a page whose in-memory image is consistent with its block metadata: either it was
