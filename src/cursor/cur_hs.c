@@ -99,7 +99,7 @@ __wt_curhs_get_cached(WT_SESSION_IMPL *session, uint32_t hs_id, WT_BTREE **hs_bt
      * pointer without a reference.
      *
      * Don't wait for the dhandle lock: sweep holds it while waiting for the pass lock. A busy
-     * handle is treated as not cached.
+     * handle is reported as EBUSY so the caller can retry on a later pass.
      */
     WT_ASSERT(session, !FLD_ISSET(session->lock_flags, WT_SESSION_NO_DHANDLE_WAIT));
     FLD_SET(session->lock_flags, WT_SESSION_NO_DHANDLE_WAIT);

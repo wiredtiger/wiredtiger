@@ -445,6 +445,7 @@ __evict_update_work(WT_SESSION_IMPL *session, bool *eviction_needed)
     uint64_t bytes_dirty, bytes_inuse, bytes_max, bytes_updates, total_dirty, total_inmem,
       total_updates;
     uint32_t flags, hs_id;
+    bool hs_busy;
 
     conn = S2C(session);
     cache = conn->cache;
@@ -476,6 +477,7 @@ __evict_update_work(WT_SESSION_IMPL *session, bool *eviction_needed)
      */
     if (F_ISSET_ATOMIC_32(conn, WT_CONN_HS_OPEN)) {
         total_dirty = total_inmem = total_updates = 0;
+        hs_busy = false;
         hs_id = 0;
         for (;;) {
             WT_RET_NOTFOUND_OK(ret = __wt_curhs_next_hs_id(session, hs_id, &hs_id));
@@ -493,22 +495,28 @@ __evict_update_work(WT_SESSION_IMPL *session, bool *eviction_needed)
              * taken after a schema lock, which makes this sequence unsafe. The cached cursor's
              * reopen likewise doesn't wait for the HS dhandle lock.
              */
-            WT_RET_NOTFOUND_OK(ret = __wt_curhs_get_cached(session, hs_id, &hs_tree));
+            ret = __wt_curhs_get_cached(session, hs_id, &hs_tree);
             if (ret == 0) {
                 total_inmem += __wt_atomic_load_uint64_relaxed(&hs_tree->bytes_inmem);
                 total_dirty += __wt_atomic_load_uint64_relaxed(&hs_tree->bytes_dirty_intl) +
                   __wt_atomic_load_uint64_relaxed(&hs_tree->bytes_dirty_leaf);
                 total_updates += __wt_atomic_load_uint64_relaxed(&hs_tree->bytes_updates);
+            } else if (ret == EBUSY) {
+                hs_busy = true;
             } else {
+                WT_RET_NOTFOUND_OK(ret);
                 if (hs_id == WT_HS_ID)
                     WT_STAT_CONN_INCR(session, cache_eviction_hs_cursor_not_cached);
                 else if (hs_id == WT_HS_ID_SHARED)
                     WT_STAT_CONN_INCR(session, cache_eviction_hs_shared_cursor_not_cached);
             }
         }
-        __wt_atomic_store_uint64_relaxed(&cache->bytes_hs, total_inmem);
-        __wt_atomic_store_uint64_relaxed(&cache->bytes_hs_dirty, total_dirty);
-        __wt_atomic_store_uint64_relaxed(&cache->bytes_hs_updates, total_updates);
+        /* Keep the previous sample when a lookup was busy rather than storing partial totals. */
+        if (!hs_busy) {
+            __wt_atomic_store_uint64_relaxed(&cache->bytes_hs, total_inmem);
+            __wt_atomic_store_uint64_relaxed(&cache->bytes_hs_dirty, total_dirty);
+            __wt_atomic_store_uint64_relaxed(&cache->bytes_hs_updates, total_updates);
+        }
     }
 
     /*
@@ -954,3 +962,11 @@ done:
     evict->evict_tune_last_time = current_time;
     evict->evict_tune_progress_last = eviction_progress;
 }
+
+#ifdef HAVE_UNITTEST
+int
+__ut_evict_update_work(WT_SESSION_IMPL *session, bool *eviction_needed)
+{
+    return (__evict_update_work(session, eviction_needed));
+}
+#endif

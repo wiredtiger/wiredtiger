@@ -484,6 +484,8 @@ struct __wt_connection_stats {
     int64_t block_byte_write_leaf;
     int64_t block_byte_write_mmap;
     int64_t block_byte_write_syscall;
+    int64_t block_first_srch_searches;
+    int64_t block_first_srch_buckets;
     int64_t block_map_read;
     int64_t block_byte_map_read;
     int64_t block_byte_write_intl_delta_lt20;
@@ -502,6 +504,7 @@ struct __wt_connection_stats {
     int64_t block_remap_file_write;
     int64_t block_first_srch_walk_time;
     int64_t eviction_app_bounded_wait_exceeded;
+    int64_t eviction_app_assist_interrupted;
     int64_t eviction_interrupted_by_app;
     int64_t eviction_page_locked_interrupted;
     int64_t eviction_app_time;
@@ -1044,7 +1047,6 @@ struct __wt_connection_stats {
     int64_t disagg_checkpoint_storage_version;
     int64_t disagg_checkpoint_binary_version;
     int64_t disagg_checkpoint_defer;
-    int64_t disagg_victim_cache_cold_not_cached;
     int64_t disagg_conn_reconfig;
     int64_t disagg_database_size;
     int64_t disagg_drop_refused_unpublished_data;

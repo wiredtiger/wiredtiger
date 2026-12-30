@@ -35,6 +35,7 @@ else()
         misc_tests/test_disagg_replace_checkpoint.cpp
         misc_tests/test_disagg_stable_config.cpp
         misc_tests/test_error.cpp
+        misc_tests/test_evict_app_assist_interrupt.cpp
         misc_tests/test_evict_bool_options_reconfigure.cpp
         misc_tests/test_evict_bounded_wait.cpp
         misc_tests/test_evict_clear_walks.cpp
@@ -62,6 +63,7 @@ else()
         misc_tests/test_rwlock_api.cpp
         misc_tests/test_rwlock_writer_waiting.cpp
         misc_tests/test_layered_ingest_uri.cpp
+        misc_tests/test_layered_table_map.cpp
         misc_tests/test_semaphore.cpp
         misc_tests/test_session_config.cpp
         misc_tests/test_string_match.cpp

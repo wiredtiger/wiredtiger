@@ -96,6 +96,20 @@ lookup_cached_hs_while_locked(
     return (finished);
 }
 
+struct pass_lock_guard {
+    WT_SESSION_IMPL *session;
+    WT_SPINLOCK *lock;
+
+    pass_lock_guard(WT_SESSION_IMPL *s, WT_SPINLOCK *l) : session(s), lock(l)
+    {
+        __wt_spin_lock(session, lock);
+    }
+    ~pass_lock_guard()
+    {
+        __wt_spin_unlock(session, lock);
+    }
+};
+
 TEST_CASE("Cached history store lookup does not wait on a write-locked dhandle", "[dhandle]")
 {
     connection_wrapper conn("WT_TEST.dhandle_hs_lookup_nowait");
@@ -115,7 +129,64 @@ TEST_CASE("Cached history store lookup does not wait on a write-locked dhandle",
 
     INFO("The cached history store lookup waited on the write-locked dhandle");
     REQUIRE(finished);
-    CHECK(ret == WT_NOTFOUND);
+    CHECK(ret == EBUSY);
+
+    /*
+     * A busy dhandle must not discard the cached cursor: once the lock is released the lookup
+     * succeeds without re-caching.
+     */
+    auto *pass_lock = &S2C(session)->evict->evict_pass_lock;
+    WT_BTREE *hs_btree = nullptr;
+    int lookup_ret;
+    {
+        pass_lock_guard hold(session, pass_lock);
+        lookup_ret = __wt_curhs_get_cached(session, WT_HS_ID, &hs_btree);
+    }
+    REQUIRE(lookup_ret == 0);
+    CHECK(hs_btree != nullptr);
+}
+
+TEST_CASE("Eviction work tolerates a busy history store dhandle", "[dhandle][evict]")
+{
+    connection_wrapper conn("WT_TEST.evict_update_work_hs_busy");
+    auto *session = conn.create_session();
+    auto *locker = conn.create_session();
+
+    REQUIRE(__wt_curhs_cache(session) == 0);
+    REQUIRE(__wt_session_get_dhandle(locker, WT_HS_URI, nullptr, nullptr, 0) == 0);
+    auto *hs_dhandle = locker->dhandle;
+    REQUIRE(__wt_session_release_dhandle(locker) == 0);
+
+    auto *pass_lock = &S2C(session)->evict->evict_pass_lock;
+    auto *cache = S2C(session)->cache;
+    bool eviction_needed = false;
+    int ret;
+
+    /* Seed the cached history store byte counter before the handle becomes busy. */
+    {
+        pass_lock_guard hold(session, pass_lock);
+        ret = __ut_evict_update_work(session, &eviction_needed);
+    }
+    REQUIRE(ret == 0);
+    const uint64_t seeded_bytes = cache->bytes_hs;
+    REQUIRE(seeded_bytes > 0);
+
+    __wt_writelock(locker, &hs_dhandle->rwlock);
+    {
+        pass_lock_guard hold(session, pass_lock);
+        ret = __ut_evict_update_work(session, &eviction_needed);
+    }
+    __wt_writeunlock(locker, &hs_dhandle->rwlock);
+    REQUIRE(ret == 0);
+    CHECK(cache->bytes_hs == seeded_bytes);
+
+    /* The busy lookup must keep the cached cursor and continue reporting history store bytes. */
+    {
+        pass_lock_guard hold(session, pass_lock);
+        ret = __ut_evict_update_work(session, &eviction_needed);
+    }
+    REQUIRE(ret == 0);
+    CHECK(cache->bytes_hs > 0);
 }
 
 TEST_CASE("Cached history store lookup does not wait on a stale cursor in the cursor cache sweep",

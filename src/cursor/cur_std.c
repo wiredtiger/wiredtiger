@@ -1155,6 +1155,14 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
 
         if (cursor->uri_hash == hash_value && strcmp(cursor->uri, uri) == 0) {
             if ((ret = cursor->reopen(cursor, false)) != 0) {
+                /*
+                 * A non-blocking reopen reports EBUSY without un-caching the cursor, so leave it
+                 * cached for a later retry.
+                 */
+                if (ret == EBUSY) {
+                    WT_DHANDLE_CLEAR(session);
+                    return (ret);
+                }
                 F_CLR(cursor, WT_CURSTD_CACHEABLE);
                 WT_DHANDLE_CLEAR(session);
                 (void)cursor->close(cursor);

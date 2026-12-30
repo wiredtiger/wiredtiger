@@ -926,11 +926,14 @@ __evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)
     bool published;
 
     /*
-     * The checkpoint keeps writing history store and metadata pages as it checkpoints other trees,
-     * so reconciling them ahead of it is wasted work.
+     * The checkpoint keeps writing metadata pages as it checkpoints other trees, so reconciling
+     * them ahead of it is wasted work. Under precise checkpoints, data-page reconciliation only
+     * moves updates at or below the pinned stable timestamp into the history store, and history
+     * store reconciliation ignores snapshot visibility. Allowing the shared history store ahead of
+     * a running checkpoint avoids piling up dirty pages until its pass; the gate remains in place
+     * between checkpoints to limit extra writes when no checkpoint is running.
      */
-    if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED) || WT_IS_HS(btree->dhandle) ||
-      WT_IS_ANY_METADATA(btree->dhandle))
+    if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED) || WT_IS_ANY_METADATA(btree->dhandle))
         return (false);
 
     /* Once the checkpoint reaches the tree, its dirty pages belong to the next checkpoint. */
@@ -1005,7 +1008,11 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
                     WT_STAT_CONN_INCR(session, eviction_server_skip_pages_checkpoint_timestamp);
                     return (true);
                 }
-                ahead_of_checkpoint = true;
+                /*
+                 * Keep the shared history store subject to the low-pressure skip and out of the
+                 * ahead-of-checkpoint stat because the checkpoint keeps appending to it.
+                 */
+                ahead_of_checkpoint = !WT_IS_SHARED_HS(btree);
             }
         }
     }
@@ -1798,3 +1805,11 @@ __evict_walk_tree(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue, u_int max_en
     WT_STAT_CONN_DSRC_INCRV(session, cache_eviction_pages_seen_updates, pages_seen_updates);
     return (0);
 }
+
+#ifdef HAVE_UNITTEST
+bool
+__ut_evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
+{
+    return (__evict_skip_dirty_candidate(session, page));
+}
+#endif

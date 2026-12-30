@@ -2884,6 +2884,8 @@ static const char *const __stats_connection_desc[] = {
   "block-manager: bytes written for leaf pages before compression and encryption",
   "block-manager: bytes written via memory map API",
   "block-manager: bytes written via system call API",
+  "block-manager: first-fit allocation searches",
+  "block-manager: first-fit allocation size buckets scanned",
   "block-manager: mapped blocks read",
   "block-manager: mapped bytes read",
   "block-manager: number of internal page deltas written that were between 0-20 percent the size "
@@ -2913,9 +2915,10 @@ static const char *const __stats_connection_desc[] = {
   "block-manager: number of times the file was remapped because it changed size via fallocate or "
   "truncate",
   "block-manager: number of times the region was remapped via write",
-  "block-manager: time spent(usecs) on the most recent linear walk of extents during first-fit "
-  "allocation",
+  "block-manager: time spent(usecs) on the most recent search of available extents during "
+  "first-fit allocation",
   "cache: application eviction assists stopped when the bounded wait was exhausted",
+  "cache: application requested app-assisted eviction interruption",
   "cache: application requested eviction interrupt",
   "cache: application requested page acquisition interruption",
   "cache: application thread time evicting (usecs)",
@@ -3502,7 +3505,6 @@ static const char *const __stats_connection_desc[] = {
   "disagg: checkpoint metadata version of the most recently picked up checkpoint: 0 none",
   "disagg: checkpoint metadata version this binary writes",
   "disagg: checkpoint pick-ups deferred for active transaction snapshots",
-  "disagg: cold collection pages not added to the victim cache during eviction",
   "disagg: connection reconfiguration",
   "disagg: database size",
   "disagg: drops refused because the table holds unpublished data",
@@ -4184,6 +4186,8 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_BLOCK_BYTE_WRITE_LEAF,
   WT_STAT_CONN_BLOCK_BYTE_WRITE_MMAP,
   WT_STAT_CONN_BLOCK_BYTE_WRITE_SYSCALL,
+  WT_STAT_CONN_BLOCK_FIRST_SRCH_SEARCHES,
+  WT_STAT_CONN_BLOCK_FIRST_SRCH_BUCKETS,
   WT_STAT_CONN_BLOCK_MAP_READ,
   WT_STAT_CONN_BLOCK_BYTE_MAP_READ,
   WT_STAT_CONN_BLOCK_BYTE_WRITE_INTL_DELTA_LT20,
@@ -4202,6 +4206,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_BLOCK_REMAP_FILE_WRITE,
   WT_STAT_CONN_BLOCK_FIRST_SRCH_WALK_TIME,
   WT_STAT_CONN_EVICTION_APP_BOUNDED_WAIT_EXCEEDED,
+  WT_STAT_CONN_EVICTION_APP_ASSIST_INTERRUPTED,
   WT_STAT_CONN_EVICTION_INTERRUPTED_BY_APP,
   WT_STAT_CONN_EVICTION_PAGE_LOCKED_INTERRUPTED,
   WT_STAT_CONN_EVICTION_APP_TIME,
@@ -4725,7 +4730,6 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_DISAGG_CHECKPOINT_STORAGE_VERSION,
   WT_STAT_CONN_DISAGG_CHECKPOINT_BINARY_VERSION,
   WT_STAT_CONN_DISAGG_CHECKPOINT_DEFER,
-  WT_STAT_CONN_DISAGG_VICTIM_CACHE_COLD_NOT_CACHED,
   WT_STAT_CONN_DISAGG_CONN_RECONFIG,
   WT_STAT_CONN_DISAGG_DATABASE_SIZE,
   WT_STAT_CONN_DISAGG_DROP_REFUSED_UNPUBLISHED_DATA,
@@ -5412,6 +5416,8 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->block_byte_write_leaf = 0;
     stats->block_byte_write_mmap = 0;
     stats->block_byte_write_syscall = 0;
+    stats->block_first_srch_searches = 0;
+    stats->block_first_srch_buckets = 0;
     stats->block_map_read = 0;
     stats->block_byte_map_read = 0;
     stats->block_byte_write_intl_delta_lt20 = 0;
@@ -5430,6 +5436,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->block_remap_file_write = 0;
     /* not clearing block_first_srch_walk_time */
     stats->eviction_app_bounded_wait_exceeded = 0;
+    stats->eviction_app_assist_interrupted = 0;
     stats->eviction_interrupted_by_app = 0;
     stats->eviction_page_locked_interrupted = 0;
     stats->eviction_app_time = 0;
@@ -5953,7 +5960,6 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     /* not clearing disagg_checkpoint_storage_version */
     /* not clearing disagg_checkpoint_binary_version */
     stats->disagg_checkpoint_defer = 0;
-    stats->disagg_victim_cache_cold_not_cached = 0;
     stats->disagg_conn_reconfig = 0;
     stats->disagg_database_size = 0;
     stats->disagg_drop_refused_unpublished_data = 0;
@@ -6570,6 +6576,8 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->block_byte_write_leaf += WT_STAT_CONN_READ(from, block_byte_write_leaf);
     to->block_byte_write_mmap += WT_STAT_CONN_READ(from, block_byte_write_mmap);
     to->block_byte_write_syscall += WT_STAT_CONN_READ(from, block_byte_write_syscall);
+    to->block_first_srch_searches += WT_STAT_CONN_READ(from, block_first_srch_searches);
+    to->block_first_srch_buckets += WT_STAT_CONN_READ(from, block_first_srch_buckets);
     to->block_map_read += WT_STAT_CONN_READ(from, block_map_read);
     to->block_byte_map_read += WT_STAT_CONN_READ(from, block_byte_map_read);
     to->block_byte_write_intl_delta_lt20 +=
@@ -6601,6 +6609,7 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->block_first_srch_walk_time += WT_STAT_CONN_READ(from, block_first_srch_walk_time);
     to->eviction_app_bounded_wait_exceeded +=
       WT_STAT_CONN_READ(from, eviction_app_bounded_wait_exceeded);
+    to->eviction_app_assist_interrupted += WT_STAT_CONN_READ(from, eviction_app_assist_interrupted);
     to->eviction_interrupted_by_app += WT_STAT_CONN_READ(from, eviction_interrupted_by_app);
     to->eviction_page_locked_interrupted +=
       WT_STAT_CONN_READ(from, eviction_page_locked_interrupted);
@@ -7307,8 +7316,6 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->disagg_checkpoint_binary_version +=
       WT_STAT_CONN_READ(from, disagg_checkpoint_binary_version);
     to->disagg_checkpoint_defer += WT_STAT_CONN_READ(from, disagg_checkpoint_defer);
-    to->disagg_victim_cache_cold_not_cached +=
-      WT_STAT_CONN_READ(from, disagg_victim_cache_cold_not_cached);
     to->disagg_conn_reconfig += WT_STAT_CONN_READ(from, disagg_conn_reconfig);
     to->disagg_database_size += WT_STAT_CONN_READ(from, disagg_database_size);
     to->disagg_drop_refused_unpublished_data +=
