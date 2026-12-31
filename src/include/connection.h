@@ -88,7 +88,7 @@ struct __wt_background_compact_exclude {
 struct __wt_background_compact {
     wt_shared bool running;   /* Compaction supposed to run */
     bool run_once;            /* Background compaction is executed once */
-    bool signalled;           /* Compact signalled */
+    wt_shared bool signalled; /* Compact signalled */
     bool tid_set;             /* Thread set */
     wt_thread_t tid;          /* Thread */
     const char *config;       /* Configuration */
