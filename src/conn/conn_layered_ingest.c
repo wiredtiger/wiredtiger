@@ -1449,8 +1449,18 @@ __layered_update_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const ch
         /* If one exists, read all the required info, then release. */
         if (ret == 0) {
             stable_dhandle_inuse = __wt_atomic_load_int32_acquire(&session->dhandle->session_inuse);
-            WT_ASSERT(session, prune_timestamp <= S2BT(session)->checkpoint_timestamp);
-            prune_timestamp = S2BT(session)->checkpoint_timestamp;
+
+            /*
+             * Only an open handle has a checkpoint timestamp. Don't wait for the lock, the pickup
+             * holds the checkpoint lock, which the lock's owner may need.
+             */
+            if (__wt_try_readlock(session, &session->dhandle->rwlock) == 0) {
+                if (F_ISSET(session->dhandle, WT_DHANDLE_OPEN)) {
+                    WT_ASSERT(session, prune_timestamp <= S2BT(session)->checkpoint_timestamp);
+                    prune_timestamp = S2BT(session)->checkpoint_timestamp;
+                }
+                __wt_readunlock(session, &session->dhandle->rwlock);
+            }
             WT_DHANDLE_RELEASE(session->dhandle);
         }
 
