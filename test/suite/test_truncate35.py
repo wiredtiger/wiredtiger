@@ -51,7 +51,11 @@ class test_truncate35(wttest.WiredTigerTestCase):
         return val
 
     def hs_has_window(self, start_ts, stop_ts):
-        c = self.session.open_cursor('file:WiredTigerHS.wt')
+        self.session.reconfigure('debug=(allow_internal_access=true)')
+        try:
+            c = self.session.open_cursor('file:WiredTigerHS.wt')
+        finally:
+            self.session.reconfigure('debug=(allow_internal_access=false)')
         found = False
         for _bid, _key, hs_start_ts, _cnt, hs_stop_ts, *_rest in c:
             if hs_start_ts == start_ts and hs_stop_ts == stop_ts:
@@ -97,7 +101,7 @@ class test_truncate35(wttest.WiredTigerTestCase):
         # A pure metadata rewrite: it does not touch the leaf or the history store.
         self.session.alter(self.uri, 'write_timestamp_usage=never')
 
-        fast_before = self.get_stat(stat.conn.rec_page_delete_fast)
+        fast_before = self.get_stat(stat.conn.cursor_truncate_fast_delete_pages)
         hs_clear_before = self.get_stat(stat.conn.cache_hs_key_truncate)
 
         # Ordinary usage for a table now configured "never": no timestamp at all, and no
@@ -109,7 +113,7 @@ class test_truncate35(wttest.WiredTigerTestCase):
         start.close()
         self.session.commit_transaction()
 
-        self.assertGreater(self.get_stat(stat.conn.rec_page_delete_fast), fast_before,
+        self.assertGreater(self.get_stat(stat.conn.cursor_truncate_fast_delete_pages), fast_before,
             'truncate did not take the fast path')
         self.assertEqual(self.get_stat(stat.conn.cache_hs_key_truncate), hs_clear_before,
             'a per-key history store clear ran; the fast path was not actually exercised')

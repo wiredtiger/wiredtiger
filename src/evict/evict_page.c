@@ -144,10 +144,10 @@ __evict_page_victim_cache_reason_str(WTI_EVICT_VICTIM_REASON reason)
         return ("no image matches the page's block metadata");
     case WTI_EVICT_VICTIM_INVALID_PAGE_ID:
         return ("block metadata has no valid page id");
+    case WTI_EVICT_VICTIM_WONT_NEED:
+        return ("page is marked as not needed again");
     case WTI_EVICT_VICTIM_ROOT:
         return ("page is a root page");
-    case WTI_EVICT_VICTIM_COLD_TIER:
-        return ("btree is on the cold storage tier");
     case WTI_EVICT_VICTIM_ENCRYPTED:
         return ("btree is encrypted");
     case WTI_EVICT_VICTIM_COUNT:
@@ -181,7 +181,6 @@ __evict_page_victim_cache_reason_per_page(WTI_EVICT_VICTIM_REASON reason)
     case WTI_EVICT_VICTIM_CHECKPOINT_CURSOR:
     case WTI_EVICT_VICTIM_NO_BLOCK_MANAGER:
     case WTI_EVICT_VICTIM_NO_PAGE_LOG:
-    case WTI_EVICT_VICTIM_COLD_TIER:
     case WTI_EVICT_VICTIM_ENCRYPTED:
     case WTI_EVICT_VICTIM_COUNT:
         return (false);
@@ -193,6 +192,7 @@ __evict_page_victim_cache_reason_per_page(WTI_EVICT_VICTIM_REASON reason)
     case WTI_EVICT_VICTIM_NO_IMAGE:
     case WTI_EVICT_VICTIM_INVALID_PAGE_ID:
     case WTI_EVICT_VICTIM_ROOT:
+    case WTI_EVICT_VICTIM_WONT_NEED:
         return (true);
     }
 
@@ -251,11 +251,40 @@ __evict_page_victim_cache_eligible(
         return (WTI_EVICT_VICTIM_NO_DISAGG_INFO);
 
     /*
+     * An explicit won't-need read expects the page not to be read again, and eviction is about to
+     * discard it for exactly that reason: caching its image would spend victim cache capacity and
+     * compression work on data we hold no expectation of re-reading. The read generation alone
+     * cannot tell: a normal read while the cache is over the eviction trigger also marks pages as
+     * wont need, and those pages still want caching.
+     */
+    if (F_ISSET_ATOMIC_16(page, WT_PAGE_READ_WONT_NEED) &&
+      __wt_atomic_load_uint64_relaxed(&page->read_gen) == WT_READGEN_WONT_NEED)
+        return (WTI_EVICT_VICTIM_WONT_NEED);
+
+    /*
      * Only cache a page whose in-memory image is consistent with its block metadata: either it was
      * never reconciled since being read, or reconciliation replaced it and retained the new image.
      */
     const WT_PAGE_HEADER *disk_image = __evict_page_disagg_image(page);
     if (disk_image == NULL)
+        return (WTI_EVICT_VICTIM_NO_IMAGE);
+
+    /*
+     * The cache stores the image under the backing block's identity, so only cache an image that
+     * carries the backing block's write generation. Skipping a stale image only delays the put
+     * until the page is read back.
+     */
+    if (disk_image->write_gen != __wt_page_write_gen(page))
+        return (WTI_EVICT_VICTIM_NO_IMAGE);
+
+    /*
+     * A stored image is never empty. An empty page only comes from a delta merge, which records a
+     * non-zero delta count.
+     *
+     * FIXME-WT-18918: free the old block instead of skip-writing the empty page. Once that lands
+     * nothing can produce this image, so turn this check into an assert.
+     */
+    if (disk_image->u.entries == 0 && page->disagg_info->block_meta.delta_count == 0)
         return (WTI_EVICT_VICTIM_NO_IMAGE);
 
     if (page->disagg_info->block_meta.page_id == WT_BLOCK_INVALID_PAGE_ID)
@@ -264,16 +293,6 @@ __evict_page_victim_cache_eligible(
     /* Cannot cache root pages. */
     if (__wt_ref_is_root(ref))
         return (WTI_EVICT_VICTIM_ROOT);
-
-    /*
-     * Pages from cold collections must never enter the victim cache: caching cold data wastes
-     * capacity that should serve hot pages. Skipping here also avoids the compression and checksum
-     * work below.
-     */
-    if (S2BT(session)->storage_tier == WT_BTREE_STORAGE_TIER_COLD) {
-        WT_STAT_CONN_INCR(session, block_cache_cold_not_cached);
-        return (WTI_EVICT_VICTIM_COLD_TIER);
-    }
 
     *diskp = disk_image;
     return (WTI_EVICT_VICTIM_OK);
@@ -287,6 +306,9 @@ static void
 __evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
 {
     const WT_PAGE_HEADER *disk_image;
+
+    WT_ASSERT(session, !F_ISSET_ATOMIC_32(S2BT(session), WT_BTREE_AWAITS_PUBLISH));
+
     WTI_EVICT_VICTIM_REASON reason = __evict_page_victim_cache_eligible(session, ref, &disk_image);
     if (reason != WTI_EVICT_VICTIM_OK) {
         if (__evict_page_victim_cache_reason_per_page(reason))
@@ -300,6 +322,9 @@ __evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
     WT_PAGE_LOG_HANDLE *plh = ((WT_BLOCK_DISAGG *)S2BT(session)->bm->block)->plhandle;
     WT_PAGE *page = ref->page;
     WT_PAGE_BLOCK_META *block_meta = &page->disagg_info->block_meta;
+
+    /* Eligibility has already confirmed the image carries the backing block's write generation. */
+    WT_ASSERT(session, __wt_page_write_gen(page) == disk_image->write_gen);
 
     /* Time every attempt: compression and checksum are spent whether or not the put succeeds. */
     uint64_t time_start = __wt_clock(session);
@@ -330,8 +355,7 @@ __evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
      * abandon the put. We deliberately don't propagate it - this is optional cache population, not
      * an operation worth failing.
      */
-    if ((ret = __wt_blkcache_compress(session, &buf_orig, false, &cache_buf, NULL, &compressed)) !=
-      0) {
+    if ((ret = __wt_bm_compress(session, &buf_orig, false, &cache_buf, NULL, &compressed)) != 0) {
         __wt_err(session, ret,
           "victim cache: failed to compress block before caching, caching uncompressed");
         ret = 0;
@@ -355,7 +379,7 @@ __evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
 
     /*
      * Determine if full data checksum is needed based on btree config. This follows the same logic
-     * as __wt_blkcache_write.
+     * as __wt_bm_write_page.
      */
     switch (S2BT(session)->checksum) {
     case CKSUM_ON:
@@ -410,6 +434,8 @@ __evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
       .flags = compressed ? WT_PAGE_LOG_COMPRESSED : 0,
       .lsn = block_meta->disagg_lsn,
     };
+    if (S2BT(session)->storage_tier == WT_BTREE_STORAGE_TIER_COLD)
+        F_SET(&args, WT_PAGE_LOG_COLD);
 
     /* Caching here is best effort, don't bubble up the error if it fails. */
     if ((ret = plh->plh_cache_put(
@@ -420,17 +446,17 @@ __evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
     __wt_scr_free(session, &cache_buf);
 
     uint64_t elapsed = WT_CLOCKDIFF_US(__wt_clock(session), time_start);
-    WT_STAT_CONN_INCRV(session, block_cache_put_time, elapsed);
+    WT_STAT_CONN_INCRV(session, disagg_victim_cache_put_time, elapsed);
     if (!F_ISSET(session, WT_SESSION_INTERNAL))
-        WT_STAT_CONN_INCRV(session, block_cache_app_thread_put_time, elapsed);
+        WT_STAT_CONN_INCRV(session, disagg_victim_cache_app_thread_put_time, elapsed);
     __wt_atomic_stats_max_uint64(&S2C(session)->evict->evict_max_victim_cache_put_us, elapsed);
 
     if (cached) {
-        WT_STAT_CONN_INCR(session, block_cache_puts);
+        WT_STAT_CONN_INCR(session, disagg_victim_cache_puts);
         if (!F_ISSET(session, WT_SESSION_INTERNAL))
-            WT_STAT_CONN_INCR(session, block_cache_app_thread_puts);
+            WT_STAT_CONN_INCR(session, disagg_victim_cache_app_thread_puts);
     } else
-        WT_STAT_CONN_INCR(session, block_cache_put_failures);
+        WT_STAT_CONN_INCR(session, disagg_victim_cache_put_failures);
 }
 
 /*
@@ -579,6 +605,14 @@ __wt_evict(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF_STATE previous_state, u
     WT_ENTER_GENERATION(session, WT_GEN_SPLIT);
 
     /*
+     * Checkpoint waits for evictions only if the tree has one in progress. The full barrier makes
+     * sure checkpoint sees this eviction or this eviction sees the sync state. Entering the
+     * eviction generation already does this for a first-level eviction.
+     */
+    if (timeline.reentry_hs_eviction)
+        WT_FULL_BARRIER();
+
+    /*
      * Immediately increment the forcible eviction counter, we might do an in-memory split and not
      * an eviction, which skips the other statistics.
      */
@@ -629,14 +663,14 @@ __wt_evict(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF_STATE previous_state, u
     }
 
     /*
-     * A page on an outdated disaggregated read-only btree that is not clean-evictable carries
-     * content that can never be written to shared storage nor read back from it. While the previous
-     * generation's readers still hold the handle, keep such a page resident so a reader positioned
-     * elsewhere on the tree can navigate back to it; the stepdown is only elegant if reads survive
-     * it. Once the last reader releases the handle, discard the page cleanly rather than routing it
-     * to a dirty split that would fail against shared storage. A clean-evictable page is exempt
-     * from the gate: its disk image is fully described by the page's address, so it can be re-read
-     * from storage and eviction may discard it normally even with readers present.
+     * A page on an outdated disaggregated btree that is not clean-evictable carries content that
+     * can never be written to shared storage nor read back from it. While the previous generation's
+     * readers still hold the handle, keep such a page resident so a reader positioned elsewhere on
+     * the tree can navigate back to it; the stepdown is only elegant if reads survive it. Once the
+     * last reader releases the handle, discard the page cleanly rather than routing it to a dirty
+     * split that would fail against shared storage. A clean-evictable page is exempt from the gate:
+     * its disk image is fully described by the page's address, so it can be re-read from storage
+     * and eviction may discard it normally even with readers present.
      */
     if (__wt_btree_is_outdated_disagg(session) && !__wt_page_evict_clean(page)) {
         if (__wt_atomic_load_int32_relaxed(&session->dhandle->session_inuse) > 0) {
@@ -728,15 +762,19 @@ __wt_evict(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF_STATE previous_state, u
 
     if (0) {
 err:
-        ++page->evict_page_attempts;
-        __wt_atomic_stats_max_uint16(
-          &conn->evict->evict_max_evict_page_attempts, page->evict_page_attempts);
+        /* If the page was discarded, leave the page and its ref alone. */
+        WT_ASSERT(session, ref->page != NULL || (ebusy_only && ret != EBUSY));
+        if (ref->page != NULL) {
+            ++page->evict_page_attempts;
+            __wt_atomic_stats_max_uint16(
+              &conn->evict->evict_max_evict_page_attempts, page->evict_page_attempts);
 
-        if (!closing)
-            __evict_exclusive_clear(session, ref, previous_state);
+            if (!closing)
+                __evict_exclusive_clear(session, ref, previous_state);
+        }
 
         if (ebusy_only && ret != EBUSY)
-            WT_RET_PANIC(session, ret, "eviction failed when only EBUSY is allowed");
+            ret = __wt_panic(session, ret, "eviction failed when only EBUSY is allowed");
     }
 
 done:
@@ -837,7 +875,7 @@ __evict_page_clean_update(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
     }
 
     if (!instantiated && !tree_dead && !F_ISSET(S2C(session), WT_CONN_IN_MEMORY) &&
-      !__wt_btree_stays_in_memory(S2BT(session)) && !closing)
+      !F_ISSET(S2BT(session), WT_BTREE_IN_MEMORY) && !closing)
         __evict_page_victim_cache(session, ref);
 
     /*
@@ -948,6 +986,11 @@ __evict_page_dirty_update(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_
             WT_ASSERT(session,
               ref->page->disagg_info == NULL || closing ||
                 __wt_materialization_check(session, ref->page->disagg_info->rec_lsn_max));
+            /*
+             * An instantiated deleted page either writes a replacement image, clearing the
+             * instantiated flag, or is restored in memory and cannot reach this path.
+             */
+            WT_ASSERT(session, !ref->page->modify->instantiated);
             __wt_page_modify_clear(session, ref->page);
             __wt_ref_out(session, ref);
             WT_REF_SET_STATE(ref, WT_REF_DISK);
@@ -1017,6 +1060,17 @@ __evict_child_check(WT_SESSION_IMPL *session, WT_REF *parent)
         switch (WT_REF_GET_STATE(child)) {
         case WT_REF_DISK:    /* On-disk */
         case WT_REF_DELETED: /* On-disk, deleted */
+            break;
+        case WT_REF_MEM:
+            /*
+             * Internal pages are only marked to be evicted soon once all of their children are
+             * gone. A child is back in memory, so that no longer holds: return the page to a normal
+             * read generation, otherwise every release of the page retries a forced eviction that
+             * fails here for as long as the child stays in memory.
+             */
+            if (__wt_evict_page_is_soon(parent->page))
+                __wti_evict_read_gen_new(session, parent->page);
+            busy = true;
             break;
         default:
             busy = true;
@@ -1169,8 +1223,8 @@ __evict_review_obsolete_time_window(WT_SESSION_IMPL *session, WT_REF *ref)
     if (__wt_btree_syncing_by_other_sessions(session))
         return (0);
 
-    /* The checkpoint cursor dhandle is read-only. Do not mark these pages as dirty. */
-    if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY))
+    /* The checkpoint cursor dhandle is read-only and outdated pages are discarded. Do not dirty. */
+    if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) || __wt_btree_is_outdated_disagg(session))
         return (0);
 
     /*
@@ -1395,8 +1449,10 @@ typedef enum {
 static WT_INLINE bool
 __evict_ckpt_snapshot_required(WT_SESSION_IMPL *session)
 {
+    WT_ASSERT(session, !F_ISSET_ATOMIC_32(S2BT(session), WT_BTREE_AWAITS_PUBLISH));
+
     return (F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT) &&
-      !__wt_btree_stays_in_memory(S2BT(session)));
+      !F_ISSET(S2BT(session), WT_BTREE_IN_MEMORY));
 }
 
 /*
@@ -1684,8 +1740,8 @@ __evict_reconcile(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_flags,
      */
     else if (F_ISSET(ref, WT_REF_FLAG_INTERNAL) || WT_IS_HS(btree->dhandle))
         ;
-    /* Always do update restore for in-memory btrees, and for btrees still awaiting publication. */
-    else if (__wt_btree_stays_in_memory(btree))
+    /* Always do update restore for in-memory btrees. */
+    else if (F_ISSET(btree, WT_BTREE_IN_MEMORY))
         LF_SET(WT_REC_IN_MEMORY | WT_REC_SAVE_IMAGE_ALWAYS);
     /* For data store leaf pages, write the history to history store except for metadata. */
     else if (!WT_IS_ANY_METADATA(btree->dhandle)) {
@@ -1762,6 +1818,16 @@ __evict_reconcile(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t evict_flags,
 }
 
 #ifdef HAVE_UNITTEST
+/*
+ * __ut_evict_page_victim_cache --
+ *     Exercise victim-cache insertion in unit tests.
+ */
+void
+__ut_evict_page_victim_cache(WT_SESSION_IMPL *session, WT_REF *ref)
+{
+    __evict_page_victim_cache(session, ref);
+}
+
 const WT_PAGE_HEADER *
 __ut_evict_page_disagg_image(WT_PAGE *page)
 {

@@ -88,7 +88,6 @@ struct __wti_evict_queue {
 typedef enum {
     WTI_EVICT_VICTIM_CACHE_UNAVAILABLE, /* The page log's cache is not currently accepting puts. */
     WTI_EVICT_VICTIM_CHECKPOINT_CURSOR, /* The btree is open under a checkpoint cursor. */
-    WTI_EVICT_VICTIM_COLD_TIER,         /* Cold collections must not displace hot pages. */
     WTI_EVICT_VICTIM_ENCRYPTED,         /* The cached image would not be encrypted. */
     WTI_EVICT_VICTIM_INVALID_PAGE_ID,   /* The block metadata holds no valid page id. */
     WTI_EVICT_VICTIM_NO_BLOCK_MANAGER,  /* The btree has no disaggregated block manager. */
@@ -99,6 +98,7 @@ typedef enum {
     WTI_EVICT_VICTIM_NOT_LEAF,          /* Internal pages are never cached. */
     WTI_EVICT_VICTIM_OK,                /* Eligible: the resolved image is returned. */
     WTI_EVICT_VICTIM_ROOT,              /* Root pages are never cached. */
+    WTI_EVICT_VICTIM_WONT_NEED,         /* The page is not expected to be read again. */
 
     WTI_EVICT_VICTIM_COUNT /* Number of reasons; must stay last. */
 } WTI_EVICT_VICTIM_REASON;
@@ -121,7 +121,8 @@ extern int __wti_evict_lru_walk(WT_SESSION_IMPL *session)
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
 extern int __wti_evict_page(WT_SESSION_IMPL *session, bool is_server)
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
-extern int __wti_evict_walk(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue)
+extern int __wti_evict_walk(WT_SESSION_IMPL *session, WTI_EVICT_QUEUE *queue,
+  uint64_t *tree_walk_nsp, uint64_t *lock_wait_nsp)
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
 extern void __wti_evict_queue_clear_page(WT_SESSION_IMPL *session, WT_REF *ref);
 extern void __wti_evict_queue_clear_page_locked(

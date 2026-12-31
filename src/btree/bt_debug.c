@@ -392,7 +392,7 @@ __wt_debug_addr(WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr_size,
     WT_DECL_RET;
 
     WT_RET(__wt_scr_alloc(session, 1024, &buf));
-    WT_ERR(__wt_blkcache_read(session, buf, NULL, addr, addr_size));
+    WT_ERR(__wt_bm_read_page(session, buf, NULL, addr, addr_size));
     ret = __wti_debug_disk(session, buf->mem, ofile, false, false);
 
 err:
@@ -685,7 +685,7 @@ __wt_debug_offset(WT_SESSION_IMPL *session, wt_off_t offset, uint32_t size, uint
      * unencrypted as necessary).
      */
     WT_RET(__wt_scr_alloc(session, 0, &buf));
-    WT_ERR(__wt_blkcache_read(session, buf, NULL, addr, WT_PTRDIFF(endp, addr)));
+    WT_ERR(__wt_bm_read_page(session, buf, NULL, addr, WT_PTRDIFF(endp, addr)));
     ret = __wti_debug_disk(session, buf->mem, ofile, dump_all_data, dump_key_data);
 
 err:
@@ -1006,7 +1006,7 @@ __debug_cell_delta_int(WT_DBG *ds, WT_CELL_UNPACK_DELTA_INT *unpack)
     WT_DECL_RET;
     const uint8_t *cookie_data;
 
-    WT_RET(__debug_cell_kv(ds, NULL, WT_PAGE_ROW_INT, "K", &unpack->key));
+    WT_RET(__debug_item_key(ds, "K", unpack->key.data, unpack->key.size));
 
     cookie_data = unpack->value.data;
     ret = __wt_block_disagg_addr_unpack(ds->session, &cookie_data, unpack->value.size, &cookie);

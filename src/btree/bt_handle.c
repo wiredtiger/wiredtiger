@@ -217,7 +217,7 @@ __wt_btree_open(WT_SESSION_IMPL *session, const char *op_cfg[])
         F_SET_ATOMIC_32(btree, WT_BTREE_READONLY);
 
     /* For disaggregated stable tree opens, separate any trailing checkpoint indicator. */
-    WT_ERR(__wt_btree_shared_base_name(session, &dhandle_name, &checkpoint, &name_buf));
+    WT_ERR(__wt_dhandle_shared_base_name(session, &dhandle_name, &checkpoint, &name_buf));
 
     /* Get the checkpoint information for this name/checkpoint pair. */
     if (checkpoint != NULL) {
@@ -264,7 +264,7 @@ __wt_btree_open(WT_SESSION_IMPL *session, const char *op_cfg[])
     lr_fh_meta.allocsize = btree->allocsize;
 
     /* Connect to the underlying block manager. */
-    WT_ERR(__wt_blkcache_open(session, dhandle_name, dhandle->cfg, forced_salvage, false,
+    WT_ERR(__wt_bm_open(session, dhandle_name, dhandle->cfg, forced_salvage, false,
       btree->allocsize, &lr_fh_meta, &btree->bm));
 
     bm = btree->bm;
@@ -578,15 +578,14 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
             F_SET(btree, WT_BTREE_LOGGED);
     }
 
-    /*
-     * Detect if the btree is disaggregated. FIXME-WT-14721: the file extension check should be
-     * replaced with something more robust.
-     */
+    /* Detect if the btree is disaggregated. */
+    /* FIXME-WT-18895: Identify an ingest btree by a flag instead of its name. */
     if (WT_URI_IS_INGEST(btree->dhandle->name))
         /* Flag the ingest btree as participating in automatic garbage collection */
         F_SET(btree, WT_BTREE_GARBAGE_COLLECT);
     else {
         WT_RET(__wt_config_gets(session, cfg, "block_manager", &cval));
+        /* FIXME-WT-18866: Drop the name check once no database has legacy entries. */
         if (WT_URI_IS_STABLE(btree->dhandle->name) || WT_CONFIG_LIT_MATCH("disagg", cval)) {
             F_SET(btree, WT_BTREE_DISAGGREGATED);
 
@@ -601,14 +600,12 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
              * role change holds it across the whole transition, and every fresh open holds it too,
              * so the two never interleave and the role read below is the current role, never a
              * stale one. An open that lost the race sees the follower role here and returns EBUSY.
-             * The layered cursor, for example, converts this EBUSY to a rollback, and the
-             * application's retry reopens the checkpoint view. FIXME-WT-18357: assert a follower
-             * holds no writable live stable handle, and separate a raced open from an open that
-             * begins on a follower.
+             * The layered cursor, for example, retries its operation under the follower role, which
+             * opens the checkpoint view.
              */
             if (!__wt_atomic_load_bool_acquire(&conn->layered_table_manager.leader) &&
               WT_URI_IS_STABLE(btree->dhandle->name) &&
-              !WT_URI_IS_STABLE_CHECKPOINT(btree->dhandle->name) &&
+              __wt_dhandle_shared_btree_kind(btree->dhandle) != WT_SHARED_BTREE_CHECKPOINT &&
               !WT_IS_URI_METADATA(btree->dhandle->name) && !WT_IS_URI_HS(btree->dhandle->name)) {
                 WT_ASSERT(session, __wt_conn_is_disagg(session));
                 WT_STAT_CONN_INCR(session, layered_stable_live_open_refused);
@@ -725,10 +722,12 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
     switch (btree->type) {
     case BTREE_ROW:
         WT_RET(__wt_config_gets(session, cfg, "internal_key_truncate", &cval));
-        btree->internal_key_truncate = cval.val != 0;
+        if (cval.val != 0)
+            F_SET(btree, WT_BTREE_INTERNAL_KEY_TRUNCATE);
 
         WT_RET(__wt_config_gets(session, cfg, "prefix_compression", &cval));
-        btree->prefix_compression = cval.val != 0;
+        if (cval.val != 0)
+            F_SET(btree, WT_BTREE_PREFIX_COMPRESSION);
         WT_RET(__wt_config_gets(session, cfg, "prefix_compression_min", &cval));
         btree->prefix_compression_min = (u_int)cval.val;
     /* FALLTHROUGH */
@@ -747,9 +746,7 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
      * downward (but we're almost certainly correct, the maximum in-memory images allowed are only
      * 4x the maximum page size, and compression always gives us more than 4x).
      */
-    btree->intlpage_compadjust = false;
     btree->maxintlpage_precomp = btree->maxintlpage;
-    btree->leafpage_compadjust = false;
     btree->maxleafpage_precomp = btree->maxleafpage;
     if (btree->compressor != NULL && btree->compressor->compress != NULL) {
         /*
@@ -761,11 +758,11 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
          * in-memory page image, the bytes taken for compression can't grow past the base value.
          */
         if (btree->maxintlpage >= 16 * 1024 && btree->maxmempage_image > btree->maxintlpage) {
-            btree->intlpage_compadjust = true;
+            F_SET(btree, WT_BTREE_INTL_COMPADJUST);
             btree->maxintlpage_precomp = btree->maxmempage_image;
         }
         if (btree->maxleafpage >= 16 * 1024 && btree->maxmempage_image > btree->maxleafpage) {
-            btree->leafpage_compadjust = true;
+            F_SET(btree, WT_BTREE_LEAF_COMPADJUST);
             btree->maxleafpage_precomp = btree->maxmempage_image;
         }
     }
@@ -789,7 +786,7 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
     WT_RET(__wt_rwlock_init(session, &btree->ovfl_lock));
     WT_RET(__wt_spin_init(session, &btree->flush_lock, "btree flush"));
 
-    btree->modified = false; /* Clean */
+    __wt_atomic_store_bool_relaxed(&btree->modified, false); /* Clean */
 
     __wt_atomic_store_enum_relaxed(&btree->syncing, WT_BTREE_SYNC_OFF); /* Not syncing */
     btree->checkpoint_gen = __wt_gen(session, WT_GEN_CHECKPOINT);       /* Checkpoint generation */
@@ -818,26 +815,26 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
     /*
      * Reset the runtime write generation when the checkpoint's transaction ids are not usable in
      * this run: an imported tree, or a checkpoint whose generations precede this run's base write
-     * generation. A stable tree opened at a specific checkpoint by name (a
-     * "...wt_stable/checkpoint" URI) also resets: it is a follower's view of a checkpoint another
-     * node wrote, and the ids are meaningless in this node's id space. A leader's live tree keeps
-     * its own ids, so a checkpoint it reopens in the same run stays readable.
+     * generation. A shared tree opened at a specific checkpoint by name (a "<uri>/<checkpoint>"
+     * name) also resets: it is a follower's view of a checkpoint another node wrote, and the ids
+     * are meaningless in this node's id space. A leader's live tree keeps its own ids, so a
+     * checkpoint it reopens in the same run stays readable.
      *
      * For a checkpoint that carries the write generation high-water mark, the run_write_gen <
-     * base_write_gen comparison usually makes the WT_URI_IS_STABLE_CHECKPOINT clause below
-     * redundant: the follower lifts its base write generation past the mark at pickup, so the
-     * mark's checkpoint has run_write_gen < base_write_gen. The WT_URI_IS_STABLE_CHECKPOINT clause
-     * is still required for two cases the comparison does not cover. A checkpoint written before
-     * the mark existed (an old-format or cross-version checkpoint) has no mark to adopt, and the
-     * follower cannot scan to derive a base (that is leader-only), so its base stays low and the
-     * comparison does not fire. And at the very first generations the base and a checkpoint's
-     * run_write_gen can both still be at their initial value, where the strict comparison also does
-     * not fire. In both cases the WT_URI_IS_STABLE_CHECKPOINT clause is what treats the foreign
-     * checkpoint's ids as cross-run.
+     * base_write_gen comparison usually makes the shared-checkpoint clause below redundant: the
+     * follower lifts its base write generation past the mark at pickup, so the mark's checkpoint
+     * has run_write_gen < base_write_gen. The shared-checkpoint clause is still required for two
+     * cases the comparison does not cover. A checkpoint written before the mark existed (an
+     * old-format or cross-version checkpoint) has no mark to adopt, and the follower cannot scan to
+     * derive a base (that is leader-only), so its base stays low and the comparison does not fire.
+     * And at the very first generations the base and a checkpoint's run_write_gen can both still be
+     * at their initial value, where the strict comparison also does not fire. In both cases the
+     * shared-checkpoint clause is what treats the foreign checkpoint's ids as cross-run.
      */
     if (F_ISSET(session, WT_SESSION_IMPORT) ||
       ckpt->run_write_gen < __wt_atomic_load_uint64_relaxed(&conn->base_write_gen) ||
-      (F_ISSET(btree, WT_BTREE_DISAGGREGATED) && WT_URI_IS_STABLE_CHECKPOINT(btree->dhandle->name)))
+      (F_ISSET(btree, WT_BTREE_DISAGGREGATED) &&
+        __wt_dhandle_shared_btree_kind(btree->dhandle) == WT_SHARED_BTREE_CHECKPOINT))
         btree->run_write_gen = btree->write_gen;
     else
         btree->run_write_gen = ckpt->run_write_gen;
@@ -879,7 +876,7 @@ __btree_conf(WT_SESSION_IMPL *session, WT_CKPT *ckpt, bool is_ckpt)
      * system's runtime write generation.
      */
     if (F_ISSET(session, WT_SESSION_IMPORT))
-        btree->modified = true;
+        __wt_atomic_store_bool_relaxed(&btree->modified, true);
 
     btree->checkpoint_timestamp =
       __wt_atomic_load_uint64_acquire(&conn->disaggregated_storage.last_checkpoint_timestamp);
@@ -944,7 +941,7 @@ __wti_btree_tree_open(WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr
     WT_ERR(bm->addr_string(bm, session, tmp, addr, addr_size));
 
     F_SET(session, WT_SESSION_QUIET_CORRUPT_FILE);
-    if ((ret = __wt_blkcache_read(session, &dsk, &block_meta, addr, addr_size)) == 0)
+    if ((ret = __wt_bm_read_page(session, &dsk, &block_meta, addr, addr_size)) == 0)
         ret = __wt_verify_dsk(session, tmp->data, &dsk);
     /*
      * Flag any failed read or verification: if we're in startup, it may be fatal.
@@ -1138,7 +1135,7 @@ __btree_preload(WT_SESSION_IMPL *session)
              * FIXME-WT-14612: If we want to use prefetch with disaggregated storage we will need to
              * supply block metadata.
              */
-            WT_ERR(__wt_blkcache_read(session, tmp, NULL, addr.addr, addr.size));
+            WT_ERR(__wt_bm_read_page(session, tmp, NULL, addr.addr, addr.size));
             ++block_preload;
         }
     WT_INTL_FOREACH_END;
@@ -1248,6 +1245,14 @@ __btree_page_sizes(WT_SESSION_IMPL *session)
         WT_RET_MSG(session, EINVAL,
           "page sizes must be a multiple of the page allocation size (%" PRIu32 "B)",
           btree->allocsize);
+
+    /* A disaggregated page must fit in a single page log message. */
+    if (F_ISSET(btree, WT_BTREE_DISAGGREGATED) &&
+      (btree->maxintlpage > WT_BLOCK_DISAGG_MAX_WRITE_SIZE ||
+        btree->maxleafpage > WT_BLOCK_DISAGG_MAX_WRITE_SIZE))
+        WT_RET_MSG(session, EINVAL,
+          "page sizes for disaggregated tables must not exceed %" PRIu32 "B",
+          (uint32_t)WT_BLOCK_DISAGG_MAX_WRITE_SIZE);
 
     /*
      * Default in-memory page image size for compression is 4x the maximum internal or leaf page

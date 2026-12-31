@@ -55,9 +55,10 @@ __rec_update_save(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_INSERT *ins, WT
     } else
         WT_ASSERT(session, !F_ISSET(r, WT_REC_EVICT) || upd_memsize == 0);
 
-    if (F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) && !r->newer_updates_than_last_rec_used &&
+    if (F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) &&
+      !FLD_ISSET(r->state_flags, WTI_REC_NEWER_UPDATES_THAN_LAST_REC_USED) &&
       __rec_selected_key_changed(session, supd))
-        r->newer_updates_than_last_rec_used = true;
+        FLD_SET(r->state_flags, WTI_REC_NEWER_UPDATES_THAN_LAST_REC_USED);
 
     return (0);
 }
@@ -403,7 +404,7 @@ __rec_need_save_upd(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WTI_UPDATE_SELEC
     if (supd_restore)
         return (true);
 
-    if (__wt_btree_stays_in_memory(S2BT(session)))
+    if (F_ISSET(S2BT(session), WT_BTREE_IN_MEMORY))
         return (false);
 
     /* No need to save the update chain if we want to delete the key from the disk image. */
@@ -458,7 +459,7 @@ __rec_need_save_upd_disagg(WT_SESSION_IMPL *session, WTI_RECONCILE *r,
     if (__rec_need_save_upd(session, r, upd_select, vpack, supd_restore))
         return (true);
 
-    if (upd_select->upd == NULL || __wt_btree_stays_in_memory(S2BT(session)))
+    if (upd_select->upd == NULL || F_ISSET(S2BT(session), WT_BTREE_IN_MEMORY))
         return (false);
 
     /* Don't save the update chain if the selected update is already durable. */
@@ -1081,7 +1082,8 @@ __rec_upd_select_inmem(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_CELL_UNPAC
 
     for (upd = first_upd; upd != NULL; upd = upd->next) {
         if (upd->txnid == WT_TXN_ABORTED) {
-            if (!F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT))
+            if (!F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) ||
+              !F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT))
                 continue;
 
             if (upd->prepare_state != WT_PREPARE_INPROGRESS)
@@ -1174,28 +1176,12 @@ __rec_upd_select_inmem(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_CELL_UNPAC
             continue;
         }
 
-        /*
-         * A btree awaiting publication is checkpointed with precise semantics once it is published.
-         * Don't select an update that is not yet stable into the in-memory image: it would be
-         * marked as written to the data store, forcing the post-publication checkpoint to persist
-         * it and bypassing precise checkpoint. Keep it in the update chain via save and restore
-         * instead. This does not apply to genuine in-memory btrees, which are never checkpointed.
-         */
-        if (F_ISSET_ATOMIC_32(btree, WT_BTREE_AWAITS_PUBLISH) &&
-          F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT) &&
-          upd->upd_durable_ts > r->rec_start_pinned_stable_ts) {
-            *upd_memsizep += WT_UPDATE_MEMSIZE(upd);
-            *has_newer_updatesp = true;
-            __rec_upd_select_track_modify_base(upd_select, upd);
-            continue;
-        }
-
         if (WT_REC_CAN_PRUNE_UPD(upd->txnid, upd->upd_durable_ts, r)) {
             first_pruned_update = upd;
             found_last_upd_to_keep = upd_select->upd != NULL;
             __rec_upd_select_track_modify_base(upd_select, upd);
             /* Mark we are making progress for eviction so eviction doesn't stall. */
-            r->update_used = true;
+            FLD_SET(r->state_flags, WTI_REC_UPDATE_USED);
             break;
         }
 
@@ -1630,8 +1616,8 @@ __wti_rec_upd_select(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_INSERT *ins,
             return (0);
     }
 
-    if (__wt_btree_stays_in_memory(S2BT(session))) {
-        /* Never write prepared updates for in-memory btrees, or those awaiting publication. */
+    if (F_ISSET(S2BT(session), WT_BTREE_IN_MEMORY)) {
+        /* Never write prepared updates for in-memory btrees. */
         write_prepare = false;
         WT_RET(__rec_upd_select_inmem(session, r, vpack, first_upd, upd_select, &first_txn_upd,
           &has_newer_updates, &upd_memsize));
@@ -1663,7 +1649,7 @@ __wti_rec_upd_select(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_INSERT *ins,
         WT_ASSERT_ALWAYS(session, upd == NULL,
           "__wt_rec_upd_select has selected an update when none are present on the update chain");
         if (first_upd != NULL)
-            r->has_upd_chain_all_aborted = true;
+            FLD_SET(r->state_flags, WTI_REC_HAS_UPD_CHAIN_ALL_ABORTED);
         return (0);
     }
 
@@ -1679,14 +1665,14 @@ __wti_rec_upd_select(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_INSERT *ins,
 
     /* If an update was selected, record that we're making progress. */
     if (upd != NULL)
-        r->update_used = true;
+        FLD_SET(r->state_flags, WTI_REC_UPDATE_USED);
 
     if (upd != NULL)
         WT_RET(__rec_fill_tw_from_upd_select(session, page, vpack, upd_select, write_prepare, r));
 
     /* Mark the page dirty after reconciliation. */
     if (has_newer_updates)
-        r->leave_dirty = true;
+        FLD_SET(r->state_flags, WTI_REC_LEAVE_DIRTY);
 
     onpage_upd = upd_select->upd != NULL && upd_select->upd->type == WT_UPDATE_TOMBSTONE ?
       NULL :
@@ -1772,7 +1758,7 @@ __wti_rec_upd_select(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_INSERT *ins,
 
     /* Track whether we need to do update restore eviction. */
     if (supd_restore)
-        r->cache_write_restore_invisible = true;
+        FLD_SET(r->state_flags, WTI_REC_CACHE_WRITE_RESTORE_INVISIBLE);
 
     /*
      * Paranoia: check that we didn't choose an update that has since been rolled back.

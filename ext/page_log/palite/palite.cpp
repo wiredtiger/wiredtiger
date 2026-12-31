@@ -144,6 +144,7 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -161,6 +162,7 @@
 #include <shared_mutex>
 #include <span>
 #include <source_location>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -795,7 +797,7 @@ public:
           std::ranges::none_of(sqlite2errno, [](std::errc e) { return static_cast<int>(e) == 0; }),
           "Uninitialized SQLite error code found");
 
-        if (ret < std::size(sqlite2errno))
+        if (static_cast<size_t>(ret) < std::size(sqlite2errno))
             throw std::system_error(std::make_error_code(sqlite2errno[ret]), error_msg);
         else
             throw std::runtime_error(error_msg);
@@ -924,9 +926,11 @@ private:
            */
           SQLITE_OPEN_NOMUTEX;
 
+        const auto db_path_utf8 = db_path.u8string();
+        const auto *filename = reinterpret_cast<const char *>(db_path_utf8.c_str());
         sqlite3 *pdb = nullptr;
-        SQL_CALL_OPEN(sqlite3_open_v2, db_path.c_str(), &pdb, flags, nullptr);
-        LOG_DEBUG("Opened SQLite database: {} ({})", pdb, db_path.c_str());
+        SQL_CALL_OPEN(sqlite3_open_v2, filename, &pdb, flags, nullptr);
+        LOG_DEBUG("Opened SQLite database: {} ({})", pdb, filename);
 
         return pdb;
     }
@@ -1275,7 +1279,7 @@ struct Checkpoints : public Table<Checkpoints> {
         Connection::StatementPtr stmt = conn.db_statement(Statement::PUT_CHECKPOINT);
         SQ_CHECK(sqlite3_bind_int64, stmt.get(), 1, lsn);
         SQ_CHECK(sqlite3_bind_int64, stmt.get(), 2, checkpoint_timestamp);
-        SQ_CHECK(sqlite3_bind_blob, stmt.get(), 3, checkpoint_metadata->data,
+        SQ_CHECK(sqlite3_bind_blob64, stmt.get(), 3, checkpoint_metadata->data,
           checkpoint_metadata->size, SQLITE_STATIC);
         SQ_CHECK(sqlite3_step, stmt.get());
     }
@@ -1657,7 +1661,7 @@ struct Pages : public Table<Pages> {
             SQ_CHECK(sqlite3_bind_int64, stmt.get(), 6, static_cast<sqlite3_int64>(args->flags));
             SQ_CHECK(sqlite3_bind_int64, stmt.get(), 7,
               static_cast<sqlite3_int64>(now_us() + (config.materialization_delay_ms * 1ms / 1us)));
-            SQ_CHECK(sqlite3_bind_blob, stmt.get(), 8, buf->data, buf->size, SQLITE_STATIC);
+            SQ_CHECK(sqlite3_bind_blob64, stmt.get(), 8, buf->data, buf->size, SQLITE_STATIC);
             SQ_CHECK(sqlite3_step, stmt.get());
         }
 
@@ -2189,25 +2193,15 @@ public:
     }
 
     void
-    abandon_checkpoint()
+    abandon_checkpoint(uint64_t last_checkpoint_lsn)
     {
-        uint64_t checkpoint_lsn = 0;
-
         /* Ensure exclusive access to storage since we update multiple tables. */
         std::unique_lock write_lock(store_access);
-
-        /* Request LSN = 0: get the most recent checkpoint. */
-        int ret =
-          checkpoints.get(0u, &checkpoint_lsn, nullptr, nullptr, Checkpoints::AccessMode::BYPASS);
-        if (ret == WT_NOTFOUND) {
-            LOG_DEBUG("No checkpoint found to abandon; lsn = {}", checkpoint_lsn);
-            return;
-        }
 
         /* Note: global LSN counter is not decremented. */
 
         /* Proceed to delete records up to the checkpoint LSN. */
-        delete_records(checkpoint_lsn);
+        delete_records(last_checkpoint_lsn);
     }
 };
 
@@ -2241,7 +2235,8 @@ public:
 
     /* Instance methods that implement the actual functionality */
     int
-    put(uint64_t page_id, uint64_t checkpoint_id, WT_PAGE_LOG_PUT_ARGS *args, const WT_ITEM *buf)
+    put(
+      uint64_t page_id, uint64_t /*checkpoint_id*/, WT_PAGE_LOG_PUT_ARGS *args, const WT_ITEM *buf)
     {
         storage.simulate_unstable_network();
 
@@ -2261,7 +2256,7 @@ public:
     }
 
     int
-    get(uint64_t page_id, uint64_t checkpoint_id, WT_PAGE_LOG_GET_ARGS *args,
+    get(uint64_t page_id, uint64_t /*checkpoint_id*/, WT_PAGE_LOG_GET_ARGS *args,
       WT_ITEM *results_array, uint32_t *results_count)
     {
         if (!(args->flags & WT_PAGE_LOG_CACHE_BYPASS)) {
@@ -2341,7 +2336,7 @@ public:
     }
 
     int
-    discard(uint64_t page_id, uint64_t checkpoint_id, WT_PAGE_LOG_DISCARD_ARGS *args)
+    discard(uint64_t page_id, uint64_t /*checkpoint_id*/, WT_PAGE_LOG_DISCARD_ARGS *args)
     {
         storage.simulate_unstable_network();
 
@@ -2504,10 +2499,17 @@ public:
      * given LSN.
      */
     int
-    abandon_checkpoint()
+    abandon_checkpoint(uint64_t last_checkpoint_lsn)
     {
-        LOG_DEBUG("Abandoning checkpoint");
-        storage.abandon_checkpoint();
+        /*
+         * The caller names the last completed checkpoint; without a boundary there is nothing safe
+         * to discard, so refuse rather than guessing.
+         */
+        if (last_checkpoint_lsn == 0)
+            return EINVAL;
+
+        LOG_DEBUG("Abandoning checkpoint, last_checkpoint_lsn={}", last_checkpoint_lsn);
+        storage.abandon_checkpoint(last_checkpoint_lsn);
 
         return 0;
     }
@@ -2635,9 +2637,11 @@ palite_add_reference(WT_PAGE_LOG *page_log)
 }
 
 static int
-palite_abandon_checkpoint(WT_PAGE_LOG *page_log, WT_SESSION *sess)
+palite_abandon_checkpoint_ext(
+  WT_PAGE_LOG *page_log, WT_SESSION *sess, WT_PAGE_LOG_ABANDON_CHECKPOINT_ARGS *args)
 {
-    return safe_call<Palite>(sess, page_log, &Palite::abandon_checkpoint);
+    return safe_call<Palite>(
+      sess, page_log, &Palite::abandon_checkpoint, args->last_checkpoint_lsn);
 }
 
 static int
@@ -2694,7 +2698,8 @@ void
 Palite::initialize_interface()
 {
     pl_add_reference = palite_add_reference;
-    pl_abandon_checkpoint = palite_abandon_checkpoint;
+    pl_abandon_checkpoint = NULL;
+    pl_abandon_checkpoint_ext = palite_abandon_checkpoint_ext;
     pl_complete_checkpoint = palite_complete_checkpoint;
     pl_get_complete_checkpoint = palite_get_complete_checkpoint;
     pl_get_last_lsn = palite_get_last_lsn;

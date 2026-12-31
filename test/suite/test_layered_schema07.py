@@ -85,9 +85,7 @@ class test_layered_schema07(wttest.WiredTigerTestCase, suite_subprocess, DisaggS
 
     def evict(self, uri, keys):
         """
-        Force the pages holding the given keys through reconciliation and out of cache. For an
-        unpublished table this exercises the in-memory reconciliation path that must keep the tree
-        in memory.
+        Attempt to force the pages holding the given keys through reconciliation and out of cache.
         """
         self.session.begin_transaction()
         evict_cursor = self.session.open_cursor(uri, None, "debug=(release_evict)")
@@ -105,9 +103,8 @@ class test_layered_schema07(wttest.WiredTigerTestCase, suite_subprocess, DisaggS
 
     def test_commit_evicted_before_publish(self):
         """
-        A committed update on an unpublished table must survive in-memory reconciliation (eviction
-        keeps the tree in memory while it awaits publication) and then be written out and visible
-        to followers once the table is published.
+        A committed update on an unpublished table must survive an eviction attempt and then be
+        written out and visible to followers once the table is published.
         """
         self.set_stable_epoch(5)
         self.session.create(self.uri, 'key_format=i,value_format=S')
@@ -119,7 +116,7 @@ class test_layered_schema07(wttest.WiredTigerTestCase, suite_subprocess, DisaggS
         cursor.close()
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(3))
 
-        # Force the page through in-memory reconciliation while the table is still unpublished.
+        # Try to evict the page while the table is still unpublished.
         self.evict(self.uri, [1])
 
         self.leader_checkpoint(1)
@@ -196,8 +193,7 @@ class test_layered_schema07(wttest.WiredTigerTestCase, suite_subprocess, DisaggS
         self.session.prepare_transaction('prepare_timestamp=' + self.timestamp_str(2))
         self.session.rollback_transaction()
 
-        # Force the page - holding the committed key alongside the rolled-back one - through
-        # in-memory reconciliation while the table is still unpublished.
+        # Try to evict the page holding both keys while the table is still unpublished.
         self.evict(self.uri, [1])
 
         # The table has no stable data yet, so a checkpoint at the deferred epoch succeeds.
@@ -274,9 +270,8 @@ class test_layered_schema07(wttest.WiredTigerTestCase, suite_subprocess, DisaggS
 
     def test_commit_evicted_unstable_without_publish(self):
         """
-        A committed but unstable update on an unpublished table must survive in-memory
-        reconciliation (eviction keeps the tree in memory while it awaits publication), and a
-        checkpoint at a stable timestamp below the write must succeed: the table holds only
+        A committed but unstable update on an unpublished table must survive an eviction attempt,
+        and a checkpoint at a stable timestamp below the write must succeed: the table holds only
         unstable data and is skipped rather than written out. The table stays invisible to
         followers, and the committed key remains readable on the leader.
         """
@@ -289,7 +284,7 @@ class test_layered_schema07(wttest.WiredTigerTestCase, suite_subprocess, DisaggS
         cursor.close()
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(3))
 
-        # Force the page through in-memory reconciliation while the table is still unpublished.
+        # Try to evict the page while the table is still unpublished.
         self.evict(self.uri, [1])
 
         # Checkpoint at a stable timestamp below the write: the table has only unstable data, so
@@ -316,10 +311,10 @@ class test_layered_schema07(wttest.WiredTigerTestCase, suite_subprocess, DisaggS
 
     def test_commit_evicted_unstable_published(self):
         """
-        A committed but unstable update on a published table must survive in-memory reconciliation,
-        and a checkpoint that does not advance the stable timestamp past the write must exclude it:
-        the table is visible to followers (it was published) but contains no data, because the
-        write is above the stable timestamp. The committed key remains readable on the leader.
+        A committed but unstable update on a published table must survive an eviction attempt, and a
+        checkpoint that does not advance the stable timestamp past the write must exclude it: the
+        table is visible to followers (it was published) but contains no data, because the write is
+        above the stable timestamp. The committed key remains readable on the leader.
         """
         self.set_stable_epoch(5)
         self.session.create(self.uri, 'key_format=i,value_format=S')
@@ -335,7 +330,7 @@ class test_layered_schema07(wttest.WiredTigerTestCase, suite_subprocess, DisaggS
         cursor.close()
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(3))
 
-        # Force the page through in-memory reconciliation.
+        # Try to evict the page.
         self.evict(self.uri, [1])
 
         # Checkpoint at a stable timestamp below the write: the write is unstable, so the stable
@@ -667,3 +662,65 @@ class test_layered_schema07(wttest.WiredTigerTestCase, suite_subprocess, DisaggS
             '/zero not permitted/')
         self.assertStatEqualSoon(stat.conn.session_table_publish_success, 3)
         self.assertStatEqualSoon(stat.conn.session_table_publish_fail, 1)
+
+    def assert_queue_stats(self, awaiting_publish, awaiting_checkpoint, conn=None):
+        """Assert how many queued schema operations await publish and await a checkpoint."""
+        self.assertEqual(
+            self.get_stat(stat.conn.disagg_schema_awaiting_publish, conn=conn), awaiting_publish)
+        self.assertEqual(self.get_stat(stat.conn.disagg_schema_awaiting_checkpoint, conn=conn),
+            awaiting_checkpoint)
+
+    def test_queue_stats(self):
+        """
+        Test the statistics on schema operations awaiting publish and awaiting a checkpoint.
+        """
+        table_config = 'key_format=i,value_format=S'
+        uri_unpublished = self.uri + '_unpublished'
+        uri_follower = self.uri + '_follower'
+
+        # Schema operations before the stable schema epoch is set are not counted.
+        self.session.create(self.uri + '_legacy', table_config)
+        self.assert_queue_stats(0, 0)
+        self.leader_checkpoint(1)
+
+        self.set_stable_epoch(1)
+        self.session.create(self.uri, table_config)
+        self.publish(self.uri, 10)
+        self.session.create(uri_unpublished, table_config)
+        self.assert_queue_stats(1, 1)
+        self.assertEqual(self.get_stat(stat.conn.txn_global_stable_schema_epoch), 1)
+
+        # Sleep to let both operations age.
+        time.sleep(2)
+        self.assertGreaterEqual(self.get_stat(stat.conn.disagg_schema_awaiting_publish_oldest), 1)
+        self.assertGreaterEqual(
+            self.get_stat(stat.conn.disagg_schema_awaiting_checkpoint_oldest), 1)
+
+        # Dropping the unpublished table cancels its create.
+        self.session.drop(uri_unpublished)
+        self.assert_queue_stats(0, 1)
+        self.assertEqual(self.get_stat(stat.conn.disagg_schema_awaiting_publish_oldest), 0)
+        self.assertEqual(self.get_stat(stat.conn.disagg_schema_canceled), 1)
+
+        # A checkpoint whose schema epoch covers the published create applies it.
+        self.set_stable_epoch(10)
+        self.leader_checkpoint(10)
+        self.assert_queue_stats(0, 0)
+        self.assertEqual(self.get_stat(stat.conn.disagg_schema_awaiting_checkpoint_oldest), 0)
+        self.assertEqual(self.get_stat(stat.conn.txn_global_last_checkpoint_schema_epoch), 10)
+
+        # On a follower, a published create awaits a picked-up checkpoint that covers it.
+        conn_follower = self.open_follower()
+        self.disagg_advance_checkpoint(conn_follower)
+        self.set_stable_epoch(10, conn_follower)
+        session_follower = conn_follower.open_session('')
+        session_follower.create(uri_follower, table_config)
+        self.publish(uri_follower, 20, session_follower)
+        self.assert_queue_stats(0, 1, conn_follower)
+
+        self.set_stable_epoch(20)
+        self.leader_checkpoint(20)
+        self.disagg_advance_checkpoint(conn_follower)
+        self.assert_queue_stats(0, 0, conn_follower)
+        session_follower.close()
+        conn_follower.close()

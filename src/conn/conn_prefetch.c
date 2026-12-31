@@ -60,9 +60,9 @@ __wti_prefetch_scan_begin(WT_SESSION_IMPL *session, WT_PREFETCH_SCAN *scan)
         return;
 
     scan->prefetch_set = !F_ISSET(session, WT_SESSION_PREFETCH_ENABLED);
-    scan->scan_hint_set = !session->pf.scan_hint;
+    scan->scan_hint_set = !session->prefetch_scan_hint;
     F_SET(session, WT_SESSION_PREFETCH_ENABLED);
-    session->pf.scan_hint = true;
+    session->prefetch_scan_hint = true;
 }
 
 /*
@@ -73,7 +73,7 @@ void
 __wti_prefetch_scan_end(WT_SESSION_IMPL *session, WT_PREFETCH_SCAN *scan)
 {
     if (scan->scan_hint_set)
-        session->pf.scan_hint = false;
+        session->prefetch_scan_hint = false;
     if (scan->prefetch_set)
         F_CLR(session, WT_SESSION_PREFETCH_ENABLED);
 }
@@ -199,6 +199,10 @@ __wti_prefetch_create(WT_SESSION_IMPL *session, const char *cfg[])
     WT_RET(__wt_config_gets(session, cfg, "prefetch.available", &cval));
     conn->prefetch.available = cval.val != 0;
 
+    /* In-memory connections force pre-fetching off during connection configuration; keep that. */
+    if (F_ISSET(conn, WT_CONN_IN_MEMORY))
+        conn->prefetch.available = false;
+
     /*
      * Pre-fetch functionality isn't runtime configurable, so don't bother starting utility threads
      * if it isn't available.
@@ -243,7 +247,7 @@ __wt_conn_prefetch_queue_push(WT_SESSION_IMPL *session, WT_REF *ref)
 
     __wt_spin_lock(session, &conn->prefetch.lock);
     /* Don't queue pages for trees that have eviction disabled. */
-    if (S2BT(session)->evict_disabled > 0) {
+    if (!__wt_btree_eviction_enabled(S2BT(session))) {
         ret = EBUSY;
         goto done;
     }

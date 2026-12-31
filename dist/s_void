@@ -62,6 +62,7 @@ func_ok()
         -e '/int __rec_destroy_session$/d' \
         -e '/int __rts_check_callback$/d' \
         -e '/int __rts_thread_stop$/d' \
+        -e '/int __stat_open_cursor_count_callback$/d' \
         -e '/int __time_aggregate_validate_parent$/d' \
         -e '/int __time_aggregate_validate_parent_stable$/d' \
         -e '/int __time_value_validate_parent$/d' \
@@ -97,6 +98,7 @@ func_ok()
         -e '/int __wt_logop_unpack$/d' \
         -e '/int __wt_logrec_read$/d' \
         -e '/int __wt_once$/d' \
+        -e '/int __wt_rwlock_init$/d' \
         -e '/int __wt_semaphore_destroy$/d' \
         -e '/int __wt_semaphore_post$/d' \
         -e '/int __wt_session_breakpoint$/d' \
@@ -139,6 +141,7 @@ func_ok()
         -e '/int __wti_block_disagg_verify_start$/d' \
         -e '/int __wti_block_disagg_write_size$/d' \
         -e '/int __wti_cursor_noop$/d' \
+        -e '/int __wti_layered_table_manager_init$/d' \
         -e '/int __wti_posix_directory_list_free$/d' \
         -e '/int __wti_win_directory_list_free$/d' \
         -e '/int bdb_compare_reverse$/d' \
@@ -186,6 +189,7 @@ func_ok()
         -e '/int nop_sizing$/d' \
         -e '/int nop_terminate$/d' \
         -e '/int os_errno$/d' \
+        -e '/int pause_compress$/d' \
         -e '/int revint_terminate$/d' \
         -e '/int rotn_error$/d' \
         -e '/int rotn_sizing$/d' \

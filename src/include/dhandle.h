@@ -101,6 +101,16 @@ struct __wt_dhandle_clear_log {
 #define WT_DHANDLE_IS_CHECKPOINT(dhandle) ((dhandle)->checkpoint != NULL)
 
 /*
+ * WT_SHARED_BTREE_KIND --
+ *     Whether a tree is shared, and whether it is the live tree or a checkpoint view of it.
+ */
+typedef enum {
+    WT_SHARED_BTREE_NONE,      /* Not a shared tree */
+    WT_SHARED_BTREE_LIVE,      /* The live shared tree */
+    WT_SHARED_BTREE_CHECKPOINT /* A checkpoint view of a shared tree */
+} WT_SHARED_BTREE_KIND;
+
+/*
  * WT_WITH_DHANDLE_WRITE_LOCK_NOWAIT --
  *	Try to acquire write lock for the session's current dhandle, perform an operation, drop the
  *  lock.
@@ -135,7 +145,8 @@ typedef enum __wt_dhandle_close_action {
  *	A handle for a generic named data source.
  */
 struct __wt_data_handle {
-    WT_RWLOCK rwlock; /* Lock for shared/exclusive ops */
+    WT_CONDVAR *write_lock_retry_cond; /* Sleep for waiters repeatedly failing the write lock */
+    WT_RWLOCK rwlock;                  /* Lock for shared/exclusive ops */
     TAILQ_ENTRY(__wt_data_handle) q;
     TAILQ_ENTRY(__wt_data_handle) hashq;
 
@@ -157,7 +168,6 @@ struct __wt_data_handle {
      */
     wt_shared uint32_t references;   /* References to this handle */
     wt_shared int32_t session_inuse; /* Sessions using this handle */
-    uint32_t excl_ref;               /* Refs of handle by excl_session */
     wt_shared uint64_t timeofdeath;  /* Use count went to 0 */
     WT_SESSION_IMPL *excl_session;   /* Session with exclusive use, if any */
 
@@ -165,11 +175,10 @@ struct __wt_data_handle {
     void *handle;         /* Generic handle */
 
     wt_shared enum wt_dhandle_type type;
+    uint32_t excl_ref; /* Refs of handle by excl_session */
 
 #define WT_DHANDLE_BTREE(dhandle) \
     (__wt_atomic_load_enum_relaxed(&(dhandle)->type) == WT_DHANDLE_TYPE_BTREE)
-
-    bool compact_skip; /* If the handle failed to compact */
 
     /*
      * Data handles can be closed without holding the schema lock; threads walk the list of open
@@ -188,18 +197,19 @@ struct __wt_data_handle {
  * changed when a dhandle is locked exclusively.
  */
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */
-#define WT_DHANDLE_DEAD 0x001u         /* Dead, awaiting discard */
-#define WT_DHANDLE_DISAGG_META 0x002u  /* Disaggregated storage metadata */
-#define WT_DHANDLE_DISCARD 0x004u      /* Close on release */
-#define WT_DHANDLE_DISCARD_KILL 0x008u /* Mark dead on release */
-#define WT_DHANDLE_DROPPED 0x010u      /* Handle is dropped */
-#define WT_DHANDLE_EXCLUSIVE 0x020u    /* Exclusive access */
-#define WT_DHANDLE_HS 0x040u           /* History store table */
-#define WT_DHANDLE_IS_METADATA 0x080u  /* Metadata handle */
-#define WT_DHANDLE_LOCK_ONLY 0x100u    /* Handle only used as a lock */
-#define WT_DHANDLE_OPEN 0x200u         /* Handle is open */
-#define WT_DHANDLE_SKIP_OPEN 0x400u    /* Do not open a closed handle */
-                                       /* AUTOMATIC FLAG VALUE GENERATION STOP 12 */
+#define WT_DHANDLE_DEAD 0x001u                    /* Dead, awaiting discard */
+#define WT_DHANDLE_DISAGG_META 0x002u             /* Disaggregated storage metadata */
+#define WT_DHANDLE_DISCARD 0x004u                 /* Close on release */
+#define WT_DHANDLE_DISCARD_KILL 0x008u            /* Mark dead on release */
+#define WT_DHANDLE_DROPPED 0x010u                 /* Handle is dropped */
+#define WT_DHANDLE_EXCLUSIVE 0x020u               /* Exclusive access */
+#define WT_DHANDLE_HS 0x040u                      /* History store table */
+#define WT_DHANDLE_IS_METADATA 0x080u             /* Metadata handle */
+#define WT_DHANDLE_LOCK_ONLY 0x100u               /* Handle only used as a lock */
+#define WT_DHANDLE_OPEN 0x200u                    /* Handle is open */
+#define WT_DHANDLE_SHARED_BTREE_CHECKPOINT 0x400u /* Checkpoint view of a shared btree */
+#define WT_DHANDLE_SKIP_OPEN 0x800u               /* Do not open a closed handle */
+                                                  /* AUTOMATIC FLAG VALUE GENERATION STOP 12 */
     uint16_t flags;
 
     /*
@@ -213,7 +223,8 @@ struct __wt_data_handle {
      * Checkpoint pickup and step-down set it while another thread may concurrently read it, so it
      * must be atomic.
      */
-    wt_shared bool outdated; /* Handle's metadata has been superseded */
+    wt_shared bool outdated;     /* Handle's metadata has been superseded */
+    wt_shared bool compact_skip; /* If the handle failed to compact */
 
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */
 #define WT_DHANDLE_TS_ASSERT_READ_ALWAYS 0x1u /* Assert read always checking. */

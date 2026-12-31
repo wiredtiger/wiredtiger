@@ -178,18 +178,19 @@ __repair_fix_btree_size(WT_SESSION_IMPL *session, WT_ITEM *report, const char *u
 {
     WT_CURSOR *cursor;
     WT_DECL_RET;
-    const char *key;
+    const char *key, *value;
 
     cursor = NULL;
 
     if (uri != NULL)
         WT_ERR(__verify_fix_btree_size_one(session, report, uri));
     else {
-        /* Walk the metadata and verify every stable file. */
+        /* Walk the metadata and verify every shared file. */
         WT_ERR(__wt_metadata_cursor(session, &cursor));
         while ((ret = cursor->next(cursor)) == 0) {
             WT_ERR(cursor->get_key(cursor, &key));
-            if (!WT_PREFIX_MATCH(key, "file:") || !WT_SUFFIX_MATCH(key, ".wt_stable"))
+            WT_ERR(cursor->get_value(cursor, &value));
+            if (!WT_PREFIX_MATCH(key, "file:") || !__wt_btree_entry_is_shared(session, key, value))
                 continue;
             /*
              * The shared metadata and history store files are always open and cannot be verified.
@@ -367,6 +368,13 @@ wiredtiger_repair(WT_CONNECTION *connection, const char *config)
     WT_ERR(connection->open_session(connection, NULL, NULL, (WT_SESSION **)&session));
 
     WT_ERR(__repair_config_decode(session, report, config, &repair_config));
+
+    /*
+     * B-tree size repair verifies shared constituent files directly. FIXME-WT-19380: Consider
+     * avoiding direct constituent verification.
+     */
+    if (repair_config.command == WT_REPAIR_COMMAND_FIX_BTREE_SIZE)
+        WT_ERR(session->iface.reconfigure(&session->iface, "debug=(allow_internal_access=true)"));
 
     switch (repair_config.command) {
     case WT_REPAIR_COMMAND_FETCH_DATABASE_SIZE:

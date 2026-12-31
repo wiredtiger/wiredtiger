@@ -53,15 +53,17 @@ ckpt_stat(WT_SESSION *session, int stat_key)
  *     Pick up one checkpoint's metadata onto this connection and wait for the pick-up to land.
  */
 static void
-ckpt_pick_up(WORKLOAD_STATE *state, WT_SESSION *session, const char *meta, size_t meta_size)
+ckpt_pick_up(WORKLOAD_STATE *state, WT_SESSION *session, const char *meta, size_t meta_size,
+  uint64_t checkpoint_lsn)
 {
     struct timespec start;
     __wt_epoch(NULL, &start);
 
     WT_CONNECTION *conn = session->connection;
     char meta_config[4096];
-    testutil_snprintf(meta_config, sizeof(meta_config), "disaggregated=(checkpoint_meta=\"%.*s\")",
-      (int)meta_size, meta);
+    testutil_snprintf(meta_config, sizeof(meta_config),
+      "disaggregated=(checkpoint_meta=\"%.*s\",checkpoint_lsn=%" PRIu64 ")", (int)meta_size, meta,
+      checkpoint_lsn);
     testutil_check(conn->reconfigure(conn, meta_config));
 
     const uint64_t delivered = ckpt_stat(session, WT_STAT_CONN_DISAGG_CHECKPOINT_DELIVERED_LSN);
@@ -101,7 +103,7 @@ ckpt_adopt_latest(WORKLOAD_STATE *state)
       __wt_atomic_load_uint64(&state->frontier_ts) >= ckpt_args.checkpoint_timestamp;
     if (adopt) {
         ckpt_pick_up(state, session, (const char *)ckpt_args.checkpoint_metadata.data,
-          ckpt_args.checkpoint_metadata.size);
+          ckpt_args.checkpoint_metadata.size, ckpt_args.checkpoint_lsn);
 
         state->adopted_ckpt_lsn = ckpt_args.checkpoint_lsn;
         println(
@@ -171,23 +173,15 @@ thread_ts_run(void *arg)
 
     while (workload_active(state, STAGE_TS)) {
         /* Frontier of the fully complete operations across all workers. */
-        const uint64_t frontier_ts = frontier_advance(state);
+        uint64_t frontier_ts = frontier_advance(state);
 
-        /*
-         * Setting timestamps is a critical section: the stable frontier must not advance while a
-         * step-down is in progress.
-         */
-        __wt_atomic_store_bool(&state->ts_busy, true);
-        if (__wt_atomic_load_uint64(&state->stepdown_ts) == 0) {
-            /*
-             * The single frontier serves both schema and data operations: everything at or below it
-             * is completed.
-             */
-            const uint64_t stable_ts = query_ts(state->conn, TS_STABLE);
-            if (frontier_ts >= stable_ts)
-                workload_set_frontier(state, frontier_ts);
-        }
-        __wt_atomic_store_bool(&state->ts_busy, false);
+        /* Stable may reach the step-down timestamp but never pass it. */
+        const uint64_t stepdown_ts = __wt_atomic_load_uint64(&state->stepdown_ts);
+        if (stepdown_ts != 0)
+            frontier_ts = WT_MIN(frontier_ts, stepdown_ts);
+
+        if (frontier_ts >= query_ts(state->conn, TS_STABLE))
+            workload_set_frontier(state, frontier_ts);
 
         __wt_sleep(0, 100 * WT_THOUSAND);
     }
@@ -257,8 +251,11 @@ ckpt_take_stepdown(WORKLOAD_STATE *state, WT_SESSION *session, CKPT_CTX *ckpt)
       __wt_atomic_load_uint64(&state->stepdown_ckpt_lsn) != 0)
         return;
 
-    /* The reader pinned stable at the step-down timestamp before releasing this thread. */
+    /* Stable reaches the step-down timestamp once every reserved timestamp is used. */
     const uint64_t stepdown_ts = __wt_atomic_load_uint64(&state->stepdown_ts);
+    if (query_ts(state->conn, TS_STABLE) < stepdown_ts)
+        return;
+
     const uint64_t lsn = ckpt_take(state, session, ckpt, stepdown_ts, "step-down ");
 
     /* Zero would read as "not taken yet" to the generator waiting on it. */
@@ -319,7 +316,7 @@ follower_checkpoint(WORKLOAD_STATE *state, WT_SESSION *session, CKPT_CTX *ckpt)
         const bool first_ckpt = state->adopted_ckpt_lsn == 0;
 
         ckpt_pick_up(state, session, (const char *)ckpt_args.checkpoint_metadata.data,
-          ckpt_args.checkpoint_metadata.size);
+          ckpt_args.checkpoint_metadata.size, ckpt_args.checkpoint_lsn);
         state->adopted_ckpt_lsn = ckpt_args.checkpoint_lsn;
 
         println("Node %" PRIu32 ": pick-up at %" PRIu64 " (lsn %" PRIu64 "); frontier %" PRIu64,

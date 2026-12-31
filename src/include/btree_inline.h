@@ -31,9 +31,35 @@ __wt_btree_disable_bulk(WT_SESSION_IMPL *session)
      * is disabled when an empty tree is opened, and it must only be enabled once.
      */
     if (__wt_atomic_cas_uint8_relaxed(&btree->original, 1, 0)) {
+        /* A cache-resident tree keeps the eviction-disable reference taken at open. */
+        if (F_ISSET(btree, WT_BTREE_NO_EVICT))
+            return;
         btree->evict_disabled_open = false;
         __wt_evict_file_exclusive_off(session);
     }
+}
+
+/*
+ * __wt_btree_dhandle_is_outdated_disagg --
+ *     Return whether a btree belongs to an outdated disaggregated generation. The handle is passed
+ *     explicitly for candidates that are not the session's handle.
+ */
+static WT_INLINE bool
+__wt_btree_dhandle_is_outdated_disagg(WT_DATA_HANDLE *dhandle, WT_BTREE *btree)
+{
+    return (
+      F_ISSET(btree, WT_BTREE_DISAGGREGATED) && __wt_atomic_load_bool_relaxed(&dhandle->outdated));
+}
+
+/*
+ * __wt_btree_eviction_enabled --
+ *     Return true if page eviction is enabled for the given tree.
+ */
+static WT_INLINE bool
+__wt_btree_eviction_enabled(WT_BTREE *btree)
+{
+    return (!F_ISSET(btree, WT_BTREE_NO_EVICT) &&
+      __wt_atomic_load_int32_relaxed(&btree->evict_disabled) == 0);
 }
 
 /*
@@ -43,9 +69,7 @@ __wt_btree_disable_bulk(WT_SESSION_IMPL *session)
 static WT_INLINE bool
 __wt_btree_is_outdated_disagg(WT_SESSION_IMPL *session)
 {
-    return (F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) &&
-      F_ISSET_ATOMIC_32(S2BT(session), WT_BTREE_READONLY) &&
-      __wt_atomic_load_bool_relaxed(&session->dhandle->outdated));
+    return (__wt_btree_dhandle_is_outdated_disagg(session->dhandle, S2BT(session)));
 }
 
 /*
@@ -86,7 +110,7 @@ __wt_evict_page_soon_check(WT_SESSION_IMPL *session, WT_REF *ref, bool *inmem_sp
      * checkpointed, and no other thread can help with that. Checkpoints don't rely on this code for
      * dirty eviction: that is handled explicitly in __wt_sync_file.
      */
-    if (__wt_evict_page_is_soon_or_wont_need(page) && btree->evict_disabled == 0 &&
+    if (__wt_evict_page_is_soon_or_wont_need(page) && __wt_btree_eviction_enabled(btree) &&
       __wt_page_can_evict(session, ref, inmem_split) &&
       (!WT_SESSION_IS_CHECKPOINT(session) || __wt_page_evict_clean(page) ||
         __wt_page_evict_swap(page)))
@@ -199,6 +223,19 @@ __wt_btree_block_free(WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr
     bm = btree->bm;
 
     return (bm->free(bm, session, addr, addr_size, false));
+}
+
+/*
+ * __wt_btree_block_free_root --
+ *     Helper function to free a checkpoint's root page from the current tree.
+ */
+static WT_INLINE int
+__wt_btree_block_free_root(WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr_size)
+{
+    WT_BM *bm;
+
+    bm = S2BT(session)->bm;
+    return (bm->free(bm, session, addr, addr_size, true));
 }
 
 /*
@@ -326,13 +363,139 @@ __wt_btree_shared(WT_SESSION_IMPL *session, const char *uri, const char **bt_cfg
     *shared = false;
 
     WT_RET(__wt_config_gets(session, bt_cfg, "block_manager", &cval));
-    *shared = (WT_URI_IS_STABLE(uri) || WT_CONFIG_LIT_MATCH("disagg", cval));
+    /* FIXME-WT-18866: Drop the name check once no database has legacy entries. */
+    *shared = WT_URI_IS_STABLE(uri) || WT_CONFIG_LIT_MATCH("disagg", cval);
 
     /* Ingest btrees must never be shared. */
     WT_ASSERT_ALWAYS(
       session, !(*shared && WT_URI_IS_INGEST(uri)), "Ingest btree incorrectly created as shared.");
 
     return (0);
+}
+
+/*
+ * __wt_btree_entry_is_shared --
+ *     Whether a file's metadata entry describes a shared tree. Entries written by earlier versions
+ *     carry no block_manager setting and are recognized by their name.
+ */
+static WT_INLINE bool
+__wt_btree_entry_is_shared(WT_SESSION_IMPL *session, const char *uri, const char *config)
+{
+    WT_CONFIG_ITEM cval;
+
+    /* FIXME-WT-18866: Drop the name check once no database has legacy entries. */
+    return (WT_URI_IS_STABLE(uri) ||
+      (__wt_config_getones(session, config, "block_manager", &cval) == 0 &&
+        WT_CONFIG_LIT_MATCH("disagg", cval)));
+}
+
+/*
+ * __btree_name_split --
+ *     Break a checkpoint-view name at the given slash into its base name, in a returned buffer, and
+ *     the checkpoint id string.
+ */
+static WT_INLINE int
+__btree_name_split(WT_SESSION_IMPL *session, const char *slash, const char **namep,
+  const char **checkpointp, WT_ITEM **name_bufp)
+{
+    WT_DECL_RET;
+    WT_ITEM *name_buf;
+
+    WT_RET(__wt_scr_alloc(session, 0, name_bufp));
+    name_buf = *name_bufp;
+    WT_ERR(__wt_buf_fmt(session, name_buf, "%.*s", (int)(slash - *namep), *namep));
+
+    *namep = (const char *)name_buf->data;
+    if (checkpointp != NULL)
+        *checkpointp = slash + 1;
+    return (0);
+
+err:
+    __wt_scr_free(session, name_bufp);
+    return (ret);
+}
+
+/*
+ * __wt_dhandle_shared_btree_kind --
+ *     Classify a tree from its handle flags alone. This never accesses the metadata, so it is safe
+ *     on hot paths such as eviction and sweep. A checkpoint view is reported from the time the
+ *     handle's configuration is set, but a live shared btree only once its handle is open, because
+ *     that is when the btree flag is set; before that it reads as not shared.
+ */
+static WT_INLINE WT_SHARED_BTREE_KIND
+__wt_dhandle_shared_btree_kind(WT_DATA_HANDLE *dhandle)
+{
+    if (F_ISSET(dhandle, WT_DHANDLE_SHARED_BTREE_CHECKPOINT))
+        return (WT_SHARED_BTREE_CHECKPOINT);
+    if (WT_DHANDLE_BTREE(dhandle) && F_ISSET(dhandle, WT_DHANDLE_OPEN) &&
+      F_ISSET((WT_BTREE *)dhandle->handle, WT_BTREE_DISAGGREGATED))
+        return (WT_SHARED_BTREE_LIVE);
+    return (WT_SHARED_BTREE_NONE);
+}
+
+/*
+ * __wt_name_shared_btree_kind --
+ *     Classify a tree from its name when no open handle is available. This can search the metadata,
+ *     so it is meant for open-time and metadata-only callers: use __wt_dhandle_shared_btree_kind
+ *     where a handle is open or the path is performance-sensitive.
+ */
+static WT_INLINE int
+__wt_name_shared_btree_kind(WT_SESSION_IMPL *session, const char *name, WT_SHARED_BTREE_KIND *kindp)
+{
+    WT_DECL_ITEM(base);
+    WT_DECL_RET;
+    char *config;
+    const char *slash;
+    bool shared;
+
+    *kindp = WT_SHARED_BTREE_NONE;
+    config = NULL;
+
+    if (!WT_PREFIX_MATCH(name, "file:"))
+        return (0);
+
+    /* A slash can also be part of a local file's path: only a shared base has a checkpoint id. */
+    slash = strrchr(name, '/');
+
+    /* FIXME-WT-18866: Drop the name check once no database has legacy entries. */
+    shared = WT_URI_IS_STABLE(name);
+    if (!shared) {
+        WT_RET(__wt_scr_alloc(session, 0, &base));
+        WT_ERR(__wt_buf_fmt(
+          session, base, "%.*s", slash == NULL ? (int)strlen(name) : (int)(slash - name), name));
+        WT_ERR_NOTFOUND_OK(__wt_metadata_search(session, (const char *)base->data, &config), true);
+        if (ret == WT_NOTFOUND)
+            ret = 0;
+        else
+            shared = __wt_btree_entry_is_shared(session, (const char *)base->data, config);
+    }
+
+    if (shared)
+        *kindp = slash == NULL ? WT_SHARED_BTREE_LIVE : WT_SHARED_BTREE_CHECKPOINT;
+
+err:
+    __wt_free(session, config);
+    __wt_scr_free(session, &base);
+    return (ret);
+}
+
+/*
+ * __wt_dhandle_shared_base_name --
+ *     Break the session's open handle name down into its base name and checkpoint id string. The
+ *     handle already knows whether its name carries a checkpoint id.
+ */
+static WT_INLINE int
+__wt_dhandle_shared_base_name(
+  WT_SESSION_IMPL *session, const char **namep, const char **checkpointp, WT_ITEM **name_bufp)
+{
+    const char *slash;
+
+    if (__wt_dhandle_shared_btree_kind(session->dhandle) != WT_SHARED_BTREE_CHECKPOINT)
+        return (0);
+
+    slash = strrchr(*namep, '/');
+    WT_ASSERT(session, slash != NULL);
+    return (__btree_name_split(session, slash, namep, checkpointp, name_bufp));
 }
 
 /*
@@ -344,33 +507,33 @@ static WT_INLINE int
 __wt_btree_shared_base_name(
   WT_SESSION_IMPL *session, const char **namep, const char **checkpointp, WT_ITEM **name_bufp)
 {
-    WT_ITEM *name_buf;
-    size_t len;
-    const char *name, *suffix;
+    WT_SHARED_BTREE_KIND kind;
+    const char *slash;
 
-    name = *namep;
-
-    /* If this isn't a stable URI, or there is no trailing checkpoint id, there's nothing to do. */
-    suffix = strstr(name, ".wt_stable/");
-    if (suffix == NULL)
+    if (!WT_PREFIX_MATCH(*namep, "file:") || (slash = strrchr(*namep, '/')) == NULL)
         return (0);
 
-    /* Move the suffix to point to the slash */
-    suffix += strlen(".wt_stable");
+    WT_RET(__wt_name_shared_btree_kind(session, *namep, &kind));
+    if (kind != WT_SHARED_BTREE_CHECKPOINT)
+        return (0);
+    return (__btree_name_split(session, slash, namep, checkpointp, name_bufp));
+}
 
-    /* The returned name is the part before the suffix */
-    len = (size_t)(suffix - name);
-    WT_RET(__wt_scr_alloc(session, len + 1, name_bufp));
-    name_buf = *name_bufp;
-    WT_RET(__wt_buf_catfmt(session, name_buf, "%s", name));
-    ((char *)name_buf->data)[len] = '\0';
+/*
+ * __wt_btree_name_is_shared_checkpoint --
+ *     Whether a name is a checkpoint view of a shared tree.
+ */
+static WT_INLINE int
+__wt_btree_name_is_shared_checkpoint(WT_SESSION_IMPL *session, const char *uri, bool *resultp)
+{
+    WT_SHARED_BTREE_KIND kind;
 
-    *namep = (const char *)name_buf->data;
+    *resultp = false;
+    if (!WT_PREFIX_MATCH(uri, "file:") || strrchr(uri, '/') == NULL)
+        return (0);
 
-    /* The checkpoint id string, if needed, immediately follows the suffix. */
-    if (checkpointp != NULL)
-        *checkpointp = suffix + 1;
-
+    WT_RET(__wt_name_shared_btree_kind(session, uri, &kind));
+    *resultp = kind == WT_SHARED_BTREE_CHECKPOINT;
     return (0);
 }
 
@@ -503,6 +666,88 @@ __wt_cache_decr_check_uint64(WT_SESSION_IMPL *session, uint64_t *vp, uint64_t v,
 #ifdef HAVE_DIAGNOSTIC
     __wt_abort(session);
 #endif
+}
+
+/* !!!
+ * __wt_cache_page_bytes_decr --
+ *     Decrement the in-memory byte count for the cache, B-tree, and page to reflect the eviction
+ *     of a page.
+ *
+ *     It is called once each time a page is evicted from memory.
+ *
+ *     Input parameter:
+ *       `page`: The page being evicted, for which byte counts are decremented.
+ */
+static WT_INLINE void
+__wt_cache_page_bytes_decr(WT_SESSION_IMPL *session, WT_PAGE *page)
+{
+    WT_BTREE *btree;
+    WT_CACHE *cache;
+    WT_PAGE_MODIFY *modify;
+    uint64_t btree_footprint, memory_footprint;
+    bool is_disagg;
+
+    btree = S2BT(session);
+    cache = S2C(session)->cache;
+    modify = page->modify;
+    btree_footprint = memory_footprint = __wt_atomic_load_size_relaxed(&page->memory_footprint);
+    is_disagg = __wt_conn_is_disagg(session);
+
+    /*
+     * For shared disk pages, page memory footprint includes disk size that is tracked by the shared
+     * disk cache layer. Subtract the disk size from the drain amount, let the shared disk cache
+     * layer drain the disk size on the matching last release.
+     */
+    if (WT_PAGE_HAS_SHARED_DSK_REF(page)) {
+        WT_ASSERT(session, page->dsk != NULL);
+        WT_ASSERT(session, memory_footprint >= page->dsk->mem_size);
+        memory_footprint -= page->dsk->mem_size;
+    }
+
+    /* Update the bytes in-memory to reflect the eviction. */
+    __wt_cache_decr_check_uint64(
+      session, &btree->bytes_inmem, btree_footprint, "WT_BTREE.bytes_inmem");
+    WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_inmem, memory_footprint);
+
+    /* Update the bytes_internal value to reflect the eviction */
+    if (WT_PAGE_IS_INTERNAL(page)) {
+        __wt_cache_decr_check_uint64(
+          session, &btree->bytes_internal, btree_footprint, "WT_BTREE.bytes_internal");
+        WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_internal, memory_footprint);
+    }
+
+    /* Update the cache's dirty-byte count. */
+    if (modify != NULL && modify->bytes_dirty != 0) {
+        if (WT_PAGE_IS_INTERNAL(page)) {
+            __wt_cache_decr_check_uint64(
+              session, &btree->bytes_dirty_intl, modify->bytes_dirty, "WT_BTREE.bytes_dirty_intl");
+            WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_dirty_intl, modify->bytes_dirty);
+        } else {
+            __wt_cache_decr_check_uint64(
+              session, &btree->bytes_dirty_leaf, modify->bytes_dirty, "WT_BTREE.bytes_dirty_leaf");
+            WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_dirty_leaf, modify->bytes_dirty);
+        }
+    }
+
+    /* Update the cache's updates-byte count. */
+    if (modify != NULL) {
+        __wt_cache_decr_check_uint64(
+          session, &btree->bytes_updates, modify->bytes_updates, "WT_BTREE.bytes_updates");
+        WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_updates, modify->bytes_updates);
+    }
+
+    /* Update bytes and pages evicted. */
+    (void)__wt_atomic_add_uint64_relaxed(&cache->bytes_evict, memory_footprint);
+    __wt_cache_top_flow_incr(session, btree, WT_CACHE_TOP_EVICT, memory_footprint);
+    (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted, 1);
+    if (!WT_PAGE_IS_INTERNAL(page))
+        (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted_leaf, 1);
+    if (is_disagg) {
+        if (F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT))
+            (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted_ingest, 1);
+        else if (F_ISSET(btree, WT_BTREE_DISAGGREGATED))
+            (void)__wt_atomic_add_uint64_v_relaxed(&cache->pages_evicted_stable, 1);
+    }
 }
 
 /*
@@ -983,6 +1228,30 @@ __wt_page_modify_init(WT_SESSION_IMPL *session, WT_PAGE *page)
 }
 
 /*
+ * __wt_btree_uses_hs_pass_gen --
+ *     Only fuzzy checkpoints use the pass generation, and only for the local history store.
+ */
+static WT_INLINE bool
+__wt_btree_uses_hs_pass_gen(WT_SESSION_IMPL *session)
+{
+    return (WT_IS_HS(session->dhandle) && !WT_IS_SHARED_HS(S2BT(session)) &&
+      !F_ISSET(S2C(session), WT_CONN_PRECISE_CHECKPOINT));
+}
+
+/*
+ * __wt_page_modify_mark_first_dirty --
+ *     Mark the page's first dirty information with a value that checkpoint never skips.
+ */
+static WT_INLINE void
+__wt_page_modify_mark_first_dirty(WT_SESSION_IMPL *session, WT_PAGE_MODIFY *mod)
+{
+    if (WT_IS_HS(session->dhandle))
+        mod->first_dirty.hs_pass_gen = WT_HS_GEN_NONE;
+    else
+        mod->first_dirty.txn = WT_TXN_FIRST;
+}
+
+/*
  * __wt_page_only_modify_set --
  *     Mark the page (but only the page) dirty.
  */
@@ -1005,9 +1274,7 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
     if (F_ISSET(page->modify, WT_PAGE_MODIFY_INSTANTIATING))
         return;
 
-    WT_ASSERT(session,
-      !F_ISSET(btree, WT_BTREE_DISAGGREGATED) ||
-        __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+    WT_ASSERT(session, WT_BTREE_DISAGG_DIRTY_ALLOWED(session));
 
     /*
      * This is a relatively complex dance of operations so pay attention prior to modifying the code
@@ -1040,8 +1307,26 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
      */
     uint32_t page_state = __wt_atomic_load_uint32_acquire(&page->modify->page_state);
     uint64_t last_running = WT_TXN_NONE;
-    if (page_state == WT_PAGE_CLEAN)
-        last_running = __wt_atomic_load_uint64_v_relaxed(&S2C(session)->txn_global.last_running);
+    uint64_t hs_pass_gen = WT_HS_GEN_NONE;
+    if (page_state == WT_PAGE_CLEAN) {
+        /*
+         * Read the value recorded as the time the page became dirty before the atomic increment of
+         * the page state below, which is what marks the page dirty. Only the thread that wins that
+         * increment records the value; threads that add content later see the page already dirty
+         * and record nothing. So the value must not be newer than the moment the page became dirty.
+         * Read after the increment, the oldest running ID could have moved past a transaction that
+         * modified the page in between, and a checkpoint whose snapshot includes that transaction
+         * would skip the page. Likewise the history store pass generation could belong to a pass
+         * started in between, and that pass would skip the page, dropping content other threads
+         * added before it started. A relaxed read is enough, the sequentially consistent increment
+         * keeps it before the page becomes dirty. Only fuzzy checkpoints use the generation.
+         */
+        if (__wt_btree_uses_hs_pass_gen(session))
+            hs_pass_gen = __wt_atomic_load_uint64_relaxed(&S2C(session)->hs_pass_gen);
+        else
+            last_running =
+              __wt_atomic_load_uint64_v_relaxed(&S2C(session)->txn_global.last_running);
+    }
 
     bool increase_dirty_size_first = false;
     size_t page_memory_footprint = __wt_atomic_load_size_relaxed(&page->memory_footprint);
@@ -1084,11 +1369,13 @@ __wt_page_only_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
          *
          * If the page was dirty on entry, then last_running == WT_TXN_NONE. The page could have
          * become clean since then, if reconciliation completed. In that case, we leave the previous
-         * value for first_dirty_txn rather than potentially racing to update it, at worst, we'll
+         * value for first_dirty.txn rather than potentially racing to update it, at worst, we'll
          * unnecessarily write a page in a checkpoint.
          */
-        if (last_running != WT_TXN_NONE)
-            __wt_tsan_suppress_store_uint64(&page->modify->first_dirty_txn, last_running);
+        if (hs_pass_gen != WT_HS_GEN_NONE)
+            __wt_atomic_store_uint64_relaxed(&page->modify->first_dirty.hs_pass_gen, hs_pass_gen);
+        else if (last_running != WT_TXN_NONE)
+            __wt_tsan_suppress_store_uint64(&page->modify->first_dirty.txn, last_running);
     } else if (increase_dirty_size_first)
         __wt_cache_dirty_decr_size(session, page_memory_footprint, false);
 
@@ -1117,9 +1404,7 @@ __wt_tree_modify_set(WT_SESSION_IMPL *session)
     if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY))
         return;
 
-    WT_ASSERT(session,
-      !F_ISSET(btree, WT_BTREE_DISAGGREGATED) ||
-        __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader));
+    WT_ASSERT(session, WT_BTREE_DISAGG_DIRTY_ALLOWED(session));
 
     /*
      * Test before setting the dirty flag, it's a hot cache line.
@@ -1129,7 +1414,7 @@ __wt_tree_modify_set(WT_SESSION_IMPL *session)
      * the pages clean, it might result in an extra checkpoint that doesn't do any work but it
      * shouldn't cause problems; regardless, let's play it safe.)
      */
-    if (!btree->modified) {
+    if (!__wt_atomic_load_bool_relaxed(&btree->modified)) {
         /* Assert we never dirty a checkpoint handle. */
         WT_ASSERT(session, !WT_READING_CHECKPOINT(session));
 
@@ -1148,7 +1433,7 @@ __wt_tree_modify_set(WT_SESSION_IMPL *session)
                 !F_ISSET_ATOMIC_32(conn, WT_CONN_CLOSING_CHECKPOINT),
               "%s", "A btree is marked dirty during recovery or shutdown");
         }
-        btree->modified = true;
+        __wt_atomic_store_bool_relaxed(&btree->modified, true);
         WT_FULL_BARRIER();
 
         /*
@@ -1165,6 +1450,23 @@ __wt_tree_modify_set(WT_SESSION_IMPL *session)
      */
     if (!conn->modified)
         conn->modified = true;
+}
+
+/*
+ * __wt_page_write_gen --
+ *     Return the write generation of the page's backing block.
+ */
+static WT_INLINE uint64_t
+__wt_page_write_gen(WT_PAGE *page)
+{
+    /*
+     * A page that stays in memory after reconciliation writes a new backing block keeps its old
+     * disk image, so the new block's write generation is recorded separately.
+     */
+    if (page->modify != NULL && page->modify->rec_write_gen != 0)
+        return (page->modify->rec_write_gen);
+
+    return (page->dsk == NULL ? 0 : page->dsk->write_gen);
 }
 
 /*
@@ -1226,9 +1528,7 @@ __wt_page_modify_set(WT_SESSION_IMPL *session, WT_PAGE *page)
     if (F_ISSET(page->modify, WT_PAGE_MODIFY_INSTANTIATING))
         return;
 
-    WT_ASSERT(session,
-      !F_ISSET(btree, WT_BTREE_DISAGGREGATED) ||
-        __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+    WT_ASSERT(session, WT_BTREE_DISAGG_DIRTY_ALLOWED(session));
 
     /*
      * Mark the tree dirty (even if the page is already marked dirty), newly created pages to
@@ -1267,9 +1567,7 @@ __wt_page_parent_modify_set(WT_SESSION_IMPL *session, WT_REF *ref, bool page_onl
     if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY))
         return (0);
 
-    WT_ASSERT(session,
-      !F_ISSET(btree, WT_BTREE_DISAGGREGATED) ||
-        __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
+    WT_ASSERT(session, WT_BTREE_DISAGG_DIRTY_ALLOWED(session));
 
     /*
      * This function exists as a place to stash this comment. There are a few places where we need
@@ -1972,13 +2270,14 @@ __wt_ref_addr_copy(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY *copy)
      * dangerous. The problem is if the parent page splits, deepening the tree. As part of that
      * process, the WT_REF WT_ADDRs pointing into the parent's disk image are copied into off-page
      * WT_ADDRs and swapped into place before ref->home is updated to the new child page. Read
-     * ref->home before ref->addr with an acquire barrier in between, pairing with the sequentially
-     * consistent CAS on ref->addr during split. This ensures that if we observe a new child page as
-     * home, we also observe the corresponding off-page addr. The dangerous combination is reading a
-     * new home with an old addr, as the on-page cell would be misinterpreted as an off-page
-     * address.
+     * ref->home first, with an acquire read, pairing with the release store of the new home after
+     * the address has been swapped. This ensures that if we observe a new child page as home, the
+     * read of ref->addr that follows also observes the corresponding off-page addr. The acquire on
+     * the address read alone would not order it after the home read. The dangerous combination is
+     * reading a new home with an old addr, as the on-page cell would be misinterpreted as an
+     * off-page address.
      */
-    page = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    page = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
 
     addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
     /* If NULL, there is no information. */
@@ -2148,7 +2447,7 @@ __wt_page_del_visible_all(WT_SESSION_IMPL *session, WT_PAGE_DELETED *page_del, b
 
     if (hide_prepared) {
         WT_ACQUIRE_READ_WITH_BARRIER(prepare_state, page_del->prepare_state);
-        if (prepare_state == WT_PREPARE_INPROGRESS || prepare_state == WT_PREPARE_LOCKED)
+        if (__wt_prepare_state_unresolved(prepare_state))
             return (false);
     }
 
@@ -2174,7 +2473,7 @@ __wt_page_del_visible(WT_SESSION_IMPL *session, WT_PAGE_DELETED *page_del, bool 
 
     if (hide_prepared) {
         WT_ACQUIRE_READ_WITH_BARRIER(prepare_state, page_del->prepare_state);
-        if (prepare_state == WT_PREPARE_INPROGRESS || prepare_state == WT_PREPARE_LOCKED)
+        if (__wt_prepare_state_unresolved(prepare_state))
             return (false);
     }
 
@@ -2560,7 +2859,8 @@ __wt_page_can_evict(WT_SESSION_IMPL *session, WT_REF *ref, bool *inmem_splitp)
         return (false);
     }
 
-    if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY))
+    /* An outdated btree's pages are discarded rather than written, so they are always evictable. */
+    if (F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) || __wt_btree_is_outdated_disagg(session))
         return (true);
 
     /*
@@ -2594,8 +2894,8 @@ __wt_page_can_evict(WT_SESSION_IMPL *session, WT_REF *ref, bool *inmem_splitp)
      *
      * Note that we are not using __wt_page_del_committed here because (a) examining the page_del
      * structure requires locking the ref, and (b) once in memory the page_del structure only
-     * remains until the next reconciliation, and nothing prevents that from occurring before the
-     * transaction commits.
+     * remains until a reconciliation writes a new image of the page, and nothing prevents that from
+     * occurring before the transaction commits.
      */
     if (mod->inst_updates != NULL) {
         WT_STAT_CONN_DSRC_INCR(session, cache_eviction_blocked_uncommitted_truncate);
@@ -2709,9 +3009,9 @@ __wt_page_release(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
 
     /*
      * If the session is configured with the release_evict_pages debug option, we will attempt to
-     * evict the pages when they are no longer needed.
+     * evict the pages when they are no longer needed, unless eviction is disabled for the tree.
      */
-    if (F_ISSET(session, WT_SESSION_DEBUG_RELEASE_EVICT)) {
+    if (F_ISSET(session, WT_SESSION_DEBUG_RELEASE_EVICT) && __wt_btree_eviction_enabled(btree)) {
         WT_TRET_BUSY_OK(__wt_page_release_evict(session, ref, flags));
         return (0);
     }
@@ -2729,8 +3029,7 @@ __wt_page_release(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
             WT_RET_BUSY_OK(__wt_page_release_evict(session, ref, flags));
             return (0);
         }
-    } else if (!LF_ISSET(WT_READ_NO_EVICT) &&
-      __wt_atomic_load_int32_relaxed(&btree->evict_disabled) == 0 &&
+    } else if (!LF_ISSET(WT_READ_NO_EVICT) && __wt_btree_eviction_enabled(btree) &&
       !F_ISSET(session, WT_SESSION_NO_RECONCILE) && __wt_page_evict_swap(ref->page)) {
         WT_RET_BUSY_OK(__wt_page_release_evict(session, ref, flags));
         return (0);
@@ -2948,15 +3247,47 @@ __wt_btcur_bounds_early_exit(
 }
 
 /*
+ * __wt_btcur_skip_internal_page_read_only --
+ *     Return whether an in-memory internal page of a read-only btree can be skipped.
+ */
+static WT_INLINE bool
+__wt_btcur_skip_internal_page_read_only(WT_SESSION_IMPL *session, WT_REF *ref)
+{
+    WT_ADDR_COPY addr;
+
+    /*
+     * Only a checkpoint cursor tree or a stable checkpoint handle is immutable. On a writable tree
+     * a child can change without dirtying its parent, which leaves the parent's aggregate stale.
+     */
+    if (!F_ISSET_ATOMIC_32(S2BT(session), WT_BTREE_READONLY))
+        return (false);
+
+    if (!WT_READING_CHECKPOINT(session) &&
+      __wt_dhandle_shared_btree_kind(session->dhandle) != WT_SHARED_BTREE_CHECKPOINT)
+        return (false);
+
+    if (!__wt_ref_addr_copy(session, ref, &addr))
+        return (false);
+
+    return ((addr.del_set && __wt_page_del_visible(session, &addr.del, true)) ||
+      (WT_TIME_AGGREGATE_HAS_STOP(&addr.ta) && !addr.ta.prepare &&
+        __wt_txn_snap_min_visible(session, addr.ta.newest_stop_txn, addr.ta.newest_stop_ts,
+          addr.ta.newest_stop_durable_ts)));
+}
+
+/*
  * __wt_btcur_skip_page_inc --
  *     Count a skipped deleted page as internal or leaf.
  */
 static WT_INLINE void
-__wt_btcur_skip_page_inc(WT_REF *ref, WT_PAGE_WALK_SKIP_STATS *walk_skip_stats)
+__wt_btcur_skip_page_inc(WT_REF *ref, WT_PAGE_WALK_SKIP_STATS *walk_skip_stats, bool inmem_internal)
 {
-    if (F_ISSET(ref, WT_REF_FLAG_INTERNAL))
-        walk_skip_stats->total_del_internal_pages_skipped++;
-    else
+    if (F_ISSET(ref, WT_REF_FLAG_INTERNAL)) {
+        if (inmem_internal)
+            walk_skip_stats->total_read_only_del_internal_pages_skipped++;
+        else
+            walk_skip_stats->total_ondisk_del_internal_pages_skipped++;
+    } else
         walk_skip_stats->total_del_leaf_pages_skipped++;
 }
 
@@ -2996,6 +3327,15 @@ __wt_btcur_skip_page(
     if (F_ISSET(ref, WT_REF_FLAG_INTERNAL) && !F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED))
         return (0);
 
+    /* An internal page of a read-only btree is checked without the lock, its address cannot change.
+     */
+    if (F_ISSET(ref, WT_REF_FLAG_INTERNAL) && WT_REF_GET_STATE(ref) == WT_REF_MEM &&
+      __wt_btcur_skip_internal_page_read_only(session, ref)) {
+        *skipp = true;
+        __wt_btcur_skip_page_inc(ref, walk_skip_stats, true);
+        return (0);
+    }
+
     /*
      * Determine if all records on the page have been deleted and all the tombstones are visible to
      * our transaction. If so, we can avoid reading the records on the page and move to the next
@@ -3013,15 +3353,7 @@ __wt_btcur_skip_page(
     if (yield_count != 0)
         ++walk_skip_stats->total_skip_lock_contended;
 
-    /*
-     * An internal page resident in memory cannot be judged by its aggregate: a descendant may be
-     * dirty with newer data than the aggregate reports, and reconciliation is what propagates that
-     * upwards. One still on disk has no resident descendants, so the aggregate in its address cell
-     * describes the whole subtree, and skipping it skips the subtree.
-     *
-     * FIXME-WT-18565: a clean resident internal page could be treated the same as one on disk and
-     * evaluated through its address cell.
-     */
+    /* Only an on-disk internal page goes through the address checks below. */
     if (F_ISSET(ref, WT_REF_FLAG_INTERNAL) && previous_state != WT_REF_DISK)
         goto unlock;
 
@@ -3042,7 +3374,7 @@ __wt_btcur_skip_page(
      */
     if (previous_state == WT_REF_DELETED && __wt_page_del_visible(session, ref->page_del, true)) {
         *skipp = true;
-        __wt_btcur_skip_page_inc(ref, walk_skip_stats);
+        __wt_btcur_skip_page_inc(ref, walk_skip_stats, false);
         goto unlock;
     }
 
@@ -3054,7 +3386,7 @@ __wt_btcur_skip_page(
         /* If there's delete information in the disk address, we can use it. */
         if (addr.del_set && __wt_page_del_visible(session, &addr.del, true)) {
             *skipp = true;
-            __wt_btcur_skip_page_inc(ref, walk_skip_stats);
+            __wt_btcur_skip_page_inc(ref, walk_skip_stats, false);
             goto unlock;
         }
 
@@ -3067,7 +3399,7 @@ __wt_btcur_skip_page(
           __wt_txn_snap_min_visible(session, addr.ta.newest_stop_txn, addr.ta.newest_stop_ts,
             addr.ta.newest_stop_durable_ts)) {
             *skipp = true;
-            __wt_btcur_skip_page_inc(ref, walk_skip_stats);
+            __wt_btcur_skip_page_inc(ref, walk_skip_stats, false);
         }
     } else if (clean_page && __wt_get_page_modify_ta(session, ref->page, &ta) && !ta->prepare &&
       __wt_txn_snap_range_visible(session, ta->oldest_stop_txn, ta->newest_stop_txn,
@@ -3273,6 +3605,17 @@ __wt_cache_shared_dsk_inmem_decr(WT_SESSION_IMPL *session, uint8_t image_type, s
     WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_inmem, size);
     if (WT_PAGE_TYPE_IS_INTERNAL(image_type))
         WT_CACHE_DECR(session, is_disagg, btree, cache, bytes_internal, size);
+}
+
+/*
+ * __wt_cache_shared_dsk_bytes_decr --
+ *     Account for a shared disk image leaving the cache on its last release.
+ */
+static WT_INLINE void
+__wt_cache_shared_dsk_bytes_decr(WT_SESSION_IMPL *session, uint8_t dsk_type, uint32_t dsk_size)
+{
+    (void)__wt_atomic_add_uint64_relaxed(&S2C(session)->cache->bytes_evict, dsk_size);
+    __wt_cache_shared_dsk_inmem_decr(session, dsk_type, dsk_size);
 }
 
 /*

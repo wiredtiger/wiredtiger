@@ -134,7 +134,7 @@ __wti_txn_get_pinned_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t *tsp, ui
 static void
 __txn_get_durable_timestamp(WT_TXN_SHARED *txn_shared, wt_timestamp_t *durable_timestampp)
 {
-    WT_ACQUIRE_READ_WITH_BARRIER(*durable_timestampp, txn_shared->pinned_durable_timestamp);
+    *durable_timestampp = __wt_atomic_load_uint64_acquire(&txn_shared->pinned_durable_timestamp);
 }
 
 /*
@@ -673,17 +673,21 @@ set:
      * Once the step-down timestamp is set, committed writes are directed to the ingest constituent
      * (or mirrored to both stable and ingest when write mirroring is enabled) and everything from
      * before belongs to stable. The application is expected to step down after setting it, which
-     * clears it, so it is only valid on a leader and cannot be changed while set. The step-down
-     * epoch is stored in the same locked section so readers observe the boundary in both spaces or
-     * in neither.
+     * clears it, so it is only valid on a leader and cannot be changed while set.
      */
     if (has_step_down) {
         __wt_writelock(session, &txn_global->step_down_lock);
         __wt_atomic_store_uint64_relaxed(&txn_global->step_down_timestamp, step_down_ts);
-        if (has_step_down_epoch)
+        __wt_writeunlock(session, &txn_global->step_down_lock);
+
+        /* The schema lock held in this function orders the schema epoch assignment. */
+        if (has_step_down_epoch) {
+            WT_ASSERT_SPINLOCK_OWNED(session, &S2C(session)->schema_lock);
             __wt_atomic_store_uint64_relaxed(
               &txn_global->step_down_disaggregated_schema_epoch, step_down_epoch);
-        __wt_writeunlock(session, &txn_global->step_down_lock);
+        }
+
+        WT_STAT_CONN_INCR(session, disagg_step_down_attempted);
         WT_STAT_CONN_SET(session, txn_stepdown_ts_set, 1);
         if (has_step_down_epoch)
             WT_STAT_CONN_SET(session, txn_stepdown_epoch_set, 1);
@@ -842,7 +846,7 @@ __txn_validate_commit_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t *commit
          */
         step_down_ts =
           __wt_atomic_load_uint64_relaxed(&S2C(session)->txn_global.step_down_timestamp);
-        if (txn->stepdown_ts_set && commit_ts <= step_down_ts)
+        if (F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET) && commit_ts <= step_down_ts)
             WT_RET_MSG(session, EINVAL,
               "commit timestamp %s must be after the step down timestamp %s",
               __wt_timestamp_to_string(commit_ts, ts_string[0]),
@@ -881,6 +885,30 @@ __txn_validate_commit_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t *commit
 }
 
 /*
+ * __txn_check_follower_checkpoint_ts --
+ *     A follower must not accept a timestamp at or below the last adopted checkpoint timestamp.
+ */
+static int
+__txn_check_follower_checkpoint_ts(WT_SESSION_IMPL *session, const char *name, wt_timestamp_t ts)
+{
+    wt_timestamp_t checkpoint_ts;
+    char ts_string[2][WT_TS_INT_STRING_SIZE];
+
+    if (!__wt_conn_is_disagg(session) ||
+      __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+        return (0);
+
+    checkpoint_ts = __wt_atomic_load_uint64_acquire(
+      &S2C(session)->disaggregated_storage.last_checkpoint_timestamp);
+    if (ts <= checkpoint_ts)
+        WT_RET_MSG(session, EINVAL,
+          "%s timestamp %s must be after the last checkpoint timestamp %s", name,
+          __wt_timestamp_to_string(ts, ts_string[0]),
+          __wt_timestamp_to_string(checkpoint_ts, ts_string[1]));
+    return (0);
+}
+
+/*
  * __txn_set_commit_timestamp --
  *     Set the commit timestamp of a transaction.
  */
@@ -903,6 +931,13 @@ __txn_set_commit_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t commit_ts)
      * validate function returns the new commit timestamp based on the configuration.
      */
     WT_RET(__txn_validate_commit_timestamp(session, &commit_ts));
+
+    /*
+     * A prepared transaction may commit at or below the checkpoint, only its durable timestamp
+     * can't.
+     */
+    if (!F_ISSET(txn, WT_TXN_PREPARE))
+        WT_RET(__txn_check_follower_checkpoint_ts(session, "commit", commit_ts));
     txn->time_point.commit_timestamp = commit_ts;
 
     /*
@@ -940,7 +975,7 @@ static int
 __txn_validate_durable_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t durable_ts)
 {
     WT_TXN *txn;
-    wt_timestamp_t oldest_ts, stable_ts, step_down_ts;
+    wt_timestamp_t oldest_ts, stable_ts;
     char ts_string[2][WT_TS_INT_STRING_SIZE];
 
     txn = session->txn;
@@ -970,27 +1005,19 @@ __txn_validate_durable_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t durabl
           __wt_timestamp_to_string(txn->time_point.commit_timestamp, ts_string[1]));
 
     /*
-     * With preserve_prepared configured, a prepared but not-yet-durable transaction must have a
-     * durable timestamp strictly after its prepare timestamp, so the two states remain distinct.
+     * A prepared transaction that began after the step-down timestamp was set writes to ingest, so
+     * it must become durable after that timestamp. One that began earlier may become durable after
+     * it too; commit copies its writes to ingest.
      */
-    if (F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&
-      durable_ts <= txn->time_point.prepare_timestamp)
-        WT_RET_MSG(session, EINVAL,
-          "durable timestamp %s must be greater than the prepare timestamp %s for this "
-          "transaction",
-          __wt_timestamp_to_string(durable_ts, ts_string[0]),
-          __wt_timestamp_to_string(txn->time_point.prepare_timestamp, ts_string[1]));
+    if (F_ISSET(txn, WT_TXN_PREPARE) && F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET)) {
+        wt_timestamp_t step_down_ts = __wt_txn_stepdown_ts_read(session);
 
-    /*
-     * A transaction that began after the step-down timestamp was set commits to the ingest
-     * constituent, which lives strictly above that timestamp, so supplying a durable timestamp at
-     * or below it is a contradiction.
-     */
-    step_down_ts = __wt_atomic_load_uint64_relaxed(&S2C(session)->txn_global.step_down_timestamp);
-    if (txn->stepdown_ts_set && durable_ts <= step_down_ts)
-        WT_RET_MSG(session, EINVAL, "durable timestamp %s must be after the step down timestamp %s",
-          __wt_timestamp_to_string(durable_ts, ts_string[0]),
-          __wt_timestamp_to_string(step_down_ts, ts_string[1]));
+        if (durable_ts <= step_down_ts)
+            WT_RET_MSG(session, EINVAL,
+              "durable timestamp %s must be after the step down timestamp %s",
+              __wt_timestamp_to_string(durable_ts, ts_string[0]),
+              __wt_timestamp_to_string(step_down_ts, ts_string[1]));
+    }
 
     return (0);
 }
@@ -1027,7 +1054,7 @@ __txn_publish_durable_timestamp(WT_SESSION_IMPL *session)
     } else
         return;
 
-    txn_shared->pinned_durable_timestamp = ts;
+    __wt_atomic_store_uint64_release(&txn_shared->pinned_durable_timestamp, ts);
     F_SET(txn, WT_TXN_SHARED_TS_DURABLE);
 }
 
@@ -1038,12 +1065,8 @@ __txn_publish_durable_timestamp(WT_SESSION_IMPL *session)
 static int
 __txn_set_durable_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t durable_ts)
 {
-    WT_CONNECTION_IMPL *conn;
     WT_TXN *txn;
-    wt_timestamp_t last_checkpoint_ts;
-    char ts_string[2][WT_TS_INT_STRING_SIZE];
 
-    conn = S2C(session);
     txn = session->txn;
 
     if (!F_ISSET(txn, WT_TXN_PREPARE))
@@ -1055,21 +1078,12 @@ __txn_set_durable_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t durable_ts)
           session, EINVAL, "a commit timestamp is required before setting a durable timestamp");
 
     /*
-     * When a transaction carries a prepared_id, the durable timestamp must be strictly after the
-     * last checkpoint timestamp. During step-up drain the version cursor skips ingest updates whose
-     * durable timestamp is <= last_checkpoint_timestamp, so a durable timestamp that falls at or
-     * before that boundary would prevent the corresponding preserved prepared cell on the stable
-     * btree from being resolved.
+     * The durable timestamp must be after the last checkpoint timestamp, or the step-up drain skips
+     * the update and leaves its preserved prepared cell unresolved. A follower checks this
+     * directly; a leader's checkpoint timestamp never exceeds stable, so the stable check covers
+     * it.
      */
-    if (F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_PREPARED_ID)) {
-        last_checkpoint_ts =
-          __wt_atomic_load_uint64_acquire(&conn->disaggregated_storage.last_checkpoint_timestamp);
-        WT_ASSERT_ALWAYS(session,
-          last_checkpoint_ts == WT_TS_NONE || durable_ts > last_checkpoint_ts,
-          "durable timestamp %s must be after the last checkpoint timestamp %s",
-          __wt_timestamp_to_string(durable_ts, ts_string[0]),
-          __wt_timestamp_to_string(last_checkpoint_ts, ts_string[1]));
-    }
+    WT_RET(__txn_check_follower_checkpoint_ts(session, "durable", durable_ts));
 
     WT_RET(__txn_validate_durable_timestamp(session, durable_ts));
     txn->time_point.durable_timestamp = durable_ts;
@@ -1149,6 +1163,24 @@ __txn_set_prepare_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t prepare_ts)
               __wt_timestamp_to_string(prepare_ts, ts_string[0]),
               __wt_timestamp_to_string(stable_ts, ts_string[1]));
     }
+
+    WT_RET(__txn_check_follower_checkpoint_ts(session, "prepare", prepare_ts));
+
+    /*
+     * A transaction that began after the step-down timestamp was set writes to ingest, so it must
+     * prepare after that timestamp. Only enforced when prepared transactions are preserved, where
+     * the prepare timestamp orders replay after restart.
+     */
+    if (F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) && F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET)) {
+        wt_timestamp_t step_down_ts = __wt_txn_stepdown_ts_read(session);
+
+        if (step_down_ts != WT_TS_NONE && prepare_ts <= step_down_ts)
+            WT_RET_MSG(session, EINVAL,
+              "prepare timestamp %s must be after the step down timestamp %s",
+              __wt_timestamp_to_string(prepare_ts, ts_string[0]),
+              __wt_timestamp_to_string(step_down_ts, ts_string[1]));
+    }
+
     txn->time_point.prepare_timestamp = prepare_ts;
     F_SET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_PREPARE);
 
@@ -1292,6 +1324,22 @@ __txn_set_rollback_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t rollback_t
           __wt_timestamp_to_string(rollback_ts, ts_string[0]),
           __wt_timestamp_to_string(stable_ts, ts_string[1]));
     }
+    WT_RET(__txn_check_follower_checkpoint_ts(session, "rollback", rollback_ts));
+
+    /*
+     * A transaction that began after the step-down timestamp was set writes to ingest, so it must
+     * roll back after that timestamp.
+     */
+    if (F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET)) {
+        wt_timestamp_t step_down_ts = __wt_txn_stepdown_ts_read(session);
+
+        if (step_down_ts != WT_TS_NONE && rollback_ts <= step_down_ts)
+            WT_RET_MSG(session, EINVAL,
+              "rollback timestamp %s must be after the step down timestamp %s",
+              __wt_timestamp_to_string(rollback_ts, ts_string[0]),
+              __wt_timestamp_to_string(step_down_ts, ts_string[1]));
+    }
+
     txn->time_point.rollback_timestamp = rollback_ts;
     F_SET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_ROLLBACK);
 
@@ -1552,9 +1600,8 @@ __wti_txn_clear_durable_timestamp(WT_SESSION_IMPL *session)
     if (!F_ISSET(txn, WT_TXN_SHARED_TS_DURABLE))
         return;
 
-    WT_RELEASE_BARRIER();
     F_CLR(txn, WT_TXN_SHARED_TS_DURABLE);
-    txn_shared->pinned_durable_timestamp = WT_TS_NONE;
+    __wt_atomic_store_uint64_release(&txn_shared->pinned_durable_timestamp, WT_TS_NONE);
 }
 
 /*

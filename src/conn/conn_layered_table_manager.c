@@ -10,184 +10,194 @@
 
 /*
  * __wti_layered_table_manager_init --
- *     Start the layered table manager thread
+ *     Initialize the layered table manager.
  */
 int
 __wti_layered_table_manager_init(WT_SESSION_IMPL *session)
 {
-    WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
-    WT_LAYERED_TABLE_MANAGER *manager;
+    WT_LAYERED_TABLE_MANAGER *manager = &S2C(session)->layered_table_manager;
 
-    conn = S2C(session);
-    manager = &conn->layered_table_manager;
-
-    WT_ASSERT_ALWAYS(
-      session, manager->init == false, "Layered table manager initialization conflict");
-
-    WT_RET(__wt_spin_init(session, &manager->layered_table_lock, "layered table manager"));
-
-    /* Allow for up to 1000 files to be allocated at start. */
-    WT_WITH_SCHEMA_LOCK(session, manager->open_layered_table_count = conn->next_file_id + 1000);
-    WT_ERR(__wt_calloc(session, sizeof(WT_LAYERED_TABLE_MANAGER_ENTRY *),
-      manager->open_layered_table_count, &manager->entries));
-    manager->entries_allocated_bytes =
-      manager->open_layered_table_count * sizeof(WT_LAYERED_TABLE_MANAGER_ENTRY *);
-
-    FLD_SET(conn->server_flags, WT_CONN_SERVER_LAYERED);
-
-    manager->init = true;
+    WT_ASSERT_ALWAYS(session, manager->map == NULL && manager->map_locks == NULL,
+      "Layered table manager initialization conflict");
+    WT_ERR(__wt_calloc_def(session, WT_LAYERED_TABLE_MAP_BUCKETS, &manager->map));
+    WT_ERR(__wt_calloc_def(session, WT_LAYERED_TABLE_MAP_BUCKETS, &manager->map_locks));
+    for (size_t i = 0; i < WT_LAYERED_TABLE_MAP_BUCKETS; ++i) {
+        LIST_INIT(&manager->map[i]);
+        WT_ERR(__wt_spin_init(session, &manager->map_locks[i], "layered table map"));
+    }
     return (0);
 
 err:
-    /* Quit the layered table server. */
-    WT_TRET(__wti_layered_table_manager_destroy(session));
+    __wti_layered_table_manager_destroy(session);
     return (ret);
-}
-
-/*
- * __wt_layered_table_manager_add_table --
- *     Add a table to the layered table manager when it's opened
- */
-int
-__wt_layered_table_manager_add_table(WT_SESSION_IMPL *session, uint32_t ingest_id)
-{
-    WT_CONNECTION_IMPL *conn;
-    WT_DECL_RET;
-    WT_LAYERED_TABLE *layered;
-    WT_LAYERED_TABLE_MANAGER *manager;
-    WT_LAYERED_TABLE_MANAGER_ENTRY *entry;
-
-    conn = S2C(session);
-    manager = &conn->layered_table_manager;
-
-    WT_ASSERT_ALWAYS(session, session->dhandle->type == WT_DHANDLE_TYPE_LAYERED,
-      "Adding a layered tree to tracking without the right dhandle context.");
-    layered = (WT_LAYERED_TABLE *)session->dhandle;
-
-    WT_ASSERT_ALWAYS(
-      session, manager->init, "Adding a layered table, but the manager isn't initialized");
-
-    WT_ERR(__wt_calloc_one(session, &entry));
-    /*
-     * It's safe to just reference the same string. The lifecycle of the layered tree is longer than
-     * it will live in the tracker here.
-     */
-    entry->stable_uri = layered->stable_uri;
-    entry->ingest_uri = layered->ingest_uri;
-    entry->layered_uri = session->dhandle->name;
-    entry->ingest_id = ingest_id;
-
-    __wt_spin_lock(session, &manager->layered_table_lock);
-    WT_ASSERT(session, manager->open_layered_table_count > 0);
-    if (ingest_id >= manager->open_layered_table_count) {
-        WT_ERR(__wt_realloc_def(
-          session, &manager->entries_allocated_bytes, ingest_id * 2, &manager->entries));
-        manager->open_layered_table_count = ingest_id * 2;
-    }
-
-    /* Diagnostic sanity check - don't keep adding the same table */
-    if (manager->entries[ingest_id] != NULL)
-        WT_IGNORE_RET(__wt_panic(session, WT_PANIC,
-          "Internal server error: opening the same layered table multiple times"));
-
-    WT_STAT_CONN_INCR(session, layered_table_manager_tables);
-    __wt_verbose_level(session, WT_VERB_LAYERED, WT_VERBOSE_DEBUG_5,
-      "__wt_layered_table_manager_add_table uri=%s ingest=%" PRIu32 " name=%s", entry->stable_uri,
-      ingest_id, session->dhandle->name);
-    manager->entries[ingest_id] = entry;
-
-err:
-    __wt_spin_unlock(session, &manager->layered_table_lock);
-
-    return (ret);
-}
-
-/*
- * __layered_table_manager_remove_table_inlock --
- *     Internal table remove implementation.
- */
-static void
-__layered_table_manager_remove_table_inlock(WT_SESSION_IMPL *session, uint32_t ingest_id)
-{
-    WT_LAYERED_TABLE_MANAGER *manager;
-    WT_LAYERED_TABLE_MANAGER_ENTRY *entry;
-
-    manager = &S2C(session)->layered_table_manager;
-
-    if ((entry = manager->entries[ingest_id]) != NULL) {
-        WT_STAT_CONN_DECR(session, layered_table_manager_tables);
-        __wt_verbose_level(session, WT_VERB_LAYERED, WT_VERBOSE_DEBUG_5,
-          "__wt_layered_table_manager_remove_table stable_uri=%s ingest_id=%" PRIu32,
-          entry->stable_uri, ingest_id);
-
-        __wt_free(session, entry);
-        manager->entries[ingest_id] = NULL;
-    }
-}
-
-/*
- * __wt_layered_table_manager_remove_table --
- *     Remove a table to the layered table manager when it's opened. Note that it is always safe to
- *     remove a table from tracking immediately here. It will only be removed when the handle is
- *     closed and a handle is only closed after a checkpoint has completed that included all writes
- *     to the table. By that time the processor would have finished with any records from the
- *     layered table.
- */
-void
-__wt_layered_table_manager_remove_table(WT_SESSION_IMPL *session, uint32_t ingest_id)
-{
-    WT_LAYERED_TABLE_MANAGER *manager;
-
-    manager = &S2C(session)->layered_table_manager;
-
-    /* Shutdown calls this redundantly - ignore cases when the manager is already closed. */
-    if (manager->init == false)
-        return;
-
-    __wt_spin_lock(session, &manager->layered_table_lock);
-    __layered_table_manager_remove_table_inlock(session, ingest_id);
-
-    __wt_spin_unlock(session, &manager->layered_table_lock);
 }
 
 /*
  * __wti_layered_table_manager_destroy --
- *     Destroy the layered table manager thread(s)
+ *     Destroy the layered table manager.
  */
-int
+void
 __wti_layered_table_manager_destroy(WT_SESSION_IMPL *session)
 {
-    WT_CONNECTION_IMPL *conn;
-    WT_LAYERED_TABLE_MANAGER *manager;
-    uint32_t i;
+    WT_CONNECTION_IMPL *conn = S2C(session);
+    WT_LAYERED_TABLE_MANAGER *manager = &conn->layered_table_manager;
+    WT_LAYERED_TABLE_MAP_ENTRY *entry;
+    uint64_t leaked_entries = 0;
+    uint32_t first_btree_id = 0;
+    bool check_leaks = !F_ISSET_ATOMIC_32(conn, WT_CONN_PANIC | WT_CONN_LEAK_MEMORY);
 
-    conn = S2C(session);
-    manager = &conn->layered_table_manager;
+    if (manager->map != NULL)
+        for (size_t i = 0; i < WT_LAYERED_TABLE_MAP_BUCKETS; ++i)
+            while ((entry = LIST_FIRST(&manager->map[i])) != NULL) {
+                if (leaked_entries == 0)
+                    first_btree_id = entry->btree_id;
+                ++leaked_entries;
+                if (check_leaks)
+                    __wt_verbose_debug1(session, WT_VERB_LAYERED,
+                      "layered table map: btree ID %" PRIu32 " still mapped at close with %" PRIu32
+                      " references",
+                      entry->btree_id, entry->ref_count);
+                LIST_REMOVE(entry, q);
+                __wt_free(session, entry);
+            }
+    if (manager->map_locks != NULL)
+        for (size_t i = 0; i < WT_LAYERED_TABLE_MAP_BUCKETS; ++i)
+            __wt_spin_destroy(session, &manager->map_locks[i]);
+    __wt_free(session, manager->map);
+    __wt_free(session, manager->map_locks);
 
-    __wt_verbose_level(
-      session, WT_VERB_LAYERED, WT_VERBOSE_DEBUG_5, "%s", "__wti_layered_table_manager_destroy");
+    if (leaked_entries != 0 && check_leaks)
+        __wt_errx(session,
+          "layered table map: %" PRIu64 " btree IDs still mapped at close, first %" PRIu32,
+          leaked_entries, first_btree_id);
+}
 
-    if (manager->init == false)
-        return (0);
+/*
+ * __layered_table_map_bucket --
+ *     Return the map bucket for a btree ID.
+ */
+static size_t
+__layered_table_map_bucket(WT_SESSION_IMPL *session, uint32_t btree_id)
+{
+    WT_ASSERT(session, S2C(session)->layered_table_manager.map != NULL);
 
-    __wt_spin_lock(session, &manager->layered_table_lock);
-    /* Ensure other things that engage with the layered table server know it's gone. */
-    FLD_CLR(conn->server_flags, WT_CONN_SERVER_LAYERED);
+    return (__wt_hash_city64(&btree_id, sizeof(btree_id)) % WT_LAYERED_TABLE_MAP_BUCKETS);
+}
 
-    /* Close any cursors and free any related memory */
-    for (i = 0; i < manager->open_layered_table_count; i++) {
-        if (manager->entries[i] != NULL)
-            __layered_table_manager_remove_table_inlock(session, i);
+/*
+ * __layered_table_map_bucket_lock --
+ *     Return the lock that protects a map bucket.
+ */
+static WT_SPINLOCK *
+__layered_table_map_bucket_lock(WT_SESSION_IMPL *session, size_t bucket)
+{
+    return (&S2C(session)->layered_table_manager.map_locks[bucket]);
+}
+
+/*
+ * __layered_table_map_find --
+ *     Return the entry for a btree ID from a locked bucket, or NULL if the ID isn't mapped.
+ */
+static WT_LAYERED_TABLE_MAP_ENTRY *
+__layered_table_map_find(WT_SESSION_IMPL *session, size_t bucket, uint32_t btree_id)
+{
+    WT_LAYERED_TABLE_MAP_ENTRY *entry;
+
+    WT_ASSERT_SPINLOCK_OWNED(session, __layered_table_map_bucket_lock(session, bucket));
+
+    LIST_FOREACH (entry, &S2C(session)->layered_table_manager.map[bucket], q)
+        if (entry->btree_id == btree_id)
+            return (entry);
+    return (NULL);
+}
+
+/*
+ * __wt_layered_table_map_add --
+ *     Take a reference to a constituent btree ID, adding it to the map on the first reference.
+ */
+int
+__wt_layered_table_map_add(
+  WT_SESSION_IMPL *session, uint32_t btree_id, WT_DATA_HANDLE *layered_dhandle)
+{
+    WT_LAYERED_TABLE_MAP_ENTRY *entry, *new_entry;
+    WT_SPINLOCK *lock;
+    size_t bucket;
+
+    WT_ASSERT(session, layered_dhandle->type == WT_DHANDLE_TYPE_LAYERED);
+    WT_ASSERT(session,
+      WT_BTREE_ID_NAMESPACE_ID(btree_id) == WT_BTREE_ID_NAMESPACE_LOCAL ||
+        WT_BTREE_ID_NAMESPACE_ID(btree_id) == WT_BTREE_ID_NAMESPACE_SHARED);
+
+    WT_RET(__wt_calloc_one(session, &new_entry));
+    new_entry->btree_id = btree_id;
+    new_entry->layered_dhandle = layered_dhandle;
+    new_entry->ref_count = 1;
+
+    bucket = __layered_table_map_bucket(session, btree_id);
+    lock = __layered_table_map_bucket_lock(session, bucket);
+    __wt_spin_lock(session, lock);
+    if ((entry = __layered_table_map_find(session, bucket, btree_id)) != NULL) {
+        WT_ASSERT(session, entry->layered_dhandle == layered_dhandle);
+        ++entry->ref_count;
+    } else {
+        LIST_INSERT_HEAD(&S2C(session)->layered_table_manager.map[bucket], new_entry, q);
+        new_entry = NULL;
     }
-    __wt_free(session, manager->entries);
-    manager->open_layered_table_count = 0;
-    manager->entries_allocated_bytes = 0;
+    __wt_spin_unlock(session, lock);
 
-    manager->init = false;
-
-    __wt_spin_unlock(session, &manager->layered_table_lock);
-    __wt_spin_destroy(session, &manager->layered_table_lock);
-
+    __wt_free(session, new_entry);
     return (0);
+}
+
+/*
+ * __wt_layered_table_map_remove --
+ *     Drop a reference to a constituent btree ID, removing it from the map on the last reference.
+ */
+void
+__wt_layered_table_map_remove(WT_SESSION_IMPL *session, uint32_t btree_id)
+{
+    WT_LAYERED_TABLE_MAP_ENTRY *entry;
+    WT_SPINLOCK *lock;
+    size_t bucket;
+
+    bucket = __layered_table_map_bucket(session, btree_id);
+    lock = __layered_table_map_bucket_lock(session, bucket);
+    __wt_spin_lock(session, lock);
+    entry = __layered_table_map_find(session, bucket, btree_id);
+    WT_ASSERT(session, entry != NULL && entry->ref_count > 0);
+    if (--entry->ref_count == 0)
+        LIST_REMOVE(entry, q);
+    else
+        entry = NULL;
+    __wt_spin_unlock(session, lock);
+
+    __wt_free(session, entry);
+}
+
+/*
+ * __wt_layered_table_map_lookup --
+ *     Return the layered table handle for a constituent btree ID. The map does not pin the handle.
+ */
+int
+__wt_layered_table_map_lookup(
+  WT_SESSION_IMPL *session, uint32_t btree_id, WT_DATA_HANDLE **layered_dhandlep)
+{
+    WT_DECL_RET;
+    WT_LAYERED_TABLE_MAP_ENTRY *entry;
+    WT_SPINLOCK *lock;
+    size_t bucket;
+
+    *layered_dhandlep = NULL;
+
+    bucket = __layered_table_map_bucket(session, btree_id);
+    lock = __layered_table_map_bucket_lock(session, bucket);
+    __wt_spin_lock(session, lock);
+    if ((entry = __layered_table_map_find(session, bucket, btree_id)) != NULL)
+        *layered_dhandlep = entry->layered_dhandle;
+    else
+        ret = WT_NOTFOUND;
+    __wt_spin_unlock(session, lock);
+
+    return (ret);
 }

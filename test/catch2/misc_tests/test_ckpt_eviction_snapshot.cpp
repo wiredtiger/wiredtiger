@@ -11,7 +11,8 @@
 #include <filesystem>
 
 #include "wiredtiger.h"
-#include "../wrappers/connection_wrapper.h"
+#include "layered_disagg_utils.h"
+#include "wrappers/connection_wrapper.h"
 #include "wt_internal.h"
 
 /*
@@ -179,4 +180,99 @@ TEST_CASE(
     REQUIRE_FALSE(conn->ckpt_eviction_snap_published);
     REQUIRE(conn->ckpt_eviction_snap_idx == snap_idx);
     REQUIRE(conn->ckpt_eviction_snap[snap_idx].snap.snap_min == 100);
+}
+
+TEST_CASE("Shared history store dirty pages can evict ahead of a running checkpoint",
+  "[ckpt_eviction_snapshot][evict]")
+{
+    std::filesystem::remove_all(k_db);
+    connection_wrapper wrapper(
+      k_db, (layered_disagg_build_cfg("leader") + ",precise_checkpoint=true").c_str());
+    WT_SESSION_IMPL *session = wrapper.create_session();
+    WT_SESSION_IMPL *writer = wrapper.create_session();
+    retire_on_exit guard{session};
+    set_stable(wrapper);
+
+    /*
+     * Keep one write transaction running so eviction's last-running check passes for a page whose
+     * modification predates it.
+     */
+    WT_SESSION *wt_writer = &writer->iface;
+    WT_CURSOR *cursor;
+    REQUIRE(
+      wt_writer->create(wt_writer, "file:evict_ahead.wt", "key_format=i,value_format=i") == 0);
+    REQUIRE(
+      wt_writer->open_cursor(wt_writer, "file:evict_ahead.wt", nullptr, nullptr, &cursor) == 0);
+    REQUIRE(wt_writer->begin_transaction(wt_writer, nullptr) == 0);
+    cursor->set_key(cursor, 1);
+    cursor->set_value(cursor, 1);
+    REQUIRE(cursor->insert(cursor) == 0);
+
+    publish(session, 100);
+
+    WT_DATA_HANDLE dhandle{};
+    WT_BTREE btree{};
+    WT_PAGE page{};
+    WT_PAGE_MODIFY modify{};
+    dhandle.name = WT_HS_URI_SHARED;
+    F_SET(&dhandle, WT_DHANDLE_HS);
+    btree.dhandle = &dhandle;
+    dhandle.handle = &btree;
+    F_SET(&btree, WT_BTREE_DISAGGREGATED);
+    btree.checkpoint_gen = __wt_gen(session, WT_GEN_CHECKPOINT) - 1;
+    modify.page_state = 15; /* Above the low-pressure modify-count threshold. */
+    modify.newest_commit_timestamp = 1000;
+    page.modify = &modify;
+
+    struct dhandle_guard {
+        WT_SESSION_IMPL *session;
+        WT_DATA_HANDLE *saved;
+
+        ~dhandle_guard()
+        {
+            session->dhandle = saved;
+        }
+    } dhandle_restore{session, session->dhandle};
+    session->dhandle = &dhandle;
+
+    SECTION("shared history store with a newer timestamp is not skipped")
+    {
+        REQUIRE_FALSE(__ut_evict_skip_dirty_candidate(session, &page));
+    }
+
+    SECTION("shared history store is skipped once the checkpoint reaches it")
+    {
+        btree.checkpoint_gen = __wt_gen(session, WT_GEN_CHECKPOINT);
+        REQUIRE(__ut_evict_skip_dirty_candidate(session, &page));
+    }
+
+    SECTION("local history store remains skipped")
+    {
+        F_CLR(&btree, WT_BTREE_DISAGGREGATED);
+        REQUIRE(__ut_evict_skip_dirty_candidate(session, &page));
+    }
+
+    SECTION("shared history store is skipped without a published checkpoint snapshot")
+    {
+        __ut_checkpoint_eviction_snapshot_retire(session);
+        REQUIRE(__ut_evict_skip_dirty_candidate(session, &page));
+    }
+
+    SECTION("disaggregated data trees still reconcile ahead of the checkpoint")
+    {
+        F_CLR(&dhandle, WT_DHANDLE_HS);
+        REQUIRE_FALSE(__ut_evict_skip_dirty_candidate(session, &page));
+    }
+
+    SECTION("shared history store still hits the low-pressure skip while data trees do not")
+    {
+        modify.page_state = 1; /* Below the low-pressure modify-count threshold. */
+        REQUIRE(__ut_evict_skip_dirty_candidate(session, &page));
+
+        F_CLR(&dhandle, WT_DHANDLE_HS);
+        REQUIRE_FALSE(__ut_evict_skip_dirty_candidate(session, &page));
+    }
+
+    REQUIRE(wt_writer->rollback_transaction(wt_writer, nullptr) == 0);
+    REQUIRE(cursor->close(cursor) == 0);
 }

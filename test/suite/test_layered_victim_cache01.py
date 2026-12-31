@@ -48,6 +48,9 @@ class test_layered_victim_cache01(wttest.WiredTigerTestCase):
     scenarios = make_scenarios(disagg_storages, [
         ('uncompressed', dict(prefix='table:', compress=None, table_config=common_table_config)),
         ('snappy', dict(prefix='table:', compress='snappy', table_config=common_table_config + 'block_compressor=snappy')),
+    ], [
+        ('hot', dict(cold=False, tier_config='')),
+        ('cold', dict(cold=True, tier_config='disaggregated=(storage_tier=cold)')),
     ])
 
     def conn_extensions(self, extlist):
@@ -70,7 +73,8 @@ class test_layered_victim_cache01(wttest.WiredTigerTestCase):
         page_log = self.conn.get_page_log(self.vars.page_log)
 
         uri = self.prefix + self.table_name
-        self.session.create(uri, self.create_session_config + ',' + self.table_config)
+        self.session.create(uri,
+            self.create_session_config + ',' + self.table_config + ',' + self.tier_config)
 
         self.conn.set_timestamp('stable_timestamp=' + self.timestamp_str(1))
         cursor = self.session.open_cursor(uri, None, None)
@@ -88,15 +92,19 @@ class test_layered_victim_cache01(wttest.WiredTigerTestCase):
         self.conn.set_context_uint(wiredtiger.WT_CONTEXT_TYPE_LAST_MATERIALIZED_LSN, last_lsn)
 
         key = f'k{self.nitems // 2:06d}'
-        puts_before = self.get_stat(stat.conn.block_cache_puts)
+        puts_before = self.get_stat(stat.conn.disagg_victim_cache_puts)
         self.evict(uri, key)
         self.evict(uri, key)
-        self.assertGreater(self.get_stat(stat.conn.block_cache_puts), puts_before)
+        self.assertGreater(self.get_stat(stat.conn.disagg_victim_cache_puts), puts_before)
 
         cursor = self.session.open_cursor(uri, None, None)
         self.assertEqual(cursor[key], 'v' * 64)
         cursor.reset()
         self.assertEqual(cursor[key], 'v' * 64)
         cursor.close()
+
+        # Guard against the cold scenario silently running against a hot table.
+        if self.cold:
+            self.assertGreater(self.get_stat(stat.conn.disagg_block_get_cold), 0)
 
         page_log.terminate(self.session)

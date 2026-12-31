@@ -54,11 +54,14 @@ __drop_file(
 
     /* Remove the metadata entry (ignore missing items). */
     WT_TRET(__wt_metadata_remove(session, uri));
-    if (remove_files)
+    if (remove_files) {
         /*
          * Schedule the remove of the underlying physical file when the drop completes.
          */
         WT_TRET(__wt_meta_track_drop(session, filename));
+        if (ret == 0 && id_found)
+            __wt_meta_track_drop_defer(session, id);
+    }
 
     __wti_debug_crash_if_flag_set(
       session, WT_CONN_DEBUG_CRASH_POINT_AFTER_DROP_FILE, "after dropping file entry", uri);
@@ -100,6 +103,7 @@ __drop_colgroup(
         WT_TRET(__wt_schema_drop(session, colgroup->source, cfg, check_visibility));
         if (ret == 0)
             table->cg_complete = false;
+        WT_TRET(__wt_schema_release_table(session, &table));
     }
 
     WT_TRET(__wt_metadata_remove(session, uri));
@@ -175,9 +179,11 @@ __drop_issue_trim(WT_SESSION_IMPL *session, const char *uri)
          * Closing the handle of a table that was never checkpointed loses the data it holds, so
          * refuse the drop as a regular table holding uncheckpointed data would.
          */
-        if (__wt_atomic_load_uint64_relaxed(&btree->min_unpublished_durable_ts) != WT_TS_NONE)
+        if (__wt_atomic_load_uint64_relaxed(&btree->min_unpublished_durable_ts) != WT_TS_NONE) {
+            WT_STAT_CONN_INCR(session, disagg_drop_refused_unpublished_data);
             WT_ERR_SUB(session, EBUSY, WT_DIRTY_DATA,
               "the table has unpublished data and must be checkpointed before it can be dropped");
+        }
     }
 
     if (page_log == NULL)
@@ -257,7 +263,11 @@ __drop_layered(
       __wt_atomic_load_uint64_relaxed(&S2C(session)->txn_global.step_down_timestamp) == WT_TS_NONE)
         WT_ERR_MSG(session, ENOENT,
           "stable constituent \"%s\" not found when dropping \"%s\" on leader", stable_uri, uri);
-    WT_ERR(__wt_schema_drop(session, ingest_uri, cfg, check_visibility));
+    /*
+     * Checkpoint pickup defers ingest creation until first access, so dropping an untouched layered
+     * table must tolerate missing ingest metadata.
+     */
+    WT_ERR_ERROR_OK(__wt_schema_drop(session, ingest_uri, cfg, check_visibility), ENOENT, true);
 
     /* Now drop the top-level table. */
     WT_WITH_HANDLE_LIST_WRITE_LOCK(
@@ -453,6 +463,56 @@ __schema_drop(WT_SESSION_IMPL *session, const char *uri, const char *cfg[], bool
 }
 
 /*
+ * __drop_pending_transfer --
+ *     Hand the internal session's pending removals to the caller, which removes the files after its
+ *     locks are released.
+ */
+static void
+__drop_pending_transfer(WT_SESSION_IMPL *session, WT_SESSION_IMPL *int_session)
+{
+    TAILQ_CONCAT(&session->drop_pending, &int_session->drop_pending, q);
+}
+
+/*
+ * __wt_drop_pending_free --
+ *     Free a pending removal entry.
+ */
+void
+__wt_drop_pending_free(WT_SESSION_IMPL *session, WT_DROP_PENDING *dp)
+{
+    __wt_free(session, dp->name);
+    __wt_free(session, dp);
+}
+
+/*
+ * __wt_drop_pending_apply --
+ *     Remove the files this session's committed drops renamed. The drop calls this right after
+ *     releasing its locks, so the list is normally empty by session close, whose call releases
+ *     anything a caller left behind. The metadata is already durable, so failures are logged rather
+ *     than returned.
+ */
+void
+__wt_drop_pending_apply(WT_SESSION_IMPL *session)
+{
+    WT_DECL_RET;
+    WT_DROP_PENDING *dp;
+
+    while ((dp = TAILQ_FIRST(&session->drop_pending)) != NULL) {
+        TAILQ_REMOVE(&session->drop_pending, dp, q);
+
+        while (FLD_ISSET(S2C(session)->timing_stress_flags, WT_TIMING_STRESS_DROP_DEFERRED_HOLD))
+            __wt_sleep(0, 10 * WT_THOUSAND);
+
+        if ((ret = __wt_fs_remove(session, dp->name, false, false)) != 0)
+            __wt_err(session, ret, "remove dropped file %s", dp->name);
+
+        WT_STAT_CONN_DECR(session, session_table_drop_deferred);
+        WT_STAT_CONN_INCR(session, session_table_drop_deferred_applied);
+        __wt_drop_pending_free(session, dp);
+    }
+}
+
+/*
  * __wt_schema_drop --
  *     Process a WT_SESSION::drop operation for all supported types.
  */
@@ -476,6 +536,8 @@ __wt_schema_drop(
 
     WT_RET(__wti_schema_internal_session(session, &int_session));
     ret = __schema_drop(int_session, uri, cfg, check_visibility);
+    if (int_session != session)
+        __drop_pending_transfer(session, int_session);
     WT_TRET(__wti_schema_session_release(session, int_session));
     return (ret);
 }

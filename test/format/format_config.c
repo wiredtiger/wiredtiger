@@ -37,7 +37,9 @@ static void config_checksum(TABLE *);
 static void config_compact(void);
 static void config_compression(TABLE *, const char *);
 static void config_disagg_key_provider(void);
+static void config_disagg_page_sizes(TABLE *, void *);
 static void config_disagg_storage(void);
+static void config_disagg_victim_cache(void);
 static void config_encryption(void);
 static bool config_explicit(TABLE *, const char *);
 static const char *config_file_type(u_int);
@@ -155,6 +157,13 @@ config_random(TABLE *table, bool table_only)
          * there.
          */
         if (cp->off == V_GLOBAL_STRESS_DISAGG_STABLE_DHANDLE_DELAY && disagg_is_multi_node())
+            continue;
+
+        /*
+         * Non-layered tables don't support blind removes, so don't randomly turn them on. Skipping
+         * the random pick also keeps saved CONFIG files replaying the same way.
+         */
+        if (cp->off == V_TABLE_DISAGG_BLIND_REMOVE && !DATASOURCE(table, "layered"))
             continue;
 
         /*
@@ -300,6 +309,14 @@ config_table(TABLE *table, void *arg)
 
     /* Fill in random values for the rest of the run. */
     config_random(table, true);
+
+    /* Only layered tables support blind removes. */
+    if (!DATASOURCE(table, "layered")) {
+        if (config_explicit(table, "disagg.blind_remove") && TV(DISAGG_BLIND_REMOVE))
+            WARN("turning off disagg.blind_remove for table%" PRIu32 " as it isn't layered",
+              table->id);
+        config_off(table, "disagg.blind_remove");
+    }
 
     /* Page sizes are configured using powers-of-two or megabytes, convert them. */
     table->max_intl_page = 1U << TV(BTREE_INTERNAL_PAGE_MAX);
@@ -451,6 +468,18 @@ config_table(TABLE *table, void *arg)
 }
 
 /*
+ * config_stepdown_prepare_table --
+ *     Reject prepares spanning the step-down if any workload table cannot participate.
+ */
+static void
+config_stepdown_prepare_table(TABLE *table, void *arg)
+{
+    (void)arg;
+    if (table->type != ROW || !DATASOURCE(table, "layered"))
+        g.stepdown_prepare_enabled = false;
+}
+
+/*
  * config_run --
  *     Run initialization.
  */
@@ -518,8 +547,20 @@ config_run(void)
     /* Configure the cache last, cache size depends on everything else. */
     config_cache();
 
+    /* The budget is scaled from the cache size, so this follows config_cache(). */
+    config_disagg_victim_cache();
+
     /* Adjust run length if needed. */
     config_run_length();
+
+    /*
+     * Only prepared writes to row-store layered tables may span the step-down. Async step-down has
+     * already turned truncate off for every table.
+     */
+    g.stepdown_prepare_enabled =
+      GV(OPS_PREPARE) && GV(DISAGG_STEPDOWN_ASYNC) && disagg_is_mode_switch();
+    if (g.stepdown_prepare_enabled)
+        tables_apply(config_stepdown_prepare_table, NULL);
 
     config_random_generators_before_run();
 }
@@ -679,7 +720,8 @@ config_backward_compatible(void)
     }
 
     BC_CHECK("disk.mmap_all", DISK_MMAP_ALL);
-    BC_CHECK("block_cache", BLOCK_CACHE);
+    BC_CHECK("disagg.victim_cache", DISAGG_VICTIM_CACHE);
+    BC_CHECK("disagg.victim_cache.size", DISAGG_VICTIM_CACHE_SIZE);
     BC_CHECK("stress.hs_checkpoint_delay", STRESS_HS_CHECKPOINT_DELAY);
     BC_CHECK("stress.hs_search", STRESS_HS_SEARCH);
     BC_CHECK("stress.hs_sweep", STRESS_HS_SWEEP);
@@ -713,7 +755,9 @@ config_cache(void)
     if (config_explicit(NULL, "cache")) {
         if (GV(CACHE) < 2048) {
             config_off(NULL, "preserve_prepared");
-            config_off(NULL, "precise_checkpoint");
+            /* A small cache needs precise checkpoint off, which disaggregated storage can't do. */
+            if (!g.disagg_storage_config)
+                config_off(NULL, "precise_checkpoint");
         }
         if (config_explicit(NULL, "cache.minimum") && GV(CACHE) < GV(CACHE_MINIMUM))
             testutil_die(EINVAL, "minimum cache set larger than cache (%" PRIu32 " > %" PRIu32 ")",
@@ -784,10 +828,6 @@ config_cache(void)
             GV(CACHE) = GV(CACHE_MAXIMUM);
     }
 
-    /* Give any block cache 20% of the total cache size, over and above the cache. */
-    if (GV(BLOCK_CACHE) != 0)
-        GV(BLOCK_CACHE_SIZE) = (GV(CACHE) + 4) / 5;
-
 dirty_eviction_config:
     /* Adjust the dirty eviction settings to reduce test driven cache stuck failures. */
     if (GV(CACHE) < 20) {
@@ -811,7 +851,9 @@ dirty_eviction_config:
         config_single(NULL, "cache.eviction_updates_trigger=95", false);
     }
 
-    if (GV(PRECISE_CHECKPOINT) && GV(CACHE) < PRECISE_CHECKPOINT_MIN_CACHE) {
+    /* Don't raise an explicit cache below 2048MB, the size that turns precise checkpoint off. */
+    if (GV(PRECISE_CHECKPOINT) && GV(CACHE) < PRECISE_CHECKPOINT_MIN_CACHE &&
+      !(config_explicit(NULL, "cache") && GV(CACHE) < 2048)) {
         WARN("Setting cache to minimum of %" PRIu32 "MB due to precise_checkpoint",
           PRECISE_CHECKPOINT_MIN_CACHE);
         testutil_snprintf(buf, sizeof(buf), "cache=%" PRIu32, PRECISE_CHECKPOINT_MIN_CACHE);
@@ -1007,8 +1049,6 @@ config_in_memory(void)
         return;
     if (config_explicit(NULL, "backup"))
         return;
-    if (config_explicit(NULL, "block_cache"))
-        return;
     if (config_explicit(NULL, "btree.compression"))
         return;
     if (config_explicit(NULL, "checkpoint"))
@@ -1063,8 +1103,6 @@ config_in_memory_reset(void)
         config_off(NULL, "background_compact");
     if (!config_explicit(NULL, "backup"))
         config_off(NULL, "backup");
-    if (!config_explicit(NULL, "block_cache"))
-        config_off(NULL, "block_cache");
     if (!config_explicit(NULL, "checkpoint"))
         config_off(NULL, "checkpoint");
     if (!config_explicit(NULL, "import"))
@@ -1345,6 +1383,14 @@ static void
 config_run_length(void)
 {
     /*
+     * The transaction ID release delay makes every commit sleep, a run expected to finish on an
+     * operation count would take hours.
+     */
+    if (config_explicit(NULL, "runs.ops") &&
+      !config_explicit(NULL, "stress.transaction_id_release_delay"))
+        config_off(NULL, "stress.transaction_id_release_delay");
+
+    /*
      * Run-length is configured by a number of operations and a timer.
      *
      * If the operation count and the timer are both configured, do nothing. If only the timer is
@@ -1406,6 +1452,32 @@ config_statistics(void)
 }
 
 /*
+ * config_disagg_page_sizes --
+ *     Limit a table's page sizes to what disaggregated storage can write.
+ */
+static void
+config_disagg_page_sizes(TABLE *table, void *arg)
+{
+    (void)arg; /* unused argument */
+
+    /* The limit is 32MB, which is 2^25. */
+    if (TV(BTREE_INTERNAL_PAGE_MAX) > 25) {
+        if (config_explicit(table, "btree.internal_page_max"))
+            WARN("lowering btree.internal_page_max for table%" PRIu32 " to the disagg limit",
+              table->id);
+        TV(BTREE_INTERNAL_PAGE_MAX) = 25;
+        table->max_intl_page = 1U << TV(BTREE_INTERNAL_PAGE_MAX);
+    }
+    if (TV(BTREE_LEAF_PAGE_MAX) > 25) {
+        if (config_explicit(table, "btree.leaf_page_max"))
+            WARN(
+              "lowering btree.leaf_page_max for table%" PRIu32 " to the disagg limit", table->id);
+        TV(BTREE_LEAF_PAGE_MAX) = 25;
+        table->max_leaf_page = 1U << TV(BTREE_LEAF_PAGE_MAX);
+    }
+}
+
+/*
  * config_disagg_storage --
  *     Disaggregated storage configuration.
  */
@@ -1420,6 +1492,8 @@ config_disagg_storage(void)
     g.disagg_storage_config = (strcmp(page_log, "off") != 0 && strcmp(page_log, "none") != 0);
     if (!g.disagg_storage_config)
         return; /* Disaggregated storage not enabled. */
+
+    tables_apply(config_disagg_page_sizes, NULL);
 
     if (GV(DISAGG_MULTI) && !GV(RUNS_PREDICTABLE_REPLAY))
         testutil_die(EINVAL,
@@ -1473,12 +1547,9 @@ config_disagg_storage(void)
                 config_single(NULL, "ops.throttle.sleep_us=1000", false);
 
             /*
-             * Prepared and truncate operations aren't accounted for by the async step-down drain,
-             * so either could straddle step_down_ts and break the checkpoint's boundary guarantee.
+             * The async step-down drain does not account for truncates that could cross the
+             * checkpoint's timestamp boundary.
              */
-            if (config_explicit(NULL, "ops.prepare"))
-                WARN("%s", "turning off ops.prepare to work with disagg.stepdown_async");
-            config_off(NULL, "ops.prepare");
             if (config_explicit(NULL, "ops.truncate"))
                 WARN("%s", "turning off ops.truncate to work with disagg.stepdown_async");
             config_off_all("ops.truncate");
@@ -1503,6 +1574,17 @@ config_disagg_storage(void)
     config_off(NULL, "transaction.implicit");
     config_single(NULL, "transaction.timestamps=on", true);
 
+    /*
+     * Disaggregated storage always runs with precise checkpoint, the connection configuration turns
+     * it on regardless of this setting, so keep the configuration in step with it. An in-memory
+     * database ignores precise checkpoint.
+     */
+    if (!GV(RUNS_IN_MEMORY)) {
+        if (config_explicit(NULL, "precise_checkpoint") && !GV(PRECISE_CHECKPOINT))
+            WARN("%s", "turning on precise_checkpoint to work with disaggregated storage");
+        config_single(NULL, "precise_checkpoint=on", true);
+    }
+
     /* It makes sense to do checkpoints. */
     if (!config_explicit(NULL, "checkpoint"))
         config_single(NULL, "checkpoint=on", false);
@@ -1515,6 +1597,64 @@ config_disagg_storage(void)
     /* Compaction is not supported for disaggregated storage. */
     config_off(NULL, "ops.compaction");
     config_off(NULL, "background_compact");
+}
+
+/*
+ * Memory the victim cache may use, per run, per node. Enough that re-reads hit retained pages and
+ * the budget forces evictions during a run.
+ */
+#define VICTIM_CACHE_BUDGET_MB 128
+
+/*
+ * config_disagg_victim_cache --
+ *     Page log victim cache configuration.
+ */
+static void
+config_disagg_victim_cache(void)
+{
+    uint64_t size_mb;
+    char buf[64];
+
+    /* A size the user set is the switch: non-zero turns the cache on, zero turns it off. */
+    if (config_explicit(NULL, "disagg.victim_cache.size") &&
+      !config_explicit(NULL, "disagg.victim_cache")) {
+        if (GV(DISAGG_VICTIM_CACHE_SIZE) != 0)
+            config_single(NULL, "disagg.victim_cache=1", true);
+        else
+            config_off(NULL, "disagg.victim_cache");
+    }
+
+    /* The victim cache lives in the page log, so a run without one has nowhere to put pages. */
+    if (!g.disagg_storage_config) {
+        if (config_explicit(NULL, "disagg.victim_cache"))
+            WARN("%s", "turning off disagg.victim_cache, the run has no page log");
+        config_off(NULL, "disagg.victim_cache");
+    }
+
+    /* Of the page logs, only PALite implements the caching hooks. */
+    else if (strcmp(GVS(DISAGG_PAGE_LOG), "palite") != 0) {
+        if (config_explicit(NULL, "disagg.victim_cache"))
+            WARN("turning off disagg.victim_cache, the %s page log implements no victim cache",
+              GVS(DISAGG_PAGE_LOG));
+        config_off(NULL, "disagg.victim_cache");
+    }
+
+    /* An in-memory connection never offers pages to the victim cache, so the knob is pointless. */
+    else if (GV(RUNS_IN_MEMORY)) {
+        if (config_explicit(NULL, "disagg.victim_cache"))
+            WARN("%s", "turning off disagg.victim_cache to work with runs.in_memory");
+        config_off(NULL, "disagg.victim_cache");
+    }
+
+    if (GV(DISAGG_VICTIM_CACHE) && !config_explicit(NULL, "disagg.victim_cache.size")) {
+        /* A fifth of the cache, capped. The memory is extra, not taken from the cache. */
+        size_mb = (uint64_t)WT_MIN(VICTIM_CACHE_BUDGET_MB, (GV(CACHE) + 4) / 5);
+        testutil_snprintf(buf, sizeof(buf), "disagg.victim_cache.size=%" PRIu64, size_mb);
+        config_single(NULL, buf, false);
+    }
+
+    if (!GV(DISAGG_VICTIM_CACHE))
+        config_off(NULL, "disagg.victim_cache.size");
 }
 
 /*

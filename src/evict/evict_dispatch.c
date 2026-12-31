@@ -277,6 +277,23 @@ __wti_evict_page(WT_SESSION_IMPL *session, bool is_server)
 }
 
 /*
+ * __evict_check_user_interrupt --
+ *     Ask if the application operation should abort at an eviction checkpoint.
+ */
+static bool
+__evict_check_user_interrupt(WT_SESSION_IMPL *session)
+{
+    if (F_ISSET(session, WT_SESSION_INTERNAL))
+        return (false);
+
+    WT_EVICTION_INTERRUPT_SOURCE source = WT_EVICTION_INTERRUPT_SOURCE_APP_ASSIST;
+    WT_EVENT_HANDLER *event_handler = session->event_handler;
+    return (event_handler->handle_general != NULL &&
+      event_handler->handle_general(event_handler, &S2C(session)->iface, &session->iface,
+        WT_EVENT_INTERRUPT_EVICTION, &source) != 0);
+}
+
+/*
  * __wti_evict_app_assist_worker --
  *     Worker function for __wt_evict_app_assist_worker_check: evict pages if the cache crosses
  *     eviction trigger thresholds.
@@ -375,6 +392,12 @@ __wti_evict_app_assist_worker(
         /* See if eviction is still needed. */
         if (!__wt_evict_needed(session, busy, readonly, true, NULL))
             break;
+
+        /* Check at page boundaries so interruption stops assistance before another eviction. */
+        if (__evict_check_user_interrupt(session)) {
+            WT_STAT_CONN_INCR(session, eviction_app_assist_interrupted);
+            WT_ERR(WT_ROLLBACK);
+        }
 
         if (!__evict_check_user_ok_with_eviction(session, interruptible))
             break;
@@ -499,7 +522,8 @@ __wt_evict_page_urgent(WT_SESSION_IMPL *session, WT_REF *ref)
     WT_ASSERT(session, !__wt_ref_is_root(ref));
 
     page = ref->page;
-    if (S2BT(session)->evict_disabled > 0 || F_ISSET_ATOMIC_16(page, WT_PAGE_EVICT_LRU_URGENT)) {
+    if (!__wt_btree_eviction_enabled(S2BT(session)) ||
+      F_ISSET_ATOMIC_16(page, WT_PAGE_EVICT_LRU_URGENT)) {
         WT_STAT_CONN_INCR(session, eviction_server_skip_pages_already_in_urgent_queue);
         return (false);
     }
@@ -515,7 +539,8 @@ __wt_evict_page_urgent(WT_SESSION_IMPL *session, WT_REF *ref)
     __wt_spin_lock(session, &evict->evict_queue_lock);
 
     /* Check again, in case we raced with another thread. */
-    if (S2BT(session)->evict_disabled > 0 || F_ISSET_ATOMIC_16(page, WT_PAGE_EVICT_LRU_URGENT))
+    if (!__wt_btree_eviction_enabled(S2BT(session)) ||
+      F_ISSET_ATOMIC_16(page, WT_PAGE_EVICT_LRU_URGENT))
         goto done;
 
     /*
@@ -548,10 +573,22 @@ done:
     __wt_spin_unlock(session, &evict->evict_queue_lock);
     if (queued) {
         WT_STAT_CONN_INCR(session, eviction_pages_queued_urgent);
-        if (WT_EVICT_HAS_WORKERS(session))
-            __wt_cond_signal(session, S2C(session)->evict_config.threads.wait_cond);
-        else
+        /*
+         * Two kinds of threads sleep on this condition: eviction workers, and application threads
+         * that found the queue empty while helping with eviction. A worker can take an urgent page
+         * at any time; an application thread can take one only when the cache is dirty-hard.
+         *
+         * When dirty-hard is set, whichever thread a single signal wakes can take the page. When it
+         * is not, a single signal picks an arbitrary waiter, which is usually one of the many
+         * application threads, and the page would wait for a worker to time out. Keep the broadcast
+         * in that case so a sleeping worker is sure to wake.
+         */
+        if (!WT_EVICT_HAS_WORKERS(session))
             __wt_evict_server_wake(session);
+        else if (F_ISSET(evict, WT_EVICT_CACHE_DIRTY_HARD))
+            __evict_wake_waiters(session, 1);
+        else
+            __wt_cond_signal(session, S2C(session)->evict_config.threads.wait_cond);
     }
 
     return (queued);

@@ -202,6 +202,38 @@ err:
 }
 
 /*
+ * __curfile_next_raw_kv_batch --
+ *     Read up to count keys and values, moving the cursor forward accordingly.
+ */
+static int
+__curfile_next_raw_kv_batch(
+  WT_CURSOR *cursor, WT_ITEM *keys, WT_ITEM *values, size_t count, size_t *returned_countp)
+{
+    WT_CURSOR_BTREE *cbt = (WT_CURSOR_BTREE *)cursor;
+    WT_DECL_RET;
+    WT_SESSION_IMPL *session;
+
+    CURSOR_API_CALL(cursor, session, ret, next_raw_kv_batch, cbt->dhandle);
+    CURSOR_REPOSITION_ENTER(cursor, session);
+    CURSOR_API_CHECK_SYSTEM_OVERLOAD(session, ret);
+    WT_ERR(__cursor_copy_release(cursor));
+    WT_ERR(__curfile_check_cbt_txn(session, cbt));
+
+    WT_WITH_CHECKPOINT(
+      session, cbt, ret = __wt_btcur_next_batch(cbt, keys, values, count, returned_countp));
+    WT_ERR(ret);
+
+    /* Next maintains a position, key and value. */
+    WT_ASSERT(session,
+      F_ISSET(cbt, WT_CBT_ACTIVE) && F_MASK(cursor, WT_CURSTD_KEY_SET) == WT_CURSTD_KEY_INT &&
+        F_MASK(cursor, WT_CURSTD_VALUE_SET) == WT_CURSTD_VALUE_INT);
+
+err:
+    CURSOR_REPOSITION_END(cursor, session);
+    API_END_RET_STAT(session, ret, cursor_next_raw_kv_batch);
+}
+
+/*
  * __wti_curfile_next_random --
  *     WT_CURSOR->next method for the btree cursor type when configured with next_random.
  */
@@ -380,6 +412,35 @@ err:
 }
 
 /*
+ * __wti_curfile_seek --
+ *     Directional seek method for the btree cursor type.
+ */
+int
+__wti_curfile_seek(WT_CURSOR *cursor, bool next, bool inclusive)
+{
+    WT_CURSOR_BTREE *cbt;
+    WT_DECL_RET;
+    WT_SESSION_IMPL *session;
+
+    cbt = (WT_CURSOR_BTREE *)cursor;
+    CURSOR_API_CALL(cursor, session, ret, search_near, cbt->dhandle);
+
+    WT_ERR(__cursor_copy_release(cursor));
+    WT_ERR(__cursor_checkkey(cursor));
+    WT_ERR(__curfile_check_cbt_txn(session, cbt));
+
+    WT_WITH_CHECKPOINT(session, cbt, ret = __wt_btcur_seek(cbt, next, inclusive));
+    WT_ERR(ret);
+
+    WT_ASSERT(session,
+      F_ISSET(cbt, WT_CBT_ACTIVE) && F_MASK(cursor, WT_CURSTD_KEY_SET) == WT_CURSTD_KEY_INT &&
+        F_MASK(cursor, WT_CURSTD_VALUE_SET) == WT_CURSTD_VALUE_INT);
+
+err:
+    API_END_RET(session, ret);
+}
+
+/*
  * __curfile_insert --
  *     WT_CURSOR->insert method for the btree cursor type.
  */
@@ -421,38 +482,6 @@ __curfile_insert(WT_CURSOR *cursor)
 err:
     CURSOR_UPDATE_API_END_STAT(session, ret, cursor_insert);
     return (ret);
-}
-
-/*
- * __wt_curfile_insert_check --
- *     WT_CURSOR->insert_check method for the btree cursor type.
- */
-int
-__wt_curfile_insert_check(WT_CURSOR *cursor)
-{
-    WT_CURSOR_BTREE *cbt;
-    WT_DECL_RET;
-    WT_SESSION_IMPL *session;
-    int tret;
-
-    cbt = (WT_CURSOR_BTREE *)cursor;
-    tret = 0;
-    CURSOR_UPDATE_API_CALL_BTREE(cursor, session, ret, insert_check);
-
-    CURSOR_API_CHECK_SYSTEM_OVERLOAD(session, ret);
-
-    WT_ERR(__cursor_copy_release(cursor));
-    WT_ERR(__cursor_checkkey(cursor));
-
-    tret = __wt_btcur_insert_check(cbt);
-
-/*
- * Detecting a conflict should not cause transaction error.
- */
-err:
-    CURSOR_UPDATE_API_END(session, ret);
-    WT_TRET(tret);
-    API_RET_STAT(session, ret, cursor_insert_check);
 }
 
 /*
@@ -753,6 +782,14 @@ __curfile_reopen_int(WT_CURSOR *cursor)
         WT_RET(__wt_session_release_dhandle(session));
         ret = __wt_set_return(session, EBUSY);
     }
+
+    /*
+     * A non-blocking reopen hit a busy handle that is still usable: return EBUSY before setting
+     * WT_CURSTD_DEAD or un-caching the cursor so the caller can retry later.
+     */
+    if (ret == EBUSY && !is_dead && FLD_ISSET(session->lock_flags, WT_SESSION_NO_DHANDLE_WAIT) &&
+      WT_DHANDLE_CAN_REOPEN(dhandle))
+        return (EBUSY);
 
     /*
      * The data handle may not be available, in which case handle it like a dead handle: fail the
@@ -1074,6 +1111,7 @@ __curfile_create(WT_SESSION_IMPL *session, WT_CURSOR *owner, const char *cfg[], 
       __curfile_compare,                              /* compare */
       __curfile_equals,                               /* equals */
       __curfile_next,                                 /* next */
+      __curfile_next_raw_kv_batch,                    /* next-raw-kv-batch */
       __curfile_prev,                                 /* prev */
       __curfile_reset,                                /* reset */
       __curfile_search,                               /* search */
@@ -1185,6 +1223,8 @@ __curfile_create(WT_SESSION_IMPL *session, WT_CURSOR *owner, const char *cfg[], 
     if (cval.val != 0)
         F_SET(cbt, WT_CBT_READ_ONCE);
 
+    WT_ERR(__wti_btcur_config_prefetch(session, cbt, cfg));
+
     /*
      * Size-summary accounting accumulates into the shared data-source statistics as the cursor
      * traverses the tree. Reset here so a fresh open starts from zero. The counters are not
@@ -1241,6 +1281,39 @@ err:
     if (ret == 0 && bulk)
         WT_STAT_CONN_INCR(session, cursor_bulk_count);
 
+    return (ret);
+}
+
+/*
+ * __wt_curfile_open_from_handle --
+ *     Open a non-cacheable cursor on a pinned data handle, keeping its read lock until cursor
+ *     close.
+ */
+int
+__wt_curfile_open_from_handle(WT_SESSION_IMPL *session, const char *cfg[], WT_CURSOR **cursorp)
+{
+    WT_CKPT_SNAPSHOT ckpt_snapshot;
+    WT_DECL_RET;
+
+    *cursorp = NULL;
+    WT_ASSERT(session, session->dhandle != NULL);
+
+    __wt_readlock(session, &session->dhandle->rwlock);
+    WT_ASSERT(session, F_ISSET(session->dhandle, WT_DHANDLE_OPEN));
+    WT_ASSERT(session, session->dhandle->checkpoint == NULL);
+    /* Cursor creation expects an empty snapshot even when not opening a checkpoint. */
+    __wt_checkpoint_snapshot_clear(&ckpt_snapshot);
+    if ((ret = __curfile_create(session, NULL, cfg, false, NULL, &ckpt_snapshot, cursorp)) != 0) {
+        WT_TRET(__wt_session_release_dhandle(session));
+        return (ret);
+    }
+
+    /* A name-based cache lookup may select a different tree after a role change. */
+    F_CLR(*cursorp, WT_CURSTD_CACHEABLE);
+    if ((ret = __wt_strdup(session, session->dhandle->name, &(*cursorp)->uri)) != 0) {
+        WT_TRET((*cursorp)->close(*cursorp));
+        *cursorp = NULL;
+    }
     return (ret);
 }
 

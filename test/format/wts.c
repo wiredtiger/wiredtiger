@@ -225,6 +225,8 @@ configure_timing_stress(char **p, size_t max)
         CONFIG_APPEND(*p, ",split_7");
     if (GV(STRESS_SPLIT_8))
         CONFIG_APPEND(*p, ",split_8");
+    if (GV(STRESS_TRANSACTION_ID_RELEASE_DELAY) && g.load_done)
+        CONFIG_APPEND(*p, ",transaction_id_release_delay");
     CONFIG_APPEND(*p, "]");
 }
 
@@ -258,6 +260,8 @@ configure_debug_mode(char **p, size_t max)
         CONFIG_APPEND(*p, ",background_compact=true");
     if (GV(DEBUG_CHECKPOINT_RETENTION) != 0)
         CONFIG_APPEND(*p, ",checkpoint_retention=%" PRIu32, GV(DEBUG_CHECKPOINT_RETENTION));
+    if (GV(DEBUG_CURSOR_COPY))
+        CONFIG_APPEND(*p, ",cursor_copy=true");
     if (GV(DEBUG_CURSOR_REPOSITION))
         CONFIG_APPEND(*p, ",cursor_reposition=true");
     if (GV(DEBUG_DISAGG_SLOW_TRUNCATE_FOLLOWER))
@@ -354,7 +358,9 @@ configure_disagg_storage(const char *home, char **p, size_t max, char *ext_cfg, 
       /* page_log_home        */ disagg_is_multi_node() ? g.home_page_log : (char *)home,
       /* drain_threads        */ GV(DISAGG_DRAIN_THREADS),
       /* page_log_map_size_mb */ 2048, /* 2 Gigabytes for storage memory map */
-      /* page_log_verbose     */ GV(DISAGG_PAGE_LOG_VERBOSE));
+      /* page_log_verbose     */ GV(DISAGG_PAGE_LOG_VERBOSE),
+      /* victim_cache_size_mb */
+      GV(DISAGG_VICTIM_CACHE) ? GV(DISAGG_VICTIM_CACHE_SIZE) : 0);
 
     testutil_disagg_storage_configuration(
       &opts, home, disagg_cfg, sizeof(disagg_cfg), ext_cfg, ext_cfg_size);
@@ -485,16 +491,6 @@ create_database(const char *home, WT_CONNECTION **connp)
     /* In-memory configuration. */
     if (GV(RUNS_IN_MEMORY) != 0)
         CONFIG_APPEND(p, ",in_memory=1");
-
-    /* Block cache configuration. */
-    if (GV(BLOCK_CACHE) != 0)
-        CONFIG_APPEND(p,
-          ",block_cache=(enabled=true,type=\"dram\""
-          ",cache_on_checkpoint=%s"
-          ",cache_on_writes=%s"
-          ",size=%" PRIu32 "MB)",
-          GV(BLOCK_CACHE_CACHE_ON_CHECKPOINT) == 0 ? "false" : "true",
-          GV(BLOCK_CACHE_CACHE_ON_WRITES) == 0 ? "false" : "true", GV(BLOCK_CACHE_SIZE));
 
     /* Eviction configuration. */
     configure_eviction(&p, max);
@@ -852,6 +848,28 @@ wts_close(WT_CONNECTION **connp)
 }
 
 /*
+ * wts_load_done_stress --
+ *     Enable the transaction ID release delay, which is held back during the initial load because
+ *     every commit sleeps and a mirrored load commits after each operation.
+ */
+void
+wts_load_done_stress(void)
+{
+    size_t max;
+    char config[256], *p;
+
+    g.load_done = true;
+    if (!GV(STRESS_TRANSACTION_ID_RELEASE_DELAY))
+        return;
+
+    p = config;
+    max = sizeof(config);
+    config[0] = '\0';
+    configure_timing_stress(&p, max);
+    testutil_check(g.wts_conn->reconfigure(g.wts_conn, config + 1));
+}
+
+/*
  * wts_reopen --
  *     Reopen the database.
  */
@@ -927,6 +945,67 @@ stats_data_source(TABLE *table, void *arg)
 }
 
 /*
+ * stats_conn_value --
+ *     Return a single connection statistic's value.
+ */
+static int64_t
+stats_conn_value(WT_CURSOR *cursor, int stat_key)
+{
+    int64_t v;
+
+    cursor->set_key(cursor, stat_key);
+    testutil_check(cursor->search(cursor));
+    testutil_check(cursor->get_value(cursor, NULL, NULL, &v));
+    return (v);
+}
+
+/*
+ * stats_victim_cache_print --
+ *     Report what the page log's victim cache did over the run.
+ *
+ * Zero counts are legitimate: a run can enable the cache and never populate it.
+ */
+static void
+stats_victim_cache_print(WT_SESSION *session, FILE *fp)
+{
+    WT_CURSOR *cursor;
+    int64_t app_puts, put_failures, put_time, puts;
+
+    testutil_assert(fprintf(fp, "\n\n====== Victim cache:\n") >= 0);
+
+    if (!GV(DISAGG_VICTIM_CACHE)) {
+        testutil_assert(fprintf(fp, "disabled\n") >= 0);
+        return;
+    }
+
+    wt_wrap_open_cursor(session, "statistics:", NULL, &cursor);
+    puts = stats_conn_value(cursor, WT_STAT_CONN_DISAGG_VICTIM_CACHE_PUTS);
+    app_puts = stats_conn_value(cursor, WT_STAT_CONN_DISAGG_VICTIM_CACHE_APP_THREAD_PUTS);
+    put_failures = stats_conn_value(cursor, WT_STAT_CONN_DISAGG_VICTIM_CACHE_PUT_FAILURES);
+    put_time = stats_conn_value(cursor, WT_STAT_CONN_DISAGG_VICTIM_CACHE_PUT_TIME);
+    testutil_check(cursor->close(cursor));
+
+    testutil_assert(fprintf(fp,
+                      "enabled, %" PRIu32 "MB\n"
+                      "pages cached=%" PRId64 "\n"
+                      "pages cached by application threads=%" PRId64 "\n"
+                      "failed page inserts=%" PRId64 "\n"
+                      "time spent adding pages=%" PRId64 "us\n"
+                      "average per page=%" PRId64 "us\n",
+                      GV(DISAGG_VICTIM_CACHE_SIZE), puts, app_puts, put_failures, put_time,
+                      puts == 0 ? 0 : put_time / puts) >= 0);
+
+    if (GV(QUIET))
+        return;
+
+    printf("--- victim cache: %" PRIu32 "MB, %" PRId64 " pages cached (%" PRId64
+           " by application threads), %" PRId64 " failed ---\n",
+      GV(DISAGG_VICTIM_CACHE_SIZE), puts, app_puts, put_failures);
+    if (puts == 0)
+        printf("--- victim cache: enabled but nothing was cached ---\n");
+}
+
+/*
  * wts_stats --
  *     Dump the run's statistics.
  */
@@ -949,6 +1028,9 @@ wts_stats(void)
     memset(&sap, 0, sizeof(sap));
     wt_wrap_open_session(conn, &sap, NULL, NULL, &session);
     stats_data_print(session, "statistics:", fp);
+
+    if (g.disagg_storage_config)
+        stats_victim_cache_print(session, fp);
 
     args.fp = fp;
     args.session = session;

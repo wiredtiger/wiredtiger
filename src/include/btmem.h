@@ -18,16 +18,18 @@
 #define WT_READ_NO_SPLIT 0x00010u
 #define WT_READ_NO_WAIT 0x00020u
 #define WT_READ_PREFETCH 0x00040u
-#define WT_READ_PREV 0x00080u
-#define WT_READ_RESTART_OK 0x00100u
-#define WT_READ_SEE_DELETED 0x00200u
-#define WT_READ_SIZE_STAT 0x00400u
-#define WT_READ_SKIP_CORRUPT 0x00800u
-#define WT_READ_SKIP_DELETED 0x01000u
-#define WT_READ_SKIP_INTL 0x02000u
-#define WT_READ_TRUNCATE 0x04000u
-#define WT_READ_VISIBLE_ALL 0x08000u
-#define WT_READ_WONT_NEED 0x10000u
+#define WT_READ_PREFETCH_DISABLED 0x00080u /* Pre-fetch disabled by the cursor */
+#define WT_READ_PREFETCH_ENABLED 0x00100u  /* Pre-fetch enabled by the cursor */
+#define WT_READ_PREV 0x00200u
+#define WT_READ_RESTART_OK 0x00400u
+#define WT_READ_SEE_DELETED 0x00800u
+#define WT_READ_SIZE_STAT 0x01000u
+#define WT_READ_SKIP_CORRUPT 0x02000u
+#define WT_READ_SKIP_DELETED 0x04000u
+#define WT_READ_SKIP_INTL 0x08000u
+#define WT_READ_TRUNCATE 0x10000u
+#define WT_READ_VISIBLE_ALL 0x20000u
+#define WT_READ_WONT_NEED 0x40000u
 /* AUTOMATIC FLAG VALUE GENERATION STOP 32 */
 
 #define WT_READ_EVICT_WALK_FLAGS \
@@ -382,13 +384,30 @@ struct __wt_ovfl_track {
     size_t discard_allocated;
 };
 
+/* No history store checkpoint pass generation. */
+#define WT_HS_GEN_NONE 0
+
 /*
  * WT_PAGE_MODIFY --
  *	When a page is modified, there's additional information to maintain.
  */
 struct __wt_page_modify {
-    /* The first unwritten transaction ID (approximate). */
-    wt_shared uint64_t first_dirty_txn;
+    /*
+     * Recorded when the page goes from clean to dirty, so checkpoint can skip pages whose changes
+     * cannot be included. A tree only uses one of the two fields.
+     *
+     * Pages of trees other than the history store record the last_running (approximate). If that ID
+     * is larger than the checkpoint snapshot's maximum transaction ID, every change on the page is
+     * too new for the checkpoint, and the page can be skipped.
+     *
+     * For History store, checkpoint bumps the hs pass generation when history store pass starts
+     * after data store pass is completed. If a page's hs pass generation is equal to that
+     * generation, the page was first dirtied after the pass started, and the page can be skipped.
+     */
+    union {
+        wt_shared uint64_t txn;
+        wt_shared uint64_t hs_pass_gen;
+    } first_dirty;
 
     /* The transaction state as of the last eviction attempt, successful or not. */
     uint64_t rec_evict_attempt_pass_gen;
@@ -407,6 +426,14 @@ struct __wt_page_modify {
     /* The largest transaction and timestamp seen on the page by a successful reconciliation. */
     uint64_t rec_max_txn;
     wt_timestamp_t rec_max_timestamp;
+
+    /*
+     * Write generation of the disaggregated backing block written by the last single-block
+     * reconciliation, needed because the page keeps its old disk image while it stays in memory.
+     * Zero means no such block was written and the disk image's write generation applies. Cleared
+     * when reconciliation deletes the page or splits it into multiple blocks.
+     */
+    uint64_t rec_write_gen;
 
     /*
      * Track the pinned stable timestamp used for the most recent reconciliation. It's useful to
@@ -537,7 +564,7 @@ struct __wt_page_modify {
 
     /*
      * Page-delete information for newly instantiated deleted pages. The instantiated flag remains
-     * set until the page is reconciled successfully; this indicates that the page_del information
+     * set until a reconciliation writes a new image of the page; this indicates that the page_del
      * in the ref remains valid. The update list remains set (if set at all) until the transaction
      * that deleted the page is resolved. These transitions are independent; that is, the first
      * reconciliation can happen either before or after the delete transaction resolves.
@@ -798,9 +825,10 @@ struct __wt_page {
 #define WT_PAGE_INTL_OVERFLOW_KEYS 0x0200u /* Internal page has overflow keys (historic only) */
 #define WT_PAGE_INTL_PINDEX_UPDATE 0x0400u /* Page index updated */
 #define WT_PAGE_PREFETCH 0x0800u           /* The page is being pre-fetched */
-#define WT_PAGE_REC_FAIL 0x1000u           /* The previous reconciliation failed on the page. */
-#define WT_PAGE_SPLIT_INSERT 0x2000u       /* A leaf page was split for append */
-#define WT_PAGE_UPDATE_IGNORE 0x4000u      /* Ignore updates on page discard */
+#define WT_PAGE_READ_WONT_NEED 0x1000u     /* The page was read as explicitly not needed again */
+#define WT_PAGE_REC_FAIL 0x2000u           /* The previous reconciliation failed on the page. */
+#define WT_PAGE_SPLIT_INSERT 0x4000u       /* A leaf page was split for append */
+#define WT_PAGE_UPDATE_IGNORE 0x8000u      /* Ignore updates on page discard */
                                            /* AUTOMATIC FLAG VALUE GENERATION STOP 16 */
     wt_shared uint16_t flags_atomic;       /* Atomic flags, use F_*_ATOMIC_16 */
 
@@ -904,9 +932,10 @@ struct __wt_page {
  *	Statistics to track how many deleted pages are skipped as part of the tree walk.
  */
 struct __wt_page_walk_skip_stats {
-    size_t total_del_internal_pages_skipped;
+    size_t total_ondisk_del_internal_pages_skipped;
     size_t total_del_leaf_pages_skipped;
     size_t total_inmem_del_pages_skipped;
+    size_t total_read_only_del_internal_pages_skipped;
     uint64_t total_skip_lock_contended;
 };
 
@@ -1331,10 +1360,12 @@ struct __wt_ref {
      * operation subsequently resolves. (The page can split, so there needs to be some way to find
      * all of the update structures.)
      *
-     * After instantiation, the page_del structure is kept until the instantiated page is next
-     * reconciled. This is because in some cases reconciliation of the parent internal page may need
-     * to write out a reference to the pre-instantiated on-disk page, at which point the page_del
-     * information is needed to build the correct reference.
+     * After instantiation, the page_del structure is kept until a reconciliation of the
+     * instantiated page writes a new image. This is because in some cases reconciliation of the
+     * parent internal page may need to write out a reference to the pre-instantiated on-disk page,
+     * at which point the page_del information is needed to build the correct reference. A
+     * reconciliation that skips the write leaves that on-disk page in place, so the structure
+     * survives it, as does an in-memory rewrite of the page that produced no new address.
      *
      * If the ref is in WT_REF_DELETED state, all actions besides checking whether page_del is NULL
      * require that the WT_REF be locked. There are two reasons for this: first, the page might be
@@ -1371,21 +1402,22 @@ struct __wt_ref {
      *    - If ref->page->modify is NULL, the page is ordinary.
      *    - If ref->page->modify->instantiated is false and ref->page->modify->inst_updates is NULL,
      *      the page is ordinary.
-     *    - If ref->page->modify->instantiated is true, the page is instantiated and has not yet
-     *      been reconciled. ref->page_del is either NULL (meaning the deletion is globally visible)
-     *      or contains information about the transaction that deleted the page. This information is
-     *      only meaningful either (a) in relation to the existing on-disk page rather than the in-
-     *      memory page (this can be needed to reconcile the parent internal page) or (b) if the
-     *      page is clean.
+     *    - If ref->page->modify->instantiated is true, the page is instantiated and no new image
+     *      of it has been written yet. ref->page_del is either NULL (meaning the deletion is
+     *      globally visible) or contains information about the transaction that deleted the
+     *      page. This information is only meaningful either (a) in relation to the existing
+     *      on-disk page rather than the in-memory page (this can be needed to reconcile the
+     *      parent internal page) or (b) if the page is clean.
      *    - If ref->page->modify->inst_updates is not NULL, the page is instantiated and the
      *      transaction that deleted it has not resolved yet. The update list is used during commit
      *      or rollback to find the updates created during instantiation.
      *
      * The last two points of group (2) are orthogonal; that is, after instantiation the
      * instantiated flag and page_del structure (on the one hand) and the update list (on the other)
-     * are used and discarded independently. The former persists only until the page is first
-     * successfully reconciled; the latter persists until the transaction resolves. These events may
-     * occur in either order.
+     * are used and discarded independently. The former persists until a reconciliation of the page
+     * writes a new image (a reconciliation that skips the write, keeping the existing block, leaves
+     * it in place); the latter persists until the transaction resolves. These events may occur in
+     * either order.
      *
      * As described above, in any state in group (1) an access to the page may require it be read
      * into memory, at which point it moves into group (2). Instantiation always sets the

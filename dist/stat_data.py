@@ -20,159 +20,166 @@
 #
 # The no_clear and no_scale flags are normally always set together (values that
 # are maintained over time are normally not scaled per second).
+#
+# A statistic's OTel type is set with the separate optional otel_type argument, after the flags.
+# Exactly one value may be given:
+#       otel_counter   Monotonic counter
+#       otel_gauge     Point-in-time value that can go up and down
+#       otel_histogram Distribution of recorded values
+#       otel_none      Not an OTel metric (the default if otel_type is omitted)
+#
+# An otel_counter cannot have the no_clear flag, as OTel counters must be given in increments.
 
 from operator import attrgetter
 import sys
 
 class Stat:
-    def __init__(self, name, tag, desc, flags=''):
+    def __init__(self, name, tag, desc, flags='', otel_type='otel_none'):
         self.name = name
         self.desc = tag + ': ' + desc
         self.flags = flags
+        self.otel_type = otel_type
 
     def __cmp__(self, other):
         return cmp(self.desc.lower(), other.desc.lower())
 
 class AutoCommitStat(Stat):
     prefix = 'autocommit'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, AutoCommitStat.prefix, desc, flags)
-
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, AutoCommitStat.prefix, desc, flags, otel_type)
 class BackgroundCompactStat(Stat):
     prefix = 'background-compact'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, BackgroundCompactStat.prefix, desc, flags)
-
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, BackgroundCompactStat.prefix, desc, flags, otel_type)
 class BackupStat(Stat):
     prefix = 'backup'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, BackupStat.prefix, desc, flags)
-
-class BlockCacheStat(Stat):
-    prefix = 'block-cache'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, BlockCacheStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, BackupStat.prefix, desc, flags, otel_type)
 class BlockDisaggStat(Stat):
     prefix = 'block-disagg'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, BlockDisaggStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, BlockDisaggStat.prefix, desc, flags, otel_type)
 class BlockStat(Stat):
     prefix = 'block-manager'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, BlockStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, BlockStat.prefix, desc, flags, otel_type)
 class BtreeStat(Stat):
     prefix = 'btree'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, BtreeStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, BtreeStat.prefix, desc, flags, otel_type)
 class BtreeSizeStat(Stat):
     prefix = 'btree-size'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, BtreeSizeStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, BtreeSizeStat.prefix, desc, flags, otel_type)
 class CacheStat(Stat):
     prefix = 'cache'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, CacheStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, CacheStat.prefix, desc, flags, otel_type)
 class CapacityStat(Stat):
     prefix = 'capacity'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, CapacityStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, CapacityStat.prefix, desc, flags, otel_type)
 class CheckpointCleanupStat(Stat):
     prefix = 'checkpoint-cleanup'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, CheckpointCleanupStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, CheckpointCleanupStat.prefix, desc, flags, otel_type)
 class CheckpointStat(Stat):
     prefix = 'checkpoint'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, CheckpointStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, CheckpointStat.prefix, desc, flags, otel_type)
 class CompressStat(Stat):
     prefix = 'compression'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, CompressStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, CompressStat.prefix, desc, flags, otel_type)
 class ConnStat(Stat):
     prefix = 'connection'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, ConnStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, ConnStat.prefix, desc, flags, otel_type)
 class CursorErrorStat(Stat):
     prefix = 'cursor'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, CursorErrorStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, CursorErrorStat.prefix, desc, flags, otel_type)
 class CursorStat(Stat):
     prefix = 'cursor'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, CursorStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, CursorStat.prefix, desc, flags, otel_type)
 class CursorSweepStat(Stat):
     prefix = 'cursor'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, CursorSweepStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, CursorSweepStat.prefix, desc, flags, otel_type)
 class DhandleStat(Stat):
     prefix = 'data-handle'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, DhandleStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, DhandleStat.prefix, desc, flags, otel_type)
 class DisaggStat(Stat):
     prefix = 'disagg'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, DisaggStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, DisaggStat.prefix, desc, flags, otel_type)
 class EvictCacheWalkStat(Stat):
     prefix = 'cache_walk'
-    def __init__(self, name, desc, flags=''):
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
         flags += ',cache_walk'
-        Stat.__init__(self, name, EvictCacheWalkStat.prefix, desc, flags)
+        Stat.__init__(self, name, EvictCacheWalkStat.prefix, desc, flags, otel_type)
 class EvictStat(Stat):
     prefix = 'cache'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, EvictStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, EvictStat.prefix, desc, flags, otel_type)
 class LayeredStat(Stat):
     prefix = 'layered'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, LayeredStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, LayeredStat.prefix, desc, flags, otel_type)
 class LiveRestoreStat(Stat):
     prefix = 'live-restore'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, LiveRestoreStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, LiveRestoreStat.prefix, desc, flags, otel_type)
 class LoadControlStat(Stat):
     prefix = 'load-control'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, LoadControlStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, LoadControlStat.prefix, desc, flags, otel_type)
 class LockStat(Stat):
     prefix = 'lock'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, LockStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, LockStat.prefix, desc, flags, otel_type)
 class LogStat(Stat):
     prefix = 'log'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, LogStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, LogStat.prefix, desc, flags, otel_type)
 class SessionStat(Stat):
     prefix = 'session'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, SessionStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, SessionStat.prefix, desc, flags, otel_type)
 class PerfHistStat(Stat):
     prefix = 'perf'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, PerfHistStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, PerfHistStat.prefix, desc, flags, otel_type)
 class PrefetchStat(Stat):
     prefix = 'prefetch'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, PrefetchStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, PrefetchStat.prefix, desc, flags, otel_type)
 class RecStat(Stat):
     prefix = 'reconciliation'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, RecStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, RecStat.prefix, desc, flags, otel_type)
 class SessionOpStat(Stat):
     prefix = 'session'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, SessionOpStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, SessionOpStat.prefix, desc, flags, otel_type)
 class ThreadStat(Stat):
     prefix = 'thread-state'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, ThreadStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, ThreadStat.prefix, desc, flags, otel_type)
 class TxnStat(Stat):
     prefix = 'transaction'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, TxnStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, TxnStat.prefix, desc, flags, otel_type)
+class VerifyStat(Stat):
+    prefix = 'verify'
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, VerifyStat.prefix, desc, flags, otel_type)
 class YieldStat(Stat):
     prefix = 'thread-yield'
-    def __init__(self, name, desc, flags=''):
-        Stat.__init__(self, name, YieldStat.prefix, desc, flags)
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, YieldStat.prefix, desc, flags, otel_type)
 
 ##########################################
 # CONNECTION statistics
@@ -187,6 +194,8 @@ conn_stats = [
     ConnStat('cond_auto_wait', 'auto adjusting condition wait calls'),
     ConnStat('cond_auto_wait_reset', 'auto adjusting condition resets'),
     ConnStat('cond_auto_wait_skipped', 'auto adjusting condition wait raced to update timeout and skipped updating'),
+    ConnStat('cond_signal_n_broadcast', 'counted condition wakes that fell back to a broadcast'),
+    ConnStat('cond_signal_n_signals', 'condition wakes done as individual signals'),
     ConnStat('cond_wait', 'pthread mutex condition wait calls'),
     ConnStat('file_open', 'files currently open', 'no_clear,no_scale'),
     ConnStat('fsync_io', 'total fsync I/Os'),
@@ -233,39 +242,6 @@ conn_stats = [
     BackupStat('backup_start', 'opening the backup cursor in progress', 'no_clear,no_scale'),
 
     ##########################################
-    # Block cache statistics
-    ##########################################
-    BlockCacheStat('block_cache_app_thread_put_time', 'time application threads spent adding pages to the disaggregated victim cache (usecs)'),
-    BlockCacheStat('block_cache_app_thread_puts', 'pages added to the disaggregated victim cache by application threads'),
-    BlockCacheStat('block_cache_blocks', 'total blocks'),
-    BlockCacheStat('block_cache_blocks_evicted', 'evicted blocks'),
-    BlockCacheStat('block_cache_blocks_insert_read', 'total blocks inserted on read path'),
-    BlockCacheStat('block_cache_blocks_insert_write', 'total blocks inserted on write path'),
-    BlockCacheStat('block_cache_blocks_removed', 'removed blocks'),
-    BlockCacheStat('block_cache_blocks_removed_blocked', 'time sleeping to remove block (usecs)'),
-    BlockCacheStat('block_cache_blocks_update', 'cached blocks updated'),
-    BlockCacheStat('block_cache_bypass_chkpt', 'number of put bypasses on checkpoint I/O'),
-    BlockCacheStat('block_cache_bypass_filesize', 'file size causing bypass'),
-    BlockCacheStat('block_cache_bypass_get', 'number of bypasses on get'),
-    BlockCacheStat('block_cache_bypass_overhead_put', 'number of bypasses due to overhead on put'),
-    BlockCacheStat('block_cache_bypass_put', 'number of bypasses on put because file is too small'),
-    BlockCacheStat('block_cache_bypass_writealloc', 'number of bypasses because no-write-allocate setting was on'),
-    BlockCacheStat('block_cache_bytes', 'total bytes'),
-    BlockCacheStat('block_cache_bytes_insert_read', 'total bytes inserted on read path'),
-    BlockCacheStat('block_cache_bytes_insert_write', 'total bytes inserted on write path'),
-    BlockCacheStat('block_cache_bytes_update', 'cached bytes updated'),
-    BlockCacheStat('block_cache_cold_not_cached', 'cold collection pages not added to the disaggregated victim cache during eviction'),
-    BlockCacheStat('block_cache_eviction_passes', 'number of eviction passes'),
-    BlockCacheStat('block_cache_hits', 'number of hits'),
-    BlockCacheStat('block_cache_lookups', 'lookups'),
-    BlockCacheStat('block_cache_misses', 'number of misses'),
-    BlockCacheStat('block_cache_not_evicted_overhead', 'number of blocks not evicted due to overhead'),
-    BlockCacheStat('block_cache_put_failures', 'failed page inserts into the disaggregated victim cache'),
-    BlockCacheStat('block_cache_put_time', 'time spent adding pages to the disaggregated victim cache (usecs)'),
-    BlockCacheStat('block_cache_put_time_max', 'maximum time spent adding a single page to the disaggregated victim cache, reset per checkpoint (usecs)', 'no_clear,no_scale'),
-    BlockCacheStat('block_cache_puts', 'pages added to the disaggregated victim cache'),
-
-    ##########################################
     # Block manager statistics
     ##########################################
     BlockStat('block_byte_map_read', 'mapped bytes read', 'size'),
@@ -299,7 +275,9 @@ conn_stats = [
     BlockStat('block_byte_write_saved_delta_intl', 'bytes saved from being written when using internal page deltas', 'size'),
     BlockStat('block_byte_write_saved_delta_leaf', 'bytes saved from being written when using leaf page deltas', 'size'),
     BlockStat('block_byte_write_syscall', 'bytes written via system call API', 'size'),
-    BlockStat('block_first_srch_walk_time', 'time spent(usecs) on the most recent linear walk of extents during first-fit allocation', 'no_clear,no_scale'),
+    BlockStat('block_first_srch_buckets', 'first-fit allocation size buckets scanned'),
+    BlockStat('block_first_srch_searches', 'first-fit allocation searches'),
+    BlockStat('block_first_srch_walk_time', 'time spent(usecs) on the most recent search of available extents during first-fit allocation', 'no_clear,no_scale'),
     BlockStat('block_map_read', 'mapped blocks read'),
     BlockStat('block_preload', 'blocks pre-loaded'),
     BlockStat('block_read', 'blocks read'),
@@ -328,7 +306,7 @@ conn_stats = [
     CacheStat('cache_bytes_leaf', 'tracked bytes belonging to leaf pages in the cache', 'no_clear,no_scale,size'),
     CacheStat('cache_bytes_leaf_ingest', 'tracked bytes belonging to leaf pages in the cache from the ingest btrees', 'no_clear,no_scale,size'),
     CacheStat('cache_bytes_leaf_stable', 'tracked bytes belonging to leaf pages in the cache from the stable btrees', 'no_clear,no_scale,size'),
-    CacheStat('cache_bytes_max', 'maximum bytes configured', 'no_clear,no_scale,size'),
+    CacheStat('cache_bytes_max', 'maximum bytes configured', 'no_clear,no_scale,size', otel_type='otel_gauge'),
     CacheStat('cache_bytes_other', 'bytes not belonging to page images in the cache', 'no_clear,no_scale,size'),
     CacheStat('cache_bytes_updates', 'bytes allocated for updates', 'no_clear,no_scale,size'),
     CacheStat('cache_bytes_updates_ingest', 'bytes allocated for updates from the ingest btrees', 'no_clear,no_scale,size'),
@@ -342,7 +320,7 @@ conn_stats = [
     CacheStat('cache_pages_dirty', 'tracked dirty pages in the cache', 'no_clear,no_scale'),
     CacheStat('cache_pages_dirty_ingest', 'tracked dirty pages in the cache from the ingest btrees', 'no_clear,no_scale'),
     CacheStat('cache_pages_dirty_stable', 'tracked dirty pages in the cache from the stable btrees', 'no_clear,no_scale'),
-    CacheStat('cache_pages_inuse', 'pages currently held in the cache', 'no_clear,no_scale'),
+    CacheStat('cache_pages_inuse', 'pages currently held in the cache', 'no_clear,no_scale', 'otel_gauge'),
     CacheStat('cache_pages_inuse_ingest', 'pages currently held in the cache from the ingest btrees', 'no_clear,no_scale'),
     CacheStat('cache_pages_inuse_leaf', 'leaf pages currently held in the cache', 'no_clear,no_scale'),
     CacheStat('cache_pages_inuse_stable', 'pages currently held in the cache from the stable btrees', 'no_clear,no_scale'),
@@ -362,6 +340,12 @@ conn_stats = [
     CacheStat('cache_top_dirty_pct', 'percentage of cache held as dirty leaf bytes by the top 32 tables', 'no_clear,no_scale'),
     CacheStat('cache_top_inuse_pct', 'percentage of cache held by the top 32 tables', 'no_clear,no_scale'),
     CacheStat('cache_top_updates_pct', 'percentage of cache held as update bytes by the top 32 tables', 'no_clear,no_scale'),
+    CacheStat('cache_trees_16mb_256mb', 'trees with at least 16MB and less than 256MB of leaf pages in the cache, as of the last sweep', 'no_clear,no_scale'),
+    CacheStat('cache_trees_1mb_16mb', 'trees with at least 1MB and less than 16MB of leaf pages in the cache, as of the last sweep', 'no_clear,no_scale'),
+    CacheStat('cache_trees_dirty_leaf', 'trees with dirty leaf pages in the cache, as of the last sweep', 'no_clear,no_scale'),
+    CacheStat('cache_trees_ge_256mb', 'trees with at least 256MB of leaf pages in the cache, as of the last sweep', 'no_clear,no_scale'),
+    CacheStat('cache_trees_lt_1mb', 'trees with less than 1MB of leaf pages in the cache, as of the last sweep', 'no_clear,no_scale'),
+    CacheStat('cache_trees_no_leaf', 'trees with no leaf pages in the cache, as of the last sweep', 'no_clear,no_scale'),
     CacheStat('cache_truncate_txn_uncommitted_bytes', 'pages dirtied by fast-truncate in uncommitted txn - bytes', 'no_clear,no_scale,size'),
     CacheStat('cache_updates_txn_uncommitted_bytes', 'updates in uncommitted txn - bytes', 'no_clear,no_scale,size'),
     CacheStat('cache_updates_txn_uncommitted_count', 'updates in uncommitted txn - count', 'no_clear,no_scale,size'),
@@ -373,20 +357,21 @@ conn_stats = [
     ##########################################
     # Eviction statistics
     ##########################################
-    EvictStat('eviction_active_workers', 'eviction worker thread active', 'no_clear'),
+    EvictStat('eviction_active_workers', 'eviction worker thread active', 'no_clear', otel_type='otel_gauge'),
     EvictStat('eviction_aggressive_set', 'eviction currently operating in aggressive mode', 'no_clear,no_scale'),
-    EvictStat('eviction_app_attempt', 'page evict attempts by application threads'),
+    EvictStat('eviction_app_assist_interrupted', 'application requested app-assisted eviction interruption'),
+    EvictStat('eviction_app_attempt', 'page evict attempts by application threads', otel_type='otel_counter'),
     EvictStat('eviction_app_bounded_wait_exceeded', 'application eviction assists stopped when the bounded wait was exhausted'),
     EvictStat('eviction_app_dirty_attempt', 'modified page evict attempts by application threads'),
     EvictStat('eviction_app_dirty_fail', 'modified page evict failures by application threads'),
-    EvictStat('eviction_app_fail', 'page evict failures by application threads'),
+    EvictStat('eviction_app_fail', 'page evict failures by application threads', otel_type='otel_counter'),
     EvictStat('eviction_app_time', 'application thread time evicting (usecs)'),
     EvictStat('eviction_ckpt_snapshot_declined', 'evictions that found no snapshot published by the running checkpoint'),
     EvictStat('eviction_clear_ordinary', 'pages removed from the ordinary queue to be queued for urgent eviction'),
     EvictStat('eviction_consider_prefetch', 'pages considered for eviction that were brought in by pre-fetch', 'no_clear,no_scale'),
     EvictStat('eviction_dhandle_complete_walk', 'eviction server completed walks of all dhandles', 'no_clear,no_scale'),
     EvictStat('eviction_disagg_publish_cleared', 'disaggregated tables the eviction server published'),
-    EvictStat('eviction_empty_score', 'eviction empty score', 'no_clear,no_scale'),
+    EvictStat('eviction_empty_score', 'eviction empty score', 'no_clear,no_scale', otel_type='otel_gauge'),
     EvictStat('eviction_fail', 'pages selected for eviction unable to be evicted'),
     EvictStat('eviction_fail_active_children_on_an_internal_page', 'pages selected for eviction unable to be evicted because of active children on an internal page'),
     EvictStat('eviction_fail_checkpoint_no_ts', 'pages selected for eviction unable to be evicted because of race between checkpoint and updates without timestamps'),
@@ -404,13 +389,13 @@ conn_stats = [
     EvictStat('eviction_force_ingest_success', 'forced eviction - pages evicted belonging to ingest btrees count'),
     EvictStat('eviction_force_long_update_list', 'forced eviction - pages selected because of a large number of updates to a single item'),
     EvictStat('eviction_force_no_retry', 'forced eviction - do not retry count to evict pages selected to evict during reconciliation'),
-    EvictStat('eviction_get_ref_empty', 'eviction calls to get a page found queue empty'),
+    EvictStat('eviction_get_ref_empty', 'eviction calls to get a page found queue empty', otel_type='otel_counter'),
     EvictStat('eviction_get_ref_empty2', 'eviction calls to get a page found queue empty after locking'),
     EvictStat('eviction_ingest_success', 'ingest pages evicted'),
     EvictStat('eviction_internal_pages_already_queued', 'internal pages seen by eviction walk that are already queued'),
     EvictStat('eviction_internal_pages_queued', 'internal pages queued for eviction'),
     EvictStat('eviction_internal_pages_seen', 'internal pages seen by eviction walk'),
-    EvictStat('eviction_interupted_by_app', 'application requested eviction interrupt'),
+    EvictStat('eviction_interrupted_by_app', 'application requested eviction interrupt'),
     EvictStat('eviction_maximum_attempts_to_evict_page', 'maximum number of times a page tried to be evicted', 'no_clear,no_scale,size'),
     EvictStat('eviction_maximum_attempts_to_queue_page', 'maximum number of times a page tried to be added to eviction queue but fail', 'no_clear,no_scale,size'),
     EvictStat('eviction_maximum_clean_page_size_per_checkpoint', 'maximum clean page size seen at eviction per checkpoint', 'no_clear,no_scale,size'),
@@ -422,6 +407,7 @@ conn_stats = [
     EvictStat('eviction_maximum_updates_page_size_per_checkpoint', 'maximum updates page size seen at eviction per checkpoint', 'no_clear,no_scale,size'),
     EvictStat('eviction_maximum_visited_gen_gap', 'maximum gap between visited page and connection evict pass generation seen at eviction', 'no_clear,no_scale,size'),
     EvictStat('eviction_maximum_visited_gen_gap_per_checkpoint', 'maximum gap between visited page and connection evict pass generation seen at eviction per checkpoint', 'no_clear,no_scale,size'),
+    EvictStat('eviction_page_locked_interrupted', 'application requested page acquisition interruption'),
     EvictStat('eviction_pages_already_queued', 'pages seen by eviction walk that are already queued'),
     EvictStat('eviction_pages_in_parallel_with_checkpoint', 'pages evicted in parallel with checkpoint'),
     EvictStat('eviction_pages_ordinary_queued', 'pages queued for eviction'),
@@ -433,13 +419,24 @@ conn_stats = [
     EvictStat('eviction_queue_empty', 'eviction server candidate queue empty when topping up'),
     EvictStat('eviction_queue_not_empty', 'eviction server candidate queue not empty when topping up'),
     EvictStat('eviction_reentry_hs_eviction_milliseconds', 'total milliseconds spent inside reentrant history store evictions in a reconciliation', 'no_clear,no_scale,size'),
+    EvictStat('eviction_refill_waiters', 'threads waiting for candidates, summed over eviction server refills'),
     EvictStat('eviction_restored_pos', 'eviction walk restored position'),
     EvictStat('eviction_restored_pos_differ', 'eviction walk restored position differs from the saved one'),
     EvictStat('eviction_root_pages_skipped', 'eviction server skipped the root pages'),
     EvictStat('eviction_server_evict_attempt', 'evict page attempts by eviction server'),
     EvictStat('eviction_server_evict_fail', 'evict page failures by eviction server'),
+    EvictStat('eviction_server_oldest_id_time', 'eviction server time updating the pinned timestamp and oldest transaction ID (usecs)'),
+    EvictStat('eviction_server_pages_queued_ahead_of_checkpoint', 'eviction server queued pages with updates above the checkpoint timestamp for the running checkpoint to adopt'),
+    EvictStat('eviction_server_pass_time', 'eviction server time in eviction passes, including backoff waits and server-driven eviction (usecs)'),
     EvictStat('eviction_server_push_pages_failed_when_flaging', 'eviction server push pages to queue failed because of racing with setting flag'),
     # Note eviction_server_evict_attempt - eviction_server_evict_fail = evict page successes by eviction server.
+    EvictStat('eviction_server_refill_end_filled', 'eviction server refills that ended with the queue filled'),
+    EvictStat('eviction_server_refill_end_interrupted', 'eviction server refills that ended because a handle operation interrupted the walk'),
+    EvictStat('eviction_server_refill_end_lap_complete', 'eviction server refills that ended after visiting every handle'),
+    EvictStat('eviction_server_refill_end_shutdown', 'eviction server refills that ended for shutdown or cache pool reconfiguration'),
+    EvictStat('eviction_server_refill_handle_lock_time', 'eviction server time waiting for the handle list lock during queue refills (usecs)'),
+    EvictStat('eviction_server_refill_time', 'eviction server time refilling eviction queues (usecs)'),
+    EvictStat('eviction_server_refill_tree_walk_time', 'eviction server time walking trees during queue refills (usecs)'),
     EvictStat('eviction_server_skip_checkpointing_trees', 'eviction server skips trees that are being checkpointed'),
     EvictStat('eviction_server_skip_dirty_pages_during_checkpoint', 'eviction server skips dirty pages during a running checkpoint'),
     EvictStat('eviction_server_skip_disagg_trees_checkpointed', 'eviction server skips disaggregated trees already visited by the ongoing checkpoint'),
@@ -459,17 +456,20 @@ conn_stats = [
     EvictStat('eviction_server_skip_stale_disagg_pages', 'eviction server skips pages on an outdated disaggregated read-only btree that a reader still has open'),
     EvictStat('eviction_server_skip_trees_eviction_disabled', 'eviction server skips trees that disable eviction'),
     EvictStat('eviction_server_skip_trees_not_useful_before', 'eviction server skips trees that were not useful before'),
-    EvictStat('eviction_server_skip_trees_read_only', 'eviction server skips checkpointed stable btrees on followers when not looking for clean pages'),
+    EvictStat('eviction_server_skip_trees_read_only', 'eviction server skips btrees that are read-only when looking only for dirty or update pages and the btree holds none'),
     EvictStat('eviction_server_skip_trees_stick_in_cache', 'eviction server skips trees that are configured to stick in cache'),
     EvictStat('eviction_server_skip_trees_too_many_active_walks', 'eviction server skips trees because there are too many active walks'),
     EvictStat('eviction_server_skip_trees_walk_complete', 'eviction server skips resuming trees whose walk already traversed the whole tree'),
     EvictStat('eviction_server_skip_unwanted_pages', 'eviction server skips pages that we do not want to evict'),
     EvictStat('eviction_server_skip_unwanted_tree', 'eviction server skips tree that we do not want to evict'),
+    EvictStat('eviction_server_skip_unwanted_tree_early', 'eviction server skips tree that we do not want to evict before releasing the handle list lock'),
     EvictStat('eviction_server_slept', 'eviction server slept, because we did not make progress with eviction'),
+    EvictStat('eviction_server_slept_time', 'eviction server time sleeping because eviction made no progress (usecs)'),
     EvictStat('eviction_server_walk_dominating_cache', 'eviction server walks trees within their walk period because they dominate the cache'),
     EvictStat('eviction_server_walk_dominating_cache_unproductive', 'eviction server walks trees within their walk period because they dominate the cache but queues no pages'),
+    EvictStat('eviction_server_walk_one_page_target_unproductive', 'eviction server walks trees that queue no pages for a one-page target'),
     EvictStat('eviction_slow', 'eviction server unable to reach eviction goal'),
-    EvictStat('eviction_stable_state_workers', 'eviction worker thread stable number', 'no_clear'),
+    EvictStat('eviction_stable_state_workers', 'eviction worker thread stable number', 'no_clear', otel_type='otel_gauge'),
     EvictStat('eviction_state', 'eviction state', 'no_clear,no_scale'),
     EvictStat('eviction_target_strategy_clean', 'eviction walk target strategy clean pages'),
     EvictStat('eviction_target_strategy_dirty', 'eviction walk target strategy dirty pages'),
@@ -496,8 +496,8 @@ conn_stats = [
     EvictStat('eviction_walks_gave_up_ratio', 'eviction walks gave up because they saw too many pages and found too few candidates'),
     EvictStat('eviction_walks_started', 'files with new eviction walks started'),
     EvictStat('eviction_walks_stopped', 'eviction walks gave up because they restarted their walk twice'),
-    EvictStat('eviction_worker_evict_attempt', 'evict page attempts by eviction worker threads'),
-    EvictStat('eviction_worker_evict_fail', 'evict page failures by eviction worker threads'),
+    EvictStat('eviction_worker_evict_attempt', 'evict page attempts by eviction worker threads', otel_type='otel_counter'),
+    EvictStat('eviction_worker_evict_fail', 'evict page failures by eviction worker threads', otel_type='otel_counter'),
     EvictStat('eviction_worker_lock_wait_time', 'time eviction worker threads spend waiting for locks (usecs)'),
     # Note eviction_worker_evict_attempt - eviction_worker_evict_fail = evict page successes by eviction worker threads.
 
@@ -533,6 +533,7 @@ conn_stats = [
     # Checkpoint statistics
     ##########################################
     CheckpointStat('checkpoint_disagg_metadata_apply', 'metadata operations applied during disaggregated checkpoint', 'no_clear,no_scale'),
+    CheckpointStat('checkpoint_disagg_metadata_drain_time', 'shared metadata queue drain most recent time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_disagg_metadata_unstable', 'metadata operations skipped during disaggregated checkpoint because they were not stable', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_fsync_post', 'fsync calls after allocating the transaction ID'),
     CheckpointStat('checkpoint_fsync_post_duration', 'fsync duration after allocating the transaction ID (usecs)', 'no_clear,no_scale'),
@@ -544,25 +545,25 @@ conn_stats = [
     CheckpointStat('checkpoint_handle_duration', 'most recent duration for gathering all handles (usecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_handle_lock_duration', 'most recent duration for locking the handles (usecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_handle_locked', 'most recent handles metadata locked'),
-    CheckpointStat('checkpoint_handle_meta_check_duration', 'most recent duration for handles metadata checked (usecs)', 'no_clear,no_scale'),
-    CheckpointStat('checkpoint_handle_meta_checked', 'most recent handles metadata checked'),
     CheckpointStat('checkpoint_handle_skip_duration', 'most recent duration for gathering skipped handles (usecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_handle_skipped', 'most recent handles skipped'),
     CheckpointStat('checkpoint_handle_walked', 'most recent handles walked'),
     CheckpointStat('checkpoint_hs_pages_reconciled', 'number of history store pages reconciled'),
+    CheckpointStat('checkpoint_hs_pages_skipped_new_dirty', 'number of history store pages skipped because they were first dirtied after the history store pass started'),
     CheckpointStat('checkpoint_pages_reconciled', 'number of pages reconciled'),
     CheckpointStat('checkpoint_pages_reconciled_bytes', 'number of bytes reconciled'),
     CheckpointStat('checkpoint_pages_reconciliation_skipped_evict_snapshot', 'number of pages whose reconciliation was skipped because eviction already reconciled them under the checkpoint snapshot'),
     CheckpointStat('checkpoint_pages_visited_internal', 'number of internal pages visited'),
     CheckpointStat('checkpoint_pages_visited_leaf', 'number of leaf pages visited'),
     CheckpointStat('checkpoint_parallel_pages_reconciled', 'number of pages reconciled by checkpoint parallel worker threads'),
+    CheckpointStat('checkpoint_parallel_wait_time', 'time the checkpoint thread spent waiting for parallel reconciliation workers (usecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_prep_max', 'prepare max time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_prep_min', 'prepare min time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_prep_recent', 'prepare most recent time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_prep_running', 'prepare currently running', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_prep_total', 'prepare total time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_presync', 'number of handles visited after writes complete'),
-    CheckpointStat('checkpoint_rec_blkcache_write', 'total time (msecs) writing pages to stable storage during checkpoint reconciliation'),
+    CheckpointStat('checkpoint_rec_stable_write', 'total time (msecs) writing pages to stable storage during checkpoint reconciliation'),
     CheckpointStat('checkpoint_scrub_max', 'scrub max time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_scrub_min', 'scrub min time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_scrub_recent', 'scrub most recent time (msecs)', 'no_clear,no_scale'),
@@ -570,15 +571,20 @@ conn_stats = [
     CheckpointStat('checkpoint_scrub_total', 'scrub total time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_skipped', 'checkpoints skipped because database was clean'),
     CheckpointStat('checkpoint_state', 'progress state', 'no_clear,no_scale'),
+    CheckpointStat('checkpoint_stepdown_time_max', 'step down checkpoint max time (msecs)', 'no_clear,no_scale'),
+    CheckpointStat('checkpoint_stepdown_time_min', 'step down checkpoint min time (msecs)', 'no_clear,no_scale'),
+    CheckpointStat('checkpoint_stepdown_time_recent', 'step down checkpoint most recent time (msecs)', 'no_clear,no_scale'),
+    CheckpointStat('checkpoint_stepdown_time_total', 'step down checkpoint total time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_stop_stress_active', 'stop timing stress active', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_sync', 'number of files synced'),
     CheckpointStat('checkpoint_sync_rec_pct', 'the percentage of checkpoint sync time spent in reconciliation across all threads', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_time_max', 'max time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_time_min', 'min time (msecs)', 'no_clear,no_scale'),
-    CheckpointStat('checkpoint_time_recent', 'most recent time (msecs)', 'no_clear,no_scale'),
+    CheckpointStat('checkpoint_time_recent', 'most recent time (msecs)', 'no_clear,no_scale', otel_type='otel_gauge'),
     CheckpointStat('checkpoint_time_total', 'total time (msecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoint_tree_duration', 'time spent on per-tree checkpoint work (usecs)'),
     CheckpointStat('checkpoint_wait_reduce_dirty', 'wait cycles while cache dirty level is decreasing'),
+    CheckpointStat('checkpoint_walk_time', 'time the checkpoint thread spent walking trees during checkpoint (usecs)', 'no_clear,no_scale'),
     CheckpointStat('checkpoints_api', 'number of checkpoints started by api'),
     CheckpointStat('checkpoints_compact', 'number of checkpoints started by compaction'),
     CheckpointStat('checkpoints_total_failed', 'total failed number of checkpoints'),
@@ -591,13 +597,17 @@ conn_stats = [
     CursorStat('cursor_cache', 'cursor close calls that result in cache'),
     CursorStat('cursor_cached_count', 'cached cursor count', 'no_clear,no_scale'),
     CursorStat('cursor_create', 'cursor create calls'),
-    CursorStat('cursor_insert', 'cursor insert calls'),
+    CursorStat('cursor_insert', 'insert calls', '', 'otel_counter'),
     CursorStat('cursor_insert_bulk', 'cursor bulk loaded cursor insert calls'),
     CursorStat('cursor_insert_bytes', 'cursor insert key and value bytes', 'size'),
     CursorStat('cursor_modify', 'cursor modify calls'),
     CursorStat('cursor_modify_bytes', 'cursor modify key and value bytes affected', 'size'),
     CursorStat('cursor_modify_bytes_touch', 'cursor modify value bytes modified', 'size'),
     CursorStat('cursor_next', 'cursor next calls'),
+    CursorStat('cursor_next_raw_kv_batch', 'cursor next raw key value batch calls'),
+    CursorStat('cursor_next_raw_kv_batch_allocations', 'number of memory allocations performed in service of cursor next raw key value batch'),
+    CursorStat('cursor_next_raw_kv_batch_requested', 'number of results requested by callers of cursor next raw key value batch'),
+    CursorStat('cursor_next_raw_kv_batch_result', 'number of results returned by cursor next raw key value batch'),
     CursorStat('cursor_prev', 'cursor prev calls'),
     CursorStat('cursor_remove', 'cursor remove calls'),
     CursorStat('cursor_remove_bytes', 'cursor remove key bytes removed', 'size'),
@@ -613,6 +623,7 @@ conn_stats = [
     CursorStat('cursor_update', 'cursor update calls'),
     CursorStat('cursor_update_bytes', 'cursor update key and value bytes', 'size'),
     CursorStat('cursor_update_bytes_changed', 'cursor update value size change', 'size'),
+    CursorStat('cursor_write_exceeds_disagg_page_limit', 'cursor writes rejected for exceeding the maximum disaggregated page size'),
 
     ##########################################
     # Cursor sweep
@@ -633,6 +644,8 @@ conn_stats = [
     DisaggStat('disagg_checkpoint_binary_version',
         'checkpoint metadata version this binary writes', 'no_clear,no_scale'),
     DisaggStat('disagg_checkpoint_defer', 'checkpoint pick-ups deferred for active transaction snapshots'),
+    DisaggStat('disagg_checkpoint_defer_adopt_wait',
+        'time the most recently adopted checkpoint spent deferred, zero if adopted on delivery (msecs)', 'no_clear,no_scale'),
     DisaggStat('disagg_checkpoint_delivered_lsn', 'most recently delivered checkpoint metadata LSN', 'no_clear,no_scale'),
     DisaggStat('disagg_checkpoint_meta_lsn', 'most recently adopted checkpoint metadata LSN', 'no_clear,no_scale'),
     DisaggStat('disagg_checkpoint_storage_compatible_version',
@@ -643,17 +656,27 @@ conn_stats = [
         'no_clear,no_scale'),
     DisaggStat('disagg_conn_reconfig', 'connection reconfiguration'),
     DisaggStat('disagg_database_size', 'database size', 'size'),
+    DisaggStat('disagg_drop_refused_unpublished_data', 'drops refused because the table holds unpublished data'),
+    DisaggStat('disagg_ingest_create_on_open', 'ingest tables created on first open'),
+    DisaggStat('disagg_ingest_create_on_open_time', 'time spent creating ingest tables on first open (usecs)'),
     DisaggStat('disagg_ingest_stable_tombstone_stripped', 'ingest-to-stable tombstone escape bytes stripped'),
     DisaggStat('disagg_pick_up_checkpoint_time', 'pick up checkpoint most recent time (msecs)'),
     DisaggStat('disagg_pick_up_checkpoint_time_startup', 'pick up checkpoint time at startup (msecs)'),
     DisaggStat('disagg_pick_up_file_meta_inserted', 'new file metadata entries inserted during checkpoint pick-up'),
     DisaggStat('disagg_pick_up_file_meta_updated', 'existing file metadata entries updated during checkpoint pick-up'),
     DisaggStat('disagg_role_leader', 'role leader'),
+    DisaggStat('disagg_schema_awaiting_checkpoint', 'schema operations currently awaiting a checkpoint', 'no_clear,no_scale', 'otel_gauge'),
+    DisaggStat('disagg_schema_awaiting_checkpoint_oldest', 'oldest schema operation currently awaiting a checkpoint, age since publish (secs)', 'no_clear,no_scale', 'otel_gauge'),
+    DisaggStat('disagg_schema_awaiting_publish', 'schema operations currently awaiting publish', 'no_clear,no_scale', 'otel_gauge'),
+    DisaggStat('disagg_schema_awaiting_publish_oldest', 'oldest schema operation currently awaiting publish, age (secs)', 'no_clear,no_scale', 'otel_gauge'),
+    DisaggStat('disagg_schema_canceled', 'unpublished schema operations canceled by a drop'),
     DisaggStat('disagg_snapshot_rebuild', 'snapshots rebuilt after racing a checkpoint pick-up or role change'),
     # FIXME-WT-18206: remove the mode statistic along with the legacy escaped-stable support.
     DisaggStat('disagg_stable_tombstone_encoding',
         'stable tombstone encoding mode: 0 not yet determined, 1 legacy escaped, 2 unescaped',
         'no_clear,no_scale'),
+    DisaggStat('disagg_step_down_attempted', 'step downs attempted'),
+    DisaggStat('disagg_step_down_completed', 'step downs completed'),
     DisaggStat('disagg_step_down_in_progress', 'step down in progress', 'no_clear,no_scale'),
     DisaggStat('disagg_step_down_time', 'step down most recent time (msecs)'),
     DisaggStat('disagg_step_down_window_creates', 'tables created without a stable constituent while the step-down timestamp is set'),
@@ -663,11 +686,18 @@ conn_stats = [
     DisaggStat('disagg_step_up_deferred_pickup_retry_time', 'step up deferred checkpoint pickup retry most recent time (msecs)'),
     DisaggStat('disagg_step_up_in_progress', 'step up in progress', 'no_clear,no_scale'),
     DisaggStat('disagg_step_up_ingest_drain_bytes', 'step up ingest table drain bytes moved to stable tables'),
+    DisaggStat('disagg_step_up_ingest_drain_orphan_remove', 'step up ingest table drain keys with orphan removes skipped', otel_type='otel_counter'),
     DisaggStat('disagg_step_up_ingest_drain_time', 'step up ingest table drain most recent time (msecs)'),
     DisaggStat('disagg_step_up_ingest_tables_drained', 'step up ingest tables drained'),
     DisaggStat('disagg_step_up_missing_stable_create_time', 'step up missing stable table create most recent time (msecs)'),
     DisaggStat('disagg_step_up_missing_stable_tables_created', 'step up missing stable tables created'),
     DisaggStat('disagg_step_up_time', 'step up most recent time (msecs)'),
+    DisaggStat('disagg_victim_cache_app_thread_put_time', 'time application threads spent adding pages to the victim cache (usecs)'),
+    DisaggStat('disagg_victim_cache_app_thread_puts', 'pages added to the victim cache by application threads'),
+    DisaggStat('disagg_victim_cache_put_failures', 'failed page inserts into the victim cache'),
+    DisaggStat('disagg_victim_cache_put_time', 'time spent adding pages to the victim cache (usecs)'),
+    DisaggStat('disagg_victim_cache_put_time_max', 'maximum time spent adding a single page to the victim cache, reset per checkpoint (usecs)', 'no_clear,no_scale'),
+    DisaggStat('disagg_victim_cache_puts', 'pages added to the victim cache'),
 
     ##########################################
     # Dhandle statistics
@@ -675,7 +705,7 @@ conn_stats = [
     DhandleStat('dh_conn_handle_btree_count', 'btree connection data handles currently active', 'no_clear,no_scale'),
     DhandleStat('dh_conn_handle_checkpoint_count', 'checkpoint connection data handles currently active', 'no_clear,no_scale'),
     # dh_conn_handle_count = The sum of dh_conn_handle_{btree,table}_count.
-    DhandleStat('dh_conn_handle_count', 'connection data handles currently active', 'no_clear,no_scale'),
+    DhandleStat('dh_conn_handle_count', 'connection data handles currently active', 'no_clear,no_scale', otel_type='otel_gauge'),
     DhandleStat('dh_conn_handle_layered_count', 'Layered connection data handles currently active', 'no_clear,no_scale'),
     DhandleStat('dh_conn_handle_size', 'connection data handle size', 'no_clear,no_scale,size'),
     DhandleStat('dh_conn_handle_table_count', 'Table connection data handles currently active', 'no_clear,no_scale'),
@@ -684,6 +714,7 @@ conn_stats = [
     # dh_sweep_dead_close formerly called dh_sweep_close.
     DhandleStat('dh_sweep_dead_close', 'connection sweep dead dhandles closed'),
     DhandleStat('dh_sweep_expired_close', 'connection sweep expired dhandles closed'),
+    DhandleStat('dh_sweep_ingest_close', 'connection sweep ingest dhandles closed after checkpoint coverage'),
     # Note dh_sweep_total_close = dh_sweep_dead_close + dh_sweep_expired_close
     DhandleStat('dh_sweep_ref', 'connection sweep candidate became referenced'),
     DhandleStat('dh_sweep_remove', 'connection sweep dhandles removed from hash list'),
@@ -696,10 +727,6 @@ conn_stats = [
     ##########################################
     LayeredStat('layered_table_manager_checkpoints_disagg_pick_up_follower', 'number of checkpoints picked up by a follower'),
     LayeredStat('layered_table_manager_tables', 'the number of tables the layered table manager has open'),
-    LayeredStat('layered_truncate_list_gc_entries_removed', 'the number of truncate list entries removed by garbage collection'),
-    LayeredStat('layered_truncate_list_gc_runs', 'the number of times truncate list garbage collection ran with a valid prune timestamp'),
-    LayeredStat('layered_truncate_list_search_calls', 'the number of times the truncate list was searched'),
-    LayeredStat('layered_truncate_list_search_entries_walked', 'the number of truncate list entries walked during search'),
 
     ##########################################
     # Live Restore statistics
@@ -750,6 +777,10 @@ conn_stats = [
     LockStat('lock_table_wait_application', 'table lock application thread time waiting for the table lock (usecs)'),
     LockStat('lock_table_wait_internal', 'table lock internal thread time waiting for the table lock (usecs)'),
     LockStat('lock_table_write_count', 'table write lock acquisitions'),
+    LockStat('lock_truncate_list_read_count', 'truncate list read lock acquisitions'),
+    LockStat('lock_truncate_list_wait_application', 'truncate list lock application thread wait time (usecs)'),
+    LockStat('lock_truncate_list_wait_internal', 'truncate list lock internal thread wait time (usecs)'),
+    LockStat('lock_truncate_list_write_count', 'truncate list write lock acquisitions'),
     LockStat('lock_txn_global_read_count', 'txn global read lock acquisitions'),
     LockStat('lock_txn_global_wait_application', 'txn global lock application thread time waiting (usecs)'),
     LockStat('lock_txn_global_wait_internal', 'txn global lock internal thread time waiting (usecs)'),
@@ -846,16 +877,16 @@ conn_stats = [
     PerfHistStat('perf_hist_disaggbmwrite_latency_lt5000', 'disagg block manager write latency histogram (bucket 6) - 2500-4999us'),
     PerfHistStat('perf_hist_disaggbmwrite_latency_lt10000', 'disagg block manager write latency histogram (bucket 7) - 5000-9999us'),
     PerfHistStat('perf_hist_disaggbmwrite_latency_total_usecs', 'disagg block manager write latency histogram total (usecs)'),
-    PerfHistStat('perf_hist_fsread_latency_gt1000', 'file system read latency histogram (bucket 9) - 1000ms+'),
-    PerfHistStat('perf_hist_fsread_latency_lt2', 'file system read latency histogram (bucket 1) - 0-1ms'),
-    PerfHistStat('perf_hist_fsread_latency_lt5', 'file system read latency histogram (bucket 2) - 2-4ms'),
-    PerfHistStat('perf_hist_fsread_latency_lt10', 'file system read latency histogram (bucket 3) - 5-9ms'),
-    PerfHistStat('perf_hist_fsread_latency_lt50', 'file system read latency histogram (bucket 4) - 10-49ms'),
-    PerfHistStat('perf_hist_fsread_latency_lt100', 'file system read latency histogram (bucket 5) - 50-99ms'),
-    PerfHistStat('perf_hist_fsread_latency_lt250', 'file system read latency histogram (bucket 6) - 100-249ms'),
-    PerfHistStat('perf_hist_fsread_latency_lt500', 'file system read latency histogram (bucket 7) - 250-499ms'),
-    PerfHistStat('perf_hist_fsread_latency_lt1000', 'file system read latency histogram (bucket 8) - 500-999ms'),
-    PerfHistStat('perf_hist_fsread_latency_total_msecs', 'file system read latency histogram total (msecs)'),
+    PerfHistStat('perf_hist_fsread_latency_gt1000', 'file system read latency histogram (bucket 9) - 1000ms+', '', 'otel_histogram'),
+    PerfHistStat('perf_hist_fsread_latency_lt2', 'file system read latency histogram (bucket 1) - 0-1ms', '', 'otel_histogram'),
+    PerfHistStat('perf_hist_fsread_latency_lt5', 'file system read latency histogram (bucket 2) - 2-4ms', '', 'otel_histogram'),
+    PerfHistStat('perf_hist_fsread_latency_lt10', 'file system read latency histogram (bucket 3) - 5-9ms', '', 'otel_histogram'),
+    PerfHistStat('perf_hist_fsread_latency_lt50', 'file system read latency histogram (bucket 4) - 10-49ms', '', 'otel_histogram'),
+    PerfHistStat('perf_hist_fsread_latency_lt100', 'file system read latency histogram (bucket 5) - 50-99ms', '', 'otel_histogram'),
+    PerfHistStat('perf_hist_fsread_latency_lt250', 'file system read latency histogram (bucket 6) - 100-249ms', '', 'otel_histogram'),
+    PerfHistStat('perf_hist_fsread_latency_lt500', 'file system read latency histogram (bucket 7) - 250-499ms', '', 'otel_histogram'),
+    PerfHistStat('perf_hist_fsread_latency_lt1000', 'file system read latency histogram (bucket 8) - 500-999ms', '', 'otel_histogram'),
+    PerfHistStat('perf_hist_fsread_latency_total_msecs', 'file system read latency histogram total (msecs)', '', 'otel_histogram'),
     PerfHistStat('perf_hist_fswrite_latency_gt1000', 'file system write latency histogram (bucket 9) - 1000ms+'),
     PerfHistStat('perf_hist_fswrite_latency_lt2', 'file system write latency histogram (bucket 1) - 0-1ms'),
     PerfHistStat('perf_hist_fswrite_latency_lt5', 'file system write latency histogram (bucket 2) - 2-4ms'),
@@ -961,6 +992,8 @@ conn_stats = [
     SessionOpStat('session_table_create_import_repair', 'table create with import repair calls', 'no_clear,no_scale'),
     SessionOpStat('session_table_create_import_success', 'table create with import successful calls', 'no_clear,no_scale'),
     SessionOpStat('session_table_create_success', 'table create successful calls', 'no_clear,no_scale'),
+    SessionOpStat('session_table_drop_deferred', 'table drop deferred operations pending', 'no_clear,no_scale'),
+    SessionOpStat('session_table_drop_deferred_applied', 'table drop deferred operations applied', 'no_clear,no_scale'),
     SessionOpStat('session_table_drop_fail', 'table drop failed calls', 'no_clear,no_scale'),
     SessionOpStat('session_table_drop_success', 'table drop successful calls', 'no_clear,no_scale'),
     SessionOpStat('session_table_publish_fail', 'table publish failed calls', 'no_clear,no_scale'),
@@ -987,10 +1020,12 @@ conn_stats = [
     TxnStat('txn_commit', 'transactions committed'),
     TxnStat('txn_global_checkpoint_timestamp', 'transaction global checkpoint timestamp', 'no_clear,no_scale'),
     TxnStat('txn_global_durable_timestamp', 'transaction global durable timestamp', 'no_clear,no_scale'),
+    TxnStat('txn_global_last_checkpoint_schema_epoch', 'transaction global last checkpoint disaggregated schema epoch', 'no_clear,no_scale'),
     TxnStat('txn_global_last_running_timestamp', 'transaction global last running timestamp', 'no_clear,no_scale'),
     TxnStat('txn_global_newest_timestamp', 'transaction global newest timestamp', 'no_clear,no_scale'),
     TxnStat('txn_global_oldest_timestamp', 'transaction global oldest timestamp', 'no_clear,no_scale'),
     TxnStat('txn_global_pinned_timestamp', 'transaction global pinned timestamp', 'no_clear,no_scale'),
+    TxnStat('txn_global_stable_schema_epoch', 'transaction global stable disaggregated schema epoch', 'no_clear,no_scale'),
     TxnStat('txn_global_stable_timestamp', 'transaction global stable timestamp', 'no_clear,no_scale'),
     TxnStat('txn_global_version_cursor_timestamp', 'transaction global version cursor timestamp', 'no_clear,no_scale'),
     TxnStat('txn_hs_ckpt_duration', 'transaction checkpoint history store file duration (usecs)'),
@@ -1039,6 +1074,23 @@ conn_stats = [
     TxnStat('txn_timestamp_oldest_active_read', 'transaction read timestamp of the oldest active reader', 'no_clear,no_scale'),
     TxnStat('txn_truncate_dirty_cache_rollback', 'truncate operations rolled back because they pinned too much dirty cache'),
     TxnStat('txn_walk_sessions', 'transaction walk of concurrent sessions'),
+
+    ##########################################
+    # Verify statistics
+    ##########################################
+    VerifyStat('verify_block_addresses', 'block addresses verified', otel_type='otel_counter'),
+    VerifyStat('verify_btrees', 'btrees verified', otel_type='otel_counter'),
+    VerifyStat('verify_bytes', 'bytes verified', otel_type='otel_counter'),
+    VerifyStat('verify_disagg_bm_time', 'disaggregated storage block manager time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_dsk_image_time', 'disk image time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_dsk_images', 'disk images verified', otel_type='otel_counter'),
+    VerifyStat('verify_hs_keys', 'history store keys verified', otel_type='otel_counter'),
+    VerifyStat('verify_hs_time', 'history store time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_keys', 'keys verified', otel_type='otel_counter'),
+    VerifyStat('verify_overflow', 'overflow items verified', otel_type='otel_counter'),
+    VerifyStat('verify_pages', 'pages verified', otel_type='otel_counter'),
+    VerifyStat('verify_row_key_order_time', 'row key order time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_state', 'progress state', 'no_clear,no_scale', otel_type='otel_gauge'),
 
     ##########################################
     # Yield statistics
@@ -1109,10 +1161,10 @@ dsrc_stats = [
     BtreeStat('btree_maxleafkey', 'maximum leaf page key size', 'max_aggregate,no_scale,size'),
     BtreeStat('btree_maxleafpage', 'maximum leaf page size', 'max_aggregate,no_scale,size'),
     BtreeStat('btree_maxleafvalue', 'maximum leaf page value size', 'max_aggregate,no_scale,size'),
-    BtreeStat('btree_obsolete_inline_analyzed', 'pages analyzed for obsolete inline values', 'no_scale,tree_walk'),
-    BtreeStat('btree_obsolete_inline_bytes', 'obsolete inline value bytes', 'no_scale,size,tree_walk'),
-    BtreeStat('btree_obsolete_inline_bytes_mixed', 'obsolete inline value bytes on mixed pages', 'no_scale,size,tree_walk'),
-    BtreeStat('btree_obsolete_inline_pages', 'pages with obsolete inline values', 'no_scale,tree_walk'),
+    BtreeStat('btree_obsolete_ondisk_kv_analyzed', 'pages analyzed for obsolete on-disk key/value pairs', 'no_scale,tree_walk'),
+    BtreeStat('btree_obsolete_ondisk_kv_bytes', 'obsolete on-disk key/value bytes', 'no_scale,size,tree_walk'),
+    BtreeStat('btree_obsolete_ondisk_kv_bytes_mixed', 'obsolete on-disk key/value bytes on mixed pages', 'no_scale,size,tree_walk'),
+    BtreeStat('btree_obsolete_ondisk_kv_pages', 'pages with obsolete on-disk key/value pairs', 'no_scale,tree_walk'),
     BtreeStat('btree_overflow', 'overflow pages', 'no_scale,tree_walk'),
     BtreeStat('btree_row_empty_values', 'row-store empty values', 'no_scale,tree_walk'),
     BtreeStat('btree_row_internal', 'row-store internal pages', 'no_scale,tree_walk'),
@@ -1220,6 +1272,10 @@ dsrc_stats = [
     CursorStat('cursor_modify_bytes', 'modify key and value bytes affected', 'size'),
     CursorStat('cursor_modify_bytes_touch', 'modify value bytes modified', 'size'),
     CursorStat('cursor_next', 'next calls'),
+    CursorStat('cursor_next_raw_kv_batch', 'cursor next raw key value batch calls'),
+    CursorStat('cursor_next_raw_kv_batch_allocations', 'number of memory allocations performed in service of cursor next raw key value batch'),
+    CursorStat('cursor_next_raw_kv_batch_requested', 'number of results requested by callers of cursor next raw key value batch'),
+    CursorStat('cursor_next_raw_kv_batch_result', 'number of results returned by cursor next raw key value batch'),
     CursorStat('cursor_prev', 'prev calls'),
     CursorStat('cursor_remove', 'remove calls'),
     CursorStat('cursor_remove_bytes', 'remove key bytes removed', 'size'),
@@ -1234,6 +1290,7 @@ dsrc_stats = [
     CursorStat('cursor_update', 'update calls'),
     CursorStat('cursor_update_bytes', 'update key and value bytes', 'size'),
     CursorStat('cursor_update_bytes_changed', 'update value size change', 'size'),
+    CursorStat('cursor_write_exceeds_disagg_page_limit', 'writes rejected for exceeding the maximum disaggregated page size'),
 
     ##########################################
     # Reconciliation statistics
@@ -1269,13 +1326,13 @@ conn_dsrc_stats = [
     ##########################################
     # Cache and eviction statistics
     ##########################################
-    CacheStat('cache_bytes_dirty', 'tracked dirty bytes in the cache', 'no_clear,no_scale,size'),
+    CacheStat('cache_bytes_dirty', 'tracked dirty bytes in the cache', 'no_clear,no_scale,size', otel_type='otel_gauge'),
     CacheStat('cache_bytes_dirty_internal', 'tracked dirty internal page bytes in the cache', 'no_clear,no_scale,size'),
     CacheStat('cache_bytes_dirty_leaf', 'tracked dirty leaf page bytes in the cache', 'no_clear,no_scale,size'),
     CacheStat('cache_bytes_dirty_total', 'bytes dirty in the cache cumulative', 'no_clear,no_scale,size'),
-    CacheStat('cache_bytes_inuse', 'bytes currently in the cache', 'no_clear,no_scale,size'),
-    CacheStat('cache_bytes_read', 'bytes read into cache', 'size'),
-    CacheStat('cache_bytes_write', 'bytes written from cache', 'size'),
+    CacheStat('cache_bytes_inuse', 'bytes currently in the cache', 'no_clear,no_scale,size', otel_type='otel_gauge'),
+    CacheStat('cache_bytes_read', 'bytes read into cache', 'size', otel_type='otel_counter'),
+    CacheStat('cache_bytes_write', 'bytes written from cache', 'size', otel_type='otel_counter'),
     CacheStat('cache_cas_btree_max_lsn_race', 'number of times when cas update the btree max_lsn failed'),
     CacheStat('cache_evict_split_failed_lock', 'realizing in-memory split after reconciliation failed due to internal lock busy'),
     CacheStat('cache_eviction_ahead_of_last_materialized_lsn', 'pages evicted ahead of the page materialization frontier'),
@@ -1358,11 +1415,11 @@ conn_dsrc_stats = [
     CacheStat('cache_inmem_splittable', 'in-memory page passed criteria to be split'),
     CacheStat('cache_obsolete_updates_removed', 'obsolete updates removed'),
     CacheStat('cache_pages_prefetch', 'pages requested from the cache due to pre-fetch'),
-    CacheStat('cache_pages_requested', 'pages requested from the cache'),
+    CacheStat('cache_pages_requested', 'pages requested from the cache', otel_type='otel_counter'),
     CacheStat('cache_pages_requested_hs', 'pages requested from the history store'),
     CacheStat('cache_pages_requested_internal', 'pages requested from the cache internal'),
     CacheStat('cache_pages_requested_leaf', 'pages requested from the cache leaf'),
-    CacheStat('cache_read', 'pages read into cache'),
+    CacheStat('cache_read', 'pages read into cache', otel_type='otel_counter'),
     CacheStat('cache_read_checkpoint', 'pages read into cache by checkpoint'),
     CacheStat('cache_read_deleted', 'pages read into cache after truncate'),
     CacheStat('cache_read_deleted_prepared', 'pages read into cache after truncate in prepare state'),
@@ -1373,6 +1430,8 @@ conn_dsrc_stats = [
     CacheStat('cache_read_leaf_delta', 'number of leaf pages read that had deltas attached'),
     CacheStat('cache_read_overflow', 'overflow pages read into cache'),
     CacheStat('cache_read_restored_tombstone_bytes', 'size of tombstones restored when reading a page'),
+    CacheStat('cache_read_trimmed', 'pages read into cache whose read buffer was trimmed to the page size'),
+    CacheStat('cache_read_trimmed_bytes', 'bytes released by trimming page read buffers', 'size'),
     CacheStat('cache_reverse_splits', 'reverse splits performed'),
     CacheStat('cache_reverse_splits_skipped_vlcs', 'reverse splits skipped because of VLCS namespace gap restrictions'),
     CacheStat('cache_scrub_restore', 'reconciled pages scrubbed and added back to the cache clean'),
@@ -1426,11 +1485,18 @@ conn_dsrc_stats = [
     CursorStat('cursor_reposition_failed', 'Total number of times cursor fails to temporarily release pinned page to encourage eviction of hot or large page'),
     CursorStat('cursor_search_near_prefix_fast_paths', 'Total number of times a search near has exited due to prefix config'),
     CursorStat('cursor_skip_hs_cur_position', 'Total number of entries skipped to position the history store cursor'),
-    CursorStat('cursor_tree_walk_del_internal_page_skip', 'Total number of deleted internal pages skipped during tree walk'),
     CursorStat('cursor_tree_walk_del_leaf_page_skip', 'Total number of deleted leaf pages skipped during tree walk'),
     CursorStat('cursor_tree_walk_inmem_del_page_skip', 'Total number of in-memory deleted pages skipped during tree walk'),
+    CursorStat('cursor_tree_walk_ondisk_del_internal_page_skip', 'Total number of on-disk deleted internal pages skipped during tree walk'),
     CursorStat('cursor_tree_walk_ondisk_del_page_skip', 'Total number of on-disk deleted pages skipped during tree walk'),
+    CursorStat('cursor_tree_walk_read_only_del_internal_page_skip', 'Total number of in-memory deleted internal pages of a read-only btree skipped during tree walk'),
     CursorStat('cursor_tree_walk_skip_lock_contended', 'Total number of times a tree walk waited for the page lock during the page skip check'),
+    CursorStat('cursor_truncate_fast_delete_fallback_in_memory', 'range truncate fast-delete candidates in memory or busy'),
+    CursorStat('cursor_truncate_fast_delete_fallback_pages', 'range truncate fast-delete candidates rejected'),
+    CursorStat('cursor_truncate_fast_delete_pages', 'range truncate fast-delete pages'),
+    CursorStat('cursor_truncate_fast_delete_pages_skipped_already_deleted', 'range truncate fast-delete skipped, all entries already deleted'),
+    CursorStat('cursor_truncate_internal_bytes_dirtied', 'range truncate internal page bytes newly dirtied', 'size'),
+    CursorStat('cursor_truncate_internal_pages_dirtied', 'range truncate internal pages newly dirtied'),
 
     ##########################################
     # Cursor API error statistics
@@ -1442,12 +1508,12 @@ conn_dsrc_stats = [
     CursorErrorStat('cursor_equals_error', 'cursor equals calls that return an error'),
     CursorErrorStat('cursor_get_key_error', 'cursor get key calls that return an error'),
     CursorErrorStat('cursor_get_value_error', 'cursor get value calls that return an error'),
-    CursorErrorStat('cursor_insert_check_error', 'cursor insert check calls that return an error'),
     CursorErrorStat('cursor_insert_error', 'cursor insert calls that return an error'),
     CursorErrorStat('cursor_largest_key_error', 'cursor largest key calls that return an error'),
     CursorErrorStat('cursor_modify_error', 'cursor modify calls that return an error'),
     CursorErrorStat('cursor_next_error', 'cursor next calls that return an error'),
     CursorErrorStat('cursor_next_random_error', 'cursor next random calls that return an error'),
+    CursorErrorStat('cursor_next_raw_kv_batch_error', 'cursor next raw kv batch calls that return an error'),
     CursorErrorStat('cursor_prev_error', 'cursor prev calls that return an error'),
     CursorErrorStat('cursor_reconfigure_error', 'cursor reconfigure calls that return an error'),
     CursorErrorStat('cursor_remove_error', 'cursor remove calls that return an error'),
@@ -1476,6 +1542,8 @@ conn_dsrc_stats = [
     ##########################################
     # Layered table statistics
     ##########################################
+    LayeredStat('layered_curs_blind_remove_follower', 'cursor blind remove operations on a follower', otel_type='otel_counter'),
+    LayeredStat('layered_curs_blind_remove_ingest_deleted', 'cursor blind remove operations on a key already removed locally', otel_type='otel_counter'),
     LayeredStat('layered_curs_insert', 'Layered table cursor insert operations'),
     LayeredStat('layered_curs_modify', 'Layered table cursor modify operations'),
     LayeredStat('layered_curs_next', 'Layered table cursor next operations'),
@@ -1484,12 +1552,13 @@ conn_dsrc_stats = [
     LayeredStat('layered_curs_open_stable', 'Layered table cursor opens the stable btree for the first time'),
     LayeredStat('layered_curs_open_stable_ckpt_pickup_race', 'Layered table cursor stable open raced a checkpoint pickup'),
     LayeredStat('layered_curs_open_stable_refused', 'Layered table cursor stable open refused to preserve a transaction snapshot'),
-    LayeredStat('layered_curs_open_stable_stepdown_race', 'Layered table cursor stable open rolled back after racing a step-down'),
+    LayeredStat('layered_curs_open_stable_stepdown_race', 'Layered table cursor stable open retried after racing a step-down'),
     LayeredStat('layered_curs_prev', 'Layered table cursor prev operations'),
     LayeredStat('layered_curs_prev_ingest', 'Layered table cursor prev operations from the ingest btrees'),
     LayeredStat('layered_curs_prev_stable', 'Layered table cursor prev operations from the stable btrees'),
     LayeredStat('layered_curs_remove', 'Layered table cursor remove operations'),
     LayeredStat('layered_curs_reopen_stable', 'Layered table cursor reopens the stable btree (role change or checkpoint advance)'),
+    LayeredStat('layered_curs_restore_walk', 'Layered table cursor walk restoration attempts after prepare conflicts'),
     LayeredStat('layered_curs_search', 'Layered table cursor search operations'),
     LayeredStat('layered_curs_search_ingest', 'Layered table cursor search operations from the ingest btrees'),
     LayeredStat('layered_curs_search_near', 'Layered table cursor search near operations'),
@@ -1510,11 +1579,25 @@ conn_dsrc_stats = [
     LayeredStat('layered_table_manager_logops_skipped', 'how many log applications the layered table manager skipped on this tree'),
     LayeredStat('layered_table_manager_skip_lsn', 'how many previously-applied LSNs the layered table manager skipped on this tree'),
 
+    LayeredStat('layered_truncate_ingest_tombstones_written', 'follower truncate ingest tombstones written'),
+    LayeredStat('layered_truncate_list_clear_entries_removed', 'truncate list entries removed by clearing'),
+    LayeredStat('layered_truncate_list_entries_inserted', 'truncate list entries inserted'),
+    LayeredStat('layered_truncate_list_gc_entries_examined', 'truncate list entries examined by garbage collection'),
+    LayeredStat('layered_truncate_list_gc_entries_removed', 'the number of truncate list entries removed by garbage collection'),
+    LayeredStat('layered_truncate_list_gc_runs', 'the number of times truncate list garbage collection ran with a valid prune timestamp'),
+    LayeredStat('layered_truncate_list_rollback_entries_removed', 'truncate list entries removed by transaction rollback'),
+    LayeredStat('layered_truncate_list_search_calls', 'the number of times the truncate list was searched'),
+    LayeredStat('layered_truncate_list_search_entries_walked', 'the number of truncate list entries walked during search'),
+    LayeredStat('layered_truncate_list_search_hits', 'truncate list searches that completed with a matching range'),
+    LayeredStat('layered_truncate_list_search_misses', 'truncate list searches that completed without a matching range'),
+    LayeredStat('layered_truncate_list_write_conflicts', 'truncate list write conflicts'),
+
     ##########################################
     # Reconciliation statistics
     ##########################################
     RecStat('rec_average_internal_page_delta_chain_length', 'average length of delta chain on internal page with deltas'),
     RecStat('rec_average_leaf_page_delta_chain_length', 'average length of delta chain on leaf page with deltas'),
+    RecStat('rec_deleted_ref_discarded', 'deleted child references discarded'),
     RecStat('rec_free_page_id_due_to_failed_replacement_reconciliation', 'free page ID due to failed page replacement reconciliation in disagg'),
     RecStat('rec_hs_wrapup_next_prev_calls', 'cursor next/prev calls during HS wrapup search_near'),
     RecStat('rec_ingest_garbage_collection_keys_disk_image', 'number of keys that are garbage collected from the disk images in the ingest btrees for disaggregated storage'),
@@ -1527,14 +1610,13 @@ conn_dsrc_stats = [
     RecStat('rec_overflow_key_leaf', 'leaf-page overflow keys'),
     RecStat('rec_overflow_value', 'overflow values written'),
     RecStat('rec_page_delete', 'pages deleted'),
-    RecStat('rec_page_delete_fast', 'fast-path pages deleted'),
-    RecStat('rec_page_delete_fast_skip_deleted', 'fast-path page deletion skipped, all entries already deleted'),
     RecStat('rec_page_delta_eligible', 'pages eligible for delta generation'),
     RecStat('rec_page_delta_internal', 'internal page deltas written'),
     RecStat('rec_page_delta_internal_key_deleted', 'internal page delta keys deleted'),
     RecStat('rec_page_delta_internal_key_updated', 'internal page delta keys updated/inserted'),
     RecStat('rec_page_delta_leaf', 'leaf page deltas written'),
     RecStat('rec_page_delta_rejected_build_failed', 'page deltas rejected: build function returned false (disabled, in-memory split, or internal page constraints not met)'),
+    RecStat('rec_page_delta_rejected_chain_size', 'page deltas rejected because the delta chain would be larger than the maximum disaggregated write size'),
     RecStat('rec_page_delta_rejected_delete_threshold', 'page deltas rejected due to too many keys removed from the disk image'),
     RecStat('rec_page_delta_rejected_invalid_page_id', 'page deltas rejected due to invalid page ID'),
     RecStat('rec_page_delta_rejected_max_consecutive_exceeded', 'page deltas rejected due to max consecutive limit'),
@@ -1542,8 +1624,12 @@ conn_dsrc_stats = [
     RecStat('rec_page_delta_rejected_non_single_page', 'page deltas rejected due to non-single page in previous reconciliation'),
     RecStat('rec_page_delta_rejected_size_threshold', 'page deltas rejected due to size threshold'),
     RecStat('rec_page_delta_rejected_zero_entries', 'page deltas rejected due to zero entries'),
+    RecStat('rec_page_delta_shared_hs_internal', 'internal page deltas written for the shared history store'),
+    RecStat('rec_page_delta_shared_hs_leaf', 'leaf page deltas written for the shared history store'),
     RecStat('rec_page_full_image_internal', 'full internal pages written instead of a page delta'),
     RecStat('rec_page_full_image_leaf', 'full leaf pages written instead of a page delta'),
+    RecStat('rec_page_full_image_shared_hs_internal', 'full internal pages written instead of a page delta for the shared history store'),
+    RecStat('rec_page_full_image_shared_hs_leaf', 'full leaf pages written instead of a page delta for the shared history store'),
     RecStat('rec_page_mods_gt500', 'changes since prior reconciliation (bucket 8) greater than 500'),
     RecStat('rec_page_mods_le10', 'changes since prior reconciliation (bucket 2) between 6 and 10'),
     RecStat('rec_page_mods_le100', 'changes since prior reconciliation (bucket 5) between 51 and 100'),
@@ -1624,6 +1710,8 @@ session_stats = [
     SessionStat('cache_time', 'time waiting for cache (usecs)'),
     SessionStat('cache_time_interruptible', 'time waiting for cache interruptible eviction (usecs)'),
     SessionStat('cache_time_mandatory', 'time waiting for mandatory cache eviction (usecs)'),
+    SessionStat('cursor_next_entries_skipped', 'Total number of entries skipped by cursor next calls, excluding history store and metadata'),
+    SessionStat('cursor_prev_entries_skipped', 'Total number of entries skipped by cursor prev calls, excluding history store and metadata'),
     SessionStat('lock_dhandle_wait', 'dhandle lock wait time (usecs)'),
     SessionStat('lock_schema_wait', 'schema lock wait time (usecs)'),
     SessionStat('read_time', 'page read from disk to cache time (usecs)'),

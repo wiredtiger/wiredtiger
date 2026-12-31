@@ -333,6 +333,7 @@ __wt_curbackup_open(WT_SESSION_IMPL *session, const char *uri, WT_CURSOR *other,
       __wti_cursor_compare_notsup,                    /* compare */
       __wti_cursor_equals_notsup,                     /* equals */
       __curbackup_next,                               /* next */
+      __wt_cursor_next_raw_kv_batch_notsup,           /* next-raw-kv-batch */
       __wt_cursor_notsup,                             /* prev */
       __curbackup_reset,                              /* reset */
       __wt_cursor_notsup,                             /* search */
@@ -486,7 +487,7 @@ __backup_find_id(WT_SESSION_IMPL *session, WT_CONFIG_ITEM *cval, WT_BLKINCR **in
     u_int i;
 
     conn = S2C(session);
-    WT_RET(__wt_name_check(session, cval->str, cval->len, false));
+    WT_RET(__wt_name_check(session, cval->str, cval->len, false, false));
     for (i = 0; i < WT_BLKINCR_MAX; ++i) {
         blk = &conn->incr_backups[i];
         /* If it isn't valid, skip it. */

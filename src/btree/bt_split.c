@@ -739,13 +739,14 @@ __split_parent(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF **ref_new, uint32_t
               WT_REF_GET_STATE(next_ref) == WT_REF_DELETED &&
               (btree->type != BTREE_COL_VAR || i != 0) &&
               !F_ISSET_ATOMIC_8(next_ref, WT_REF_FLAG_PREFETCH) &&
-              __wti_delete_page_skip(session, next_ref, true) &&
-              WT_REF_CAS_STATE(session, next_ref, WT_REF_DELETED, WT_REF_LOCKED)) {
-                if (scr == NULL)
-                    WT_ERR(__wt_scr_alloc(session, 10 * sizeof(uint32_t), &scr));
-                WT_ERR(__wt_buf_grow(session, scr, (deleted_entries + 1) * sizeof(uint32_t)));
-                deleted_refs = scr->mem;
-                deleted_refs[deleted_entries++] = i;
+              __wti_delete_page_skip(session, next_ref, true)) {
+                /* Allocate before locking: on error, only recorded pages are unlocked. */
+                if (scr == NULL) {
+                    WT_ERR(__wt_scr_alloc(session, parent_entries * sizeof(uint32_t), &scr));
+                    deleted_refs = scr->mem;
+                }
+                if (WT_REF_CAS_STATE(session, next_ref, WT_REF_DELETED, WT_REF_LOCKED))
+                    deleted_refs[deleted_entries++] = i;
             }
         }
 
@@ -1506,6 +1507,9 @@ __split_multi_inmem(WT_SESSION_IMPL *session, WT_PAGE *orig, WT_MULTI *multi, WT
     uint32_t i, slot;
     bool instantiate_upd;
 
+    /* A btree awaiting publication is never reconciled, so there is nothing to re-create. */
+    WT_ASSERT(session, !F_ISSET_ATOMIC_32(S2BT(session), WT_BTREE_AWAITS_PUBLISH));
+
     /*
      * This code re-creates an in-memory page from a disk image, and adds references to any
      * unresolved update chains to the new page. We get here either because an update could not be
@@ -1537,7 +1541,7 @@ __split_multi_inmem(WT_SESSION_IMPL *session, WT_PAGE *orig, WT_MULTI *multi, WT
      * garbage collect the history store pages at the page level since all its content has a stop
      * timestamp.
      */
-    if (instantiate_upd && !__wt_btree_stays_in_memory(S2BT(session)) &&
+    if (instantiate_upd && !F_ISSET(S2BT(session), WT_BTREE_IN_MEMORY) &&
       !WT_IS_HS(session->dhandle))
         WT_RET(__wti_page_inmem_updates(session, ref));
 
@@ -1546,13 +1550,8 @@ __split_multi_inmem(WT_SESSION_IMPL *session, WT_PAGE *orig, WT_MULTI *multi, WT
     /*
      * Mark the page as dirty for future garbage collection through reconciliation. We only end here
      * if we have content to clean up in the future.
-     *
-     * A btree awaiting publication is reconciled in memory only, so the rebuilt page would
-     * otherwise be clean and hold its only copy in an in-memory image. Keep it dirty so the
-     * checkpoint that runs once the table is published rewrites it to shared storage.
      */
-    if (F_ISSET(S2BT(session), WT_BTREE_GARBAGE_COLLECT) ||
-      F_ISSET_ATOMIC_32(S2BT(session), WT_BTREE_AWAITS_PUBLISH)) {
+    if (F_ISSET(S2BT(session), WT_BTREE_GARBAGE_COLLECT)) {
         WT_RET(__wt_page_modify_init(session, page));
         __wt_page_modify_set(session, page);
     }
@@ -1791,7 +1790,7 @@ __split_multi_inmem(WT_SESSION_IMPL *session, WT_PAGE *orig, WT_MULTI *multi, WT
      * transaction to an impossibly old value so this page is never skipped in a checkpoint.
      */
     mod = page->modify;
-    mod->first_dirty_txn = WT_TXN_FIRST;
+    __wt_page_modify_mark_first_dirty(session, mod);
     __split_multi_inmem_mod_stats_update(mod, orig->modify);
 
     FLD_SET(mod->restore_state, WT_PAGE_RS_RESTORED);
@@ -2236,7 +2235,7 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
      * Clear the checkpoint snapshot stamp so checkpoint doesn't skip the page and reference that
      * stale image, which still holds the keys now living in the new page.
      */
-    page->modify->first_dirty_txn = WT_TXN_FIRST;
+    __wt_page_modify_mark_first_dirty(session, page->modify);
     page->modify->rec_ckpt_snap_gen = WT_CKPT_SNAP_GEN_NONE;
     F_SET_ATOMIC_16(page, WT_PAGE_INMEM_SPLIT);
     /*
@@ -2245,7 +2244,7 @@ __split_insert(WT_SESSION_IMPL *session, WT_REF *ref)
      * the first dirty transaction to an impossibly old value so this page is never skipped in a
      * checkpoint.
      */
-    right->modify->first_dirty_txn = WT_TXN_FIRST;
+    __wt_page_modify_mark_first_dirty(session, right->modify);
 
     /*
      * Update the page accounting.
@@ -2529,6 +2528,9 @@ __wt_split_reverse(WT_SESSION_IMPL *session, WT_REF *ref)
     if (__wt_btree_is_outdated_disagg(session))
         return (__wt_set_return(session, EBUSY));
 
+    if (__wt_failpoint(session, WT_TIMING_STRESS_FAILPOINT_REVERSE_SPLIT_ALLOC, 100))
+        return (ENOMEM);
+
     /*
      * Set the session split generation to ensure underlying code isn't surprised by internal page
      * eviction, then proceed with the reverse split.
@@ -2548,9 +2550,11 @@ __wt_split_rewrite(WT_SESSION_IMPL *session, WT_REF *ref, WT_MULTI *multi)
     WT_DECL_RET;
     WT_PAGE *page;
     WT_REF *new;
+    bool instantiated;
 
     page = ref->page;
     addr = NULL;
+    instantiated = page->modify != NULL && page->modify->instantiated;
 
     __wt_verbose(session, WT_VERB_SPLIT, "%p: split-rewrite", (void *)ref);
 
@@ -2575,6 +2579,17 @@ __wt_split_rewrite(WT_SESSION_IMPL *session, WT_REF *ref, WT_MULTI *multi)
     F_SET(new, F_MASK(ref, WT_REF_FLAG_INTERNAL | WT_REF_FLAG_LEAF));
 
     WT_ERR(__split_multi_inmem(session, page, multi, new));
+
+    /*
+     * With no new address the parent's cell may still be a fast-truncate proxy cell: carry the
+     * instantiated flag so parent reconciliation keeps evaluating the child through the retained
+     * page-delete information. Allocation can fail, so do it before the point of no return.
+     */
+    if (instantiated) {
+        WT_ASSERT(session, multi->addr.block_cookie == NULL);
+        WT_ERR(__wt_page_modify_init(session, new->page));
+        new->page->modify->instantiated = true;
+    }
 
     /*
      * The rewrite succeeded, we can no longer fail.

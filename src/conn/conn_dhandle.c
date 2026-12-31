@@ -40,11 +40,12 @@ __conn_dhandle_config_set(WT_SESSION_IMPL *session)
     WT_DECL_ITEM(name_buf);
     WT_DECL_RET;
     char *metaconf, *tmp;
-    const char *base, *cfg[5], *dhandle_name, *strip;
+    const char *base, *cfg[5], *checkpoint, *dhandle_name, *strip;
 
     dhandle = session->dhandle;
     dhandle_name = dhandle->name;
     base = NULL;
+    checkpoint = NULL;
     metaconf = NULL;
     tmp = NULL;
 
@@ -53,7 +54,9 @@ __conn_dhandle_config_set(WT_SESSION_IMPL *session)
       "Assert failure: %s: attempt to open data handle during metadata recovery", session->name);
 
     /* Adjust the dhandle name for disaggregated storage. */
-    WT_ERR(__wt_btree_shared_base_name(session, &dhandle_name, NULL, &name_buf));
+    WT_ERR(__wt_btree_shared_base_name(session, &dhandle_name, &checkpoint, &name_buf));
+    if (checkpoint != NULL)
+        F_SET(dhandle, WT_DHANDLE_SHARED_BTREE_CHECKPOINT);
 
     /*
      * Read the object's entry from the metadata file, we're done if we don't find one.
@@ -164,6 +167,7 @@ __conn_dhandle_destroy(WT_SESSION_IMPL *session, WT_DATA_HANDLE *dhandle)
         break;
     }
 
+    __wt_cond_destroy(session, &dhandle->write_lock_retry_cond);
     __wt_rwlock_destroy(session, &dhandle->rwlock);
     __wt_free(session, dhandle->name);
     __wt_free(session, dhandle->checkpoint);
@@ -202,7 +206,7 @@ __wt_conn_dhandle_alloc(WT_SESSION_IMPL *session, const char *uri, const char *c
         dhandle = (WT_DATA_HANDLE *)layered;
         WT_TRUNCATE_LIST *truncate_list = &layered->truncate_list;
         TAILQ_INIT(&truncate_list->qh);
-        WT_RET(__wt_rwlock_init(session, &truncate_list->lock));
+        WT_RWLOCK_INIT_TRACKED(session, &truncate_list->lock, truncate_list);
         __wt_atomic_store_enum_relaxed(&dhandle->type, WT_DHANDLE_TYPE_LAYERED);
     } else if (WT_PREFIX_MATCH(uri, "table:")) {
         WT_RET(__wt_calloc_one(session, &table));
@@ -224,6 +228,7 @@ __wt_conn_dhandle_alloc(WT_SESSION_IMPL *session, const char *uri, const char *c
         F_SET(dhandle, WT_DHANDLE_IS_METADATA);
 
     WT_ERR(__wt_rwlock_init(session, &dhandle->rwlock));
+    WT_ERR(__wt_cond_alloc(session, "dhandle lock wait", &dhandle->write_lock_retry_cond));
     dhandle->name_hash = __wt_hash_city64(uri, strlen(uri));
     WT_ERR(__wt_strdup(session, uri, &dhandle->name));
     WT_ERR(__wt_strdup(session, checkpoint, &dhandle->checkpoint));
@@ -277,19 +282,16 @@ __wt_conn_dhandle_find(WT_SESSION_IMPL *session, const char *uri, const char *ch
                 continue;
             if (__wt_atomic_load_bool_relaxed(&dhandle->outdated)) {
                 /*
-                 * An outdated read-only stable handle is only safe to reuse in its checkpoint-view
-                 * form (a "...wt_stable/WiredTigerCheckpoint.N" name): those checkpoint handles
-                 * span eras and sweep keeps them alive for readers and the checkpoint tracking
-                 * logic. A live stable handle must be reopened fresh instead -- draining through an
-                 * outdated one hits resident inserts or unresolved prepared updates left by the
-                 * previous leader era.
+                 * An outdated stable handle is only safe to reuse in its checkpoint-view form (a
+                 * "<uri>/WiredTigerCheckpoint.N" name): those checkpoint handles span eras and
+                 * sweep keeps them alive for readers and the checkpoint tracking logic. A live
+                 * stable handle must be reopened fresh instead -- draining through an outdated one
+                 * hits resident inserts or unresolved prepared updates left by the previous leader
+                 * era.
                  */
-                if (WT_DHANDLE_BTREE(dhandle) &&
-                  F_ISSET_ATOMIC_32((WT_BTREE *)dhandle->handle, WT_BTREE_READONLY)) {
-                    if (__wt_atomic_load_int32_acquire(&dhandle->session_inuse) == 0 ||
-                      !WT_URI_IS_STABLE_CHECKPOINT(dhandle->name))
-                        continue;
-                } else
+                if (!WT_DHANDLE_BTREE(dhandle) ||
+                  __wt_atomic_load_int32_acquire(&dhandle->session_inuse) == 0 ||
+                  __wt_dhandle_shared_btree_kind(dhandle) != WT_SHARED_BTREE_CHECKPOINT)
                     continue;
             }
             if (dhandle->checkpoint == NULL && strcmp(uri, dhandle->name) == 0) {
@@ -657,6 +659,9 @@ __wt_conn_dhandle_open(WT_SESSION_IMPL *session, const char *cfg[], uint32_t fla
 
     WT_ASSERT(session, !F_ISSET_ATOMIC_32(S2C(session), WT_CONN_CLOSING_NO_MORE_OPENS));
 
+    /* A layered table's ingest constituent may be created when it is first opened. */
+    WT_RET(__wti_layered_ingest_create_on_open(session));
+
     /* Turn off eviction. */
     if (WT_DHANDLE_BTREE(dhandle))
         WT_RET(__wt_evict_file_exclusive_on(session));
@@ -916,10 +921,10 @@ __conn_dhandle_close_locked(
      */
     if (removed && !mark_dead && WT_DHANDLE_BTREE(dhandle) && F_ISSET(dhandle, WT_DHANDLE_OPEN)) {
         btree = dhandle->handle;
-        if (!btree->modified) {
+        if (!__wt_atomic_load_bool_relaxed(&btree->modified)) {
             WT_ERR(__wt_evict_file_exclusive_on(session));
             evict_off = true;
-            if (!btree->modified)
+            if (!__wt_atomic_load_bool_relaxed(&btree->modified))
                 mark_dead = true;
         }
     }

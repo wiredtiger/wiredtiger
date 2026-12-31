@@ -55,9 +55,6 @@ macro(define_wiredtiger_library target type)
     if(WT_LINUX)
         target_link_libraries(${target} PUBLIC rt)
     endif()
-    if(ENABLE_MEMKIND)
-        target_link_libraries(${target} PRIVATE wt::memkind)
-    endif()
 
     # We want to capture any transitive dependencies associated with the builtin library
     # target and ensure we are explicitly linking the 3rd party libraries.
@@ -65,20 +62,20 @@ macro(define_wiredtiger_library target type)
         target_link_libraries(${target} PRIVATE wt::lz4)
     endif()
 
-    if(HAVE_BUILTIN_EXTENSION_SNAPPY)
-        target_link_libraries(${target} PRIVATE wt::snappy)
+    if(ENABLE_SNAPPY AND HAVE_BUILTIN_EXTENSION_SNAPPY)
+        target_link_libraries(${target} PRIVATE Snappy::snappy)
     endif()
 
     if(HAVE_BUILTIN_EXTENSION_SODIUM)
         target_link_libraries(${target} PRIVATE wt::sodium)
     endif()
 
-    if(HAVE_BUILTIN_EXTENSION_ZLIB)
-        target_link_libraries(${target} PRIVATE wt::zlib)
+    if(ENABLE_ZLIB AND HAVE_BUILTIN_EXTENSION_ZLIB)
+        target_link_libraries(${target} PRIVATE ${zlib_target})
     endif()
 
-    if(HAVE_BUILTIN_EXTENSION_ZSTD)
-        target_link_libraries(${target} PRIVATE wt::zstd)
+    if(ENABLE_ZSTD AND HAVE_BUILTIN_EXTENSION_ZSTD)
+        target_link_libraries(${target} PRIVATE zstd::libzstd)
     endif()
 
     if(HAVE_BUILTIN_EXTENSION_IAA)

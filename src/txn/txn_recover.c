@@ -18,15 +18,15 @@ typedef struct {
     const char *uri; /* File URI. */
     WT_CURSOR *c;    /* Cursor used for recovery. */
     WT_LSN ckpt_lsn; /* File's checkpoint LSN. */
+    uint32_t id;     /* File ID. */
 } WT_RECOVERY_FILE;
 
 typedef struct {
     WT_SESSION_IMPL *session;
 
-    /* Files from the metadata, indexed by file ID. */
+    /* Files from the metadata, sorted by file ID once the metadata has been scanned. */
     WT_RECOVERY_FILE *files;
     size_t file_alloc; /* Allocated size of files array. */
-    u_int max_fileid;  /* Maximum file ID seen. */
     u_int nfiles;      /* Number of files in the metadata. */
 
     WT_LSN ckpt_lsn;     /* Start LSN for main recovery loop. */
@@ -43,6 +43,20 @@ typedef struct {
 } WT_RECOVERY;
 
 /*
+ * __recovery_file_cmp --
+ *     Compare two recovery files by file ID, to sort and to search them.
+ */
+static int WT_CDECL
+__recovery_file_cmp(const void *a, const void *b)
+{
+    uint32_t aid, bid;
+
+    aid = ((const WT_RECOVERY_FILE *)a)->id;
+    bid = ((const WT_RECOVERY_FILE *)b)->id;
+    return (aid < bid ? -1 : (aid > bid ? 1 : 0));
+}
+
+/*
  * __recovery_cursor --
  *     Get a cursor for a recovery operation.
  */
@@ -51,10 +65,14 @@ __recovery_cursor(
   WT_SESSION_IMPL *session, WT_RECOVERY *r, WT_LSN *lsnp, u_int id, bool duplicate, WT_CURSOR **cp)
 {
     WT_CURSOR *c;
+    WT_RECOVERY_FILE *file, key;
     const char *cfg[] = {WT_CONFIG_BASE(session, WT_SESSION_open_cursor), "overwrite", NULL};
     bool metadata_op;
 
     c = NULL;
+    file = NULL;
+    WT_CLEAR(key);
+    key.id = id;
 
     /*
      * File ids with the bit set to ignore this operation are skipped.
@@ -72,19 +90,20 @@ __recovery_cursor(
     metadata_op = id == WT_METAFILE_ID;
     if (r->metadata_only != metadata_op)
         ;
-    else if (id >= r->nfiles || r->files[id].uri == NULL) {
+    else if ((file = bsearch(&key, r->files, r->nfiles, sizeof(WT_RECOVERY_FILE),
+                __recovery_file_cmp)) == NULL) {
         /* If a file is missing, output a verbose message once. */
         if (!r->missing)
-            __wt_verbose(
-              session, WT_VERB_RECOVERY, "No file found with ID %u (max %u)", id, r->nfiles);
+            __wt_verbose(session, WT_VERB_RECOVERY, "No file found with ID %u (max %u)", id,
+              r->files[r->nfiles - 1].id);
         r->missing = true;
-    } else if (__wt_log_cmp(lsnp, &r->files[id].ckpt_lsn) >= 0) {
+    } else if (__wt_log_cmp(lsnp, &file->ckpt_lsn) >= 0) {
         /*
          * We're going to apply the operation. Get the cursor, opening one if none is cached.
          */
-        if ((c = r->files[id].c) == NULL) {
-            WT_RET(__wt_open_cursor(session, r->files[id].uri, NULL, cfg, &c));
-            r->files[id].c = c;
+        if ((c = file->c) == NULL) {
+            WT_RET(__wt_open_cursor(session, file->uri, NULL, cfg, &c));
+            file->c = c;
         }
 #ifndef WT_STANDALONE_BUILD
         /*
@@ -97,7 +116,7 @@ __recovery_cursor(
     }
 
     if (duplicate && c != NULL)
-        WT_RET(__wt_open_cursor(session, r->files[id].uri, NULL, cfg, &c));
+        WT_RET(__wt_open_cursor(session, file->uri, NULL, cfg, &c));
 
     *cp = c;
     return (0);
@@ -341,7 +360,7 @@ __txn_op_apply(WT_RECOVERY *r, WT_LSN *lsnp, const uint8_t **pp, const uint8_t *
          */
         if (start == NULL && stop == NULL)
             WT_TRET(
-              session->iface.truncate(&session->iface, r->files[fileid].uri, NULL, NULL, NULL));
+              session->iface.truncate(&session->iface, cursor->internal_uri, NULL, NULL, NULL));
         else
             WT_TRET(session->iface.truncate(&session->iface, NULL, start, stop, NULL));
 
@@ -429,7 +448,7 @@ __txn_op_apply(WT_RECOVERY *r, WT_LSN *lsnp, const uint8_t **pp, const uint8_t *
          */
         if (start == NULL && stop == NULL)
             WT_TRET(
-              session->iface.truncate(&session->iface, r->files[fileid].uri, NULL, NULL, NULL));
+              session->iface.truncate(&session->iface, cursor->internal_uri, NULL, NULL, NULL));
         else
             WT_TRET(session->iface.truncate(&session->iface, NULL, start, stop, NULL));
 
@@ -708,8 +727,8 @@ __recovery_txn_setup_initial_state(WT_SESSION_IMPL *session, WT_RECOVERY *r)
 
 /*
  * __recovery_setup_file --
- *     Set up the recovery slot for a file, track the largest file ID, and update the base write gen
- *     based on the file's configuration.
+ *     Set up the recovery slot for a file and update the base write gen based on the file's
+ *     configuration.
  */
 static int
 __recovery_setup_file(WT_RECOVERY *r, const char *uri, const char *config)
@@ -717,6 +736,7 @@ __recovery_setup_file(WT_RECOVERY *r, const char *uri, const char *config)
     WT_CONFIG_ITEM cval;
     WT_DECL_RET;
     WT_LSN lsn;
+    WT_RECOVERY_FILE *file;
     uint32_t fileid, lsnfile, lsnoffset;
     char lsn_str[WT_MAX_LSN_STRING];
 
@@ -732,20 +752,11 @@ __recovery_setup_file(WT_RECOVERY *r, const char *uri, const char *config)
     WT_RET(__wt_config_getones(r->session, config, "id", &cval));
     fileid = (uint32_t)cval.val;
 
-    /* Track the largest file ID we have seen. */
-    if (fileid > r->max_fileid)
-        r->max_fileid = fileid;
-
-    if (r->nfiles <= fileid) {
-        WT_RET(__wt_realloc_def(r->session, &r->file_alloc, fileid + 1, &r->files));
-        r->nfiles = fileid + 1;
-    }
-
-    if (r->files[fileid].uri != NULL)
-        WT_RET_PANIC(r->session, WT_PANIC,
-          "metadata corruption: files %s and %s have the same file ID %u", uri,
-          r->files[fileid].uri, fileid);
-    WT_RET(__wt_strdup(r->session, uri, &r->files[fileid].uri));
+    WT_RET(__wt_realloc_def(r->session, &r->file_alloc, r->nfiles + 1, &r->files));
+    file = &r->files[r->nfiles];
+    WT_RET(__wt_strdup(r->session, uri, &file->uri));
+    file->id = fileid;
+    ++r->nfiles;
     if ((ret = __wt_config_getones(r->session, config, "checkpoint_lsn", &cval)) != 0)
         WT_RET_MSG(
           r->session, ret, "Failed recovery setup for %s: cannot parse config '%s'", uri, config);
@@ -759,7 +770,7 @@ __recovery_setup_file(WT_RECOVERY *r, const char *uri, const char *config)
         WT_RET_MSG(r->session, EINVAL,
           "Failed recovery setup for %s: cannot parse checkpoint LSN '%.*s'", uri, (int)cval.len,
           cval.str);
-    WT_ASSIGN_LSN(&r->files[fileid].ckpt_lsn, &lsn);
+    WT_ASSIGN_LSN(&file->ckpt_lsn, &lsn);
 
     WT_ERR(__wt_lsn_string(&lsn, sizeof(lsn_str), lsn_str));
     __wt_verbose(r->session, WT_VERB_RECOVERY, "Recovering %s with id %" PRIu32 " @ (%s)", uri,
@@ -842,42 +853,6 @@ __recovery_metadata_scan_prefix(WT_RECOVERY *r, const char *prefix, const char *
 }
 
 /*
- * __metadata_assert_complete_layered_table --
- *     Assert that all required metadata entries are present for a layered table.
- */
-static int
-__metadata_assert_complete_layered_table(WT_SESSION_IMPL *session, const char *name, bool leader)
-{
-    WT_DECL_ITEM(meta_key_buf);
-    WT_DECL_RET;
-    char *ingest_meta_value, *stable_meta_value;
-
-    ingest_meta_value = stable_meta_value = NULL;
-    WT_ERR(__wt_scr_alloc(session, 0, &meta_key_buf));
-
-    WT_ERR(__wt_buf_fmt(session, meta_key_buf, "file:%s.wt_ingest", name));
-    WT_ASSERT_ALWAYS(session,
-      __wt_metadata_search(session, meta_key_buf->data, &ingest_meta_value) == 0,
-      "layered table '%s' is missing its ingest file metadata", name);
-
-    /*
-     * The stable table may not exist on the follower in some situations, e.g. we created a new
-     * layered table from the oplog but haven't yet picked up a checkpoint. Thus the stable file
-     * metadata entry is only strictly required in leader mode.
-     */
-    WT_ERR(__wt_buf_fmt(session, meta_key_buf, "file:%s.wt_stable", name));
-    WT_ASSERT_ALWAYS(session,
-      !leader || __wt_metadata_search(session, meta_key_buf->data, &stable_meta_value) == 0,
-      "layered table '%s' is missing its stable file metadata on a leader node", name);
-
-err:
-    __wt_free(session, ingest_meta_value);
-    __wt_free(session, stable_meta_value);
-    __wt_scr_free(session, &meta_key_buf);
-    return (ret);
-}
-
-/*
  * __metadata_clean_incomplete_table --
  *     For each table metadata entry, check that the table was fully created. If not, clean up the
  *     incomplete table.
@@ -919,7 +894,13 @@ __metadata_clean_incomplete_table(WT_RECOVERY *r, const char *uri, const char *c
     WT_ERR_NOTFOUND_OK(
       __wt_metadata_search(r->session, meta_key_buf->data, &layered_meta_value), true);
     if (ret == 0) {
-        WT_ERR(__metadata_assert_complete_layered_table(r->session, name, r->leader));
+        /* Ingest metadata is created lazily, and stable metadata is optional on followers. */
+        if (r->leader) {
+            WT_ERR(__wt_buf_fmt(r->session, meta_key_buf, "file:%s.wt_stable", name));
+            WT_ASSERT_ALWAYS(r->session,
+              __wt_metadata_search(r->session, meta_key_buf->data, &file_meta_value) == 0,
+              "layered table '%s' is missing its stable file metadata on a leader node", name);
+        }
         goto done;
     }
 
@@ -957,6 +938,7 @@ __metadata_clean_incomplete_table(WT_RECOVERY *r, const char *uri, const char *c
     WT_WITH_SCHEMA_LOCK(r->session,
       WT_WITH_TABLE_WRITE_LOCK(
         r->session, ret = __wt_schema_drop(r->session, uri, drop_cfg, false)));
+    __wt_drop_pending_apply(r->session);
     WT_ERR(ret);
 
 err:
@@ -991,6 +973,15 @@ __recovery_file_scan(WT_RECOVERY *r)
      */
     WT_RET(__recovery_metadata_scan_prefix(r, "file:", NULL, __recovery_setup_file));
 
+    /* Log records name files by ID. The metadata file has the lowest ID, so it stays first. */
+    __wt_qsort(r->files, r->nfiles, sizeof(WT_RECOVERY_FILE), __recovery_file_cmp);
+    for (u_int i = 1; i < r->nfiles; i++)
+        if (r->files[i].id == r->files[i - 1].id)
+            WT_RET_PANIC(r->session, WT_PANIC,
+              "metadata corruption: files %s and %s have the same file ID %u", r->files[i].uri,
+              r->files[i - 1].uri, r->files[i].id);
+    WT_ASSERT(r->session, r->files[0].id == WT_METAFILE_ID);
+
     /*
      * Set the connection level file id tracker, as such upon creation of a new file we'll begin
      * from the latest file id.
@@ -1002,11 +993,12 @@ __recovery_file_scan(WT_RECOVERY *r)
      * other annoyances, but they're all solvable problems. We can revisit this decision after using
      * the tracked namespace file IDs for a while.
      */
-    uint32_t new_max = WT_BTREE_ID_UNNAMESPACED(r->max_fileid);
+    uint32_t max_fileid = r->files[r->nfiles - 1].id;
+    uint32_t new_max = WT_BTREE_ID_UNNAMESPACED(max_fileid);
     WT_WITH_SCHEMA_LOCK(r->session, S2C(r->session)->next_file_id = new_max);
 
     __wt_verbose_level_multi(r->session, WT_VERB_RECOVERY_ALL, WT_VERBOSE_INFO,
-      "largest file ID found in the metadata %u", r->max_fileid);
+      "largest file ID found in the metadata %u", max_fileid);
     return (0);
 }
 

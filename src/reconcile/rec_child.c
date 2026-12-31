@@ -9,6 +9,25 @@
 #include "wt_internal.h"
 #include "reconcile_private.h"
 #include "reconcile_inline.h"
+
+/*
+ * __rec_child_deleted_discard --
+ *     Discard the disk blocks of a deleted child whose truncate is globally visible, counting the
+ *     child only when it still had an address.
+ */
+static int
+__rec_child_deleted_discard(WT_SESSION_IMPL *session, WT_REF *ref)
+{
+    WT_ADDR_COPY addr;
+    bool has_addr;
+
+    has_addr = __wt_ref_addr_copy(session, ref, &addr);
+    WT_RET(__wt_ref_block_free(session, ref, true, false));
+    if (has_addr)
+        WT_STAT_CONN_DSRC_INCR(session, rec_deleted_ref_discarded);
+    return (0);
+}
+
 /*
  * __rec_child_deleted --
  *     Handle pages with leaf pages in the WT_REF_DELETED state.
@@ -33,7 +52,7 @@ __rec_child_deleted(
      * underlying disk blocks and don't write anything in the internal page.
      */
     if (page_del == NULL)
-        return (__wt_ref_block_free(session, ref, true, false));
+        return (__rec_child_deleted_discard(session, ref));
 
     /*
      * Check visibility. If the truncation is visible to us, we'll also want to know if it's visible
@@ -62,7 +81,7 @@ __rec_child_deleted(
 
             if (visible) {
                 prepare_state = __wt_atomic_load_uint8_v_acquire(&page_del->prepare_state);
-                if (prepare_state == WT_PREPARE_INPROGRESS || prepare_state == WT_PREPARE_LOCKED)
+                if (__wt_prepare_state_unresolved(prepare_state))
                     visible = false;
             }
 
@@ -119,7 +138,7 @@ __rec_child_deleted(
         if (F_ISSET(r, WT_REC_CLEAN_AFTER_REC | WT_REC_EVICT))
             return (__wt_set_return(session, EBUSY));
         cmsp->state = WTI_CHILD_ORIGINAL;
-        r->leave_dirty = true;
+        FLD_SET(r->state_flags, WTI_REC_LEAVE_DIRTY);
         return (0);
     }
 
@@ -146,13 +165,13 @@ __rec_child_deleted(
      * lost in hard-to-debug ways.
      */
     prepare_state = __wt_atomic_load_uint8_v_acquire(&page_del->prepare_state);
-    if (prepare_state == WT_PREPARE_INPROGRESS || prepare_state == WT_PREPARE_LOCKED) {
+    if (__wt_prepare_state_unresolved(prepare_state)) {
         WT_ASSERT_ALWAYS(session, !F_ISSET(r, WT_REC_EVICT),
           "In progress prepares should never be seen in eviction");
         WT_ASSERT(session, !visible_all);
 
         cmsp->state = WTI_CHILD_ORIGINAL;
-        r->leave_dirty = true;
+        FLD_SET(r->state_flags, WTI_REC_LEAVE_DIRTY);
         return (0);
     }
 
@@ -181,7 +200,7 @@ __rec_child_deleted(
      * is ever a read into this part of the name space again, the cache read function instantiates
      * an entirely new page.)
      */
-    WT_RET(__wt_ref_block_free(session, ref, true, false));
+    WT_RET(__rec_child_deleted_discard(session, ref));
 
     /* Globally visible fast-truncate information is never used again, a NULL value is identical. */
     __wt_overwrite_and_free(session, ref->page_del);
@@ -308,19 +327,22 @@ __wti_rec_child_modify(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *ref,
 
             /*
              * The child is potentially modified if the page's modify structure has been created. If
-             * the modify structure exists and the page has been reconciled, set that state.
+             * the modify structure exists and the page has been reconciled, set that state. A
+             * reconciliation that skipped the write left the on-disk image in place, so the child
+             * is still evaluated as it is on disk, including any fast-truncate state below.
              */
             mod = ref->page->modify;
-            if (mod != NULL && mod->rec_result != 0) {
+            if (mod != NULL && mod->rec_result != 0 &&
+              !(mod->rec_result == WT_PM_REC_REPLACE && mod->mod_replace.block_cookie == NULL)) {
                 cmsp->state = WTI_CHILD_MODIFIED;
                 goto done;
             }
 
             /*
-             * Deleted page instantiation can happen at any time during a checkpoint. If we found
-             * the instantiated page in the first checkpoint pass, it will have been reconciled and
-             * dealt with normally. However, if that didn't happen, we get here with a page that has
-             * been modified and never reconciled.
+             * Deleted page instantiation can happen at any time during a checkpoint. If the first
+             * checkpoint pass reconciled the instantiated page with a replacement address, it is
+             * handled above. Otherwise, the page was never reconciled or reconciliation skipped the
+             * write, leaving the original on-disk image in place.
              *
              * Ordinarily in that situation we'd write a reference to the original child page, and
              * in the ordinary case where the modifications were applied after the checkpoint
@@ -333,9 +355,9 @@ __wti_rec_child_modify(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_REF *ref,
              * be able to ignore the page entirely. We keep the original fast-truncate information
              * in the ref after instantiation to make the visibility check possible.
              *
-             * The key is the page-modify.instantiated flag, removed during page reconciliation. If
-             * it's set, instantiation happened after checkpoint passed the leaf page and we treat
-             * this page like a WT_REF_DELETED page, evaluating it as it was before instantiation.
+             * The instantiated flag survives a skipped write and is cleared when reconciliation
+             * replaces or removes the original address. While set, treat the child like a
+             * WT_REF_DELETED page, evaluating it as it was before instantiation.
              *
              * We need to lock the ref for it to be safe to examine the page_del structure, in case
              * the transaction in it is unresolved and tries to roll back (which discards the

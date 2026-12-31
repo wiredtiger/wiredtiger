@@ -76,7 +76,7 @@ class test_layered_schema14(wttest.WiredTigerTestCase, suite_subprocess, DisaggS
 
     def recovery_conflict_regex(self, first_uri, second_uri):
         """
-        Recovery indexes files by ID and refuses to open metadata holding two on one ID, so a
+        Recovery finds files by ID and refuses to open metadata holding two on one ID, so a
         node cannot come back up while the conflict is still there.
         """
         first = re.escape(first_uri)

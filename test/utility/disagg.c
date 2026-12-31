@@ -42,14 +42,13 @@ testutil_disagg_storage_configuration(TEST_OPTS *opts, const char *home, char *d
         testutil_snprintf(ext_cfg, ext_cfg_size, TESTUTIL_ENV_CONFIG_DISAGG_EXT, opts->build_dir,
           opts->disagg.page_log, opts->disagg.page_log, opts->disagg.page_log_home, opts->delay_ms,
           opts->error_ms, opts->force_delay, opts->force_error, opts->disagg.page_log_map_size_mb,
-          opts->disagg.page_log_verbose);
+          opts->disagg.victim_cache_size_mb, opts->disagg.page_log_verbose);
 
         if (opts->disagg.key_provider != DISAGG_KEY_PROVIDER_OFF) {
             int version = (opts->disagg.key_provider == DISAGG_KEY_PROVIDER_PUSH) ? 1 : 0;
             testutil_snprintf(key_provider_ext_cfg, sizeof(key_provider_ext_cfg),
               TESTUTIL_ENV_CONFIG_KEY_PROVIDER_EXT, opts->build_dir, version);
-            testutil_strcat(
-              ext_cfg, ext_cfg_size + sizeof(key_provider_ext_cfg), key_provider_ext_cfg);
+            testutil_strcat(ext_cfg, ext_cfg_size, key_provider_ext_cfg);
         }
 
         testutil_snprintf(disagg_cfg, disagg_cfg_size, TESTUTIL_ENV_CONFIG_DISAGG,
@@ -145,7 +144,8 @@ testutil_disagg_preserve(WT_CONNECTION *conn, const char *subdir, uint64_t read_
      * transactions on a separate session: beginning a transaction on a session that still has the
      * metadata cursor positioned trips an assertion in __wt_session_copy_values.
      */
-    testutil_check(conn->open_session(conn, NULL, NULL, &read_session));
+    testutil_check(
+      conn->open_session(conn, NULL, "debug=(allow_internal_access=true)", &read_session));
     WT_CLEAR(dest_dir);
     WT_CLEAR(from_uri);
     WT_CLEAR(to_uri);

@@ -47,7 +47,7 @@ __wt_btree_stat_init(WT_SESSION_IMPL *session, WT_CURSOR_STAT *cst)
     WT_BM *bm;
     WT_BTREE *btree;
     WT_DSRC_STATS **stats;
-    uint64_t avg_internal_chain, avg_leaf_chain, internal_delta_pages, leaf_delta_pages;
+    uint64_t avg_internal_chain, avg_leaf_chain;
 
     btree = S2BT(session);
     bm = btree->bm;
@@ -77,18 +77,14 @@ __wt_btree_stat_init(WT_SESSION_IMPL *session, WT_CURSOR_STAT *cst)
     WT_STATP_DSRC_SET(
       session, stats, compress_precomp_intl_max_page_size, btree->maxintlpage_precomp);
 
-    /*
-     * Aggregation sums the slots without a lock, so a second read of the denominator can be zero
-     * after the check. Use the value that was tested.
-     */
-    internal_delta_pages = (uint64_t)WT_STAT_DSRC_READ(stats, rec_pages_with_internal_deltas);
-    avg_internal_chain = internal_delta_pages == 0 ?
+    avg_internal_chain = (uint64_t)WT_STAT_DSRC_READ(stats, rec_pages_with_internal_deltas) == 0 ?
       0 :
-      (uint64_t)WT_STAT_DSRC_READ(stats, rec_page_delta_internal) / internal_delta_pages;
-    leaf_delta_pages = (uint64_t)WT_STAT_DSRC_READ(stats, rec_pages_with_leaf_deltas);
-    avg_leaf_chain = leaf_delta_pages == 0 ?
+      (uint64_t)WT_STAT_DSRC_READ(stats, rec_page_delta_internal) /
+        (uint64_t)WT_STAT_DSRC_READ(stats, rec_pages_with_internal_deltas);
+    avg_leaf_chain = (uint64_t)WT_STAT_DSRC_READ(stats, rec_pages_with_leaf_deltas) == 0 ?
       0 :
-      (uint64_t)WT_STAT_DSRC_READ(stats, rec_page_delta_leaf) / leaf_delta_pages;
+      (uint64_t)WT_STAT_DSRC_READ(stats, rec_page_delta_leaf) /
+        (uint64_t)WT_STAT_DSRC_READ(stats, rec_pages_with_leaf_deltas);
     WT_STATP_DSRC_SET(
       session, stats, rec_average_internal_page_delta_chain_length, avg_internal_chain);
     WT_STATP_DSRC_SET(session, stats, rec_average_leaf_page_delta_chain_length, avg_leaf_chain);
@@ -136,10 +132,10 @@ __stat_tree_walk(WT_SESSION_IMPL *session)
     WT_STATP_DSRC_SET(session, stats, btree_column_rle, 0);
     WT_STATP_DSRC_SET(session, stats, btree_column_variable, 0);
     WT_STATP_DSRC_SET(session, stats, btree_entries, 0);
-    WT_STATP_DSRC_SET(session, stats, btree_obsolete_inline_analyzed, 0);
-    WT_STATP_DSRC_SET(session, stats, btree_obsolete_inline_bytes, 0);
-    WT_STATP_DSRC_SET(session, stats, btree_obsolete_inline_bytes_mixed, 0);
-    WT_STATP_DSRC_SET(session, stats, btree_obsolete_inline_pages, 0);
+    WT_STATP_DSRC_SET(session, stats, btree_obsolete_ondisk_kv_analyzed, 0);
+    WT_STATP_DSRC_SET(session, stats, btree_obsolete_ondisk_kv_bytes, 0);
+    WT_STATP_DSRC_SET(session, stats, btree_obsolete_ondisk_kv_bytes_mixed, 0);
+    WT_STATP_DSRC_SET(session, stats, btree_obsolete_ondisk_kv_pages, 0);
     WT_STATP_DSRC_SET(session, stats, btree_overflow, 0);
     WT_STATP_DSRC_SET(session, stats, btree_row_internal, 0);
     WT_STATP_DSRC_SET(session, stats, btree_row_leaf, 0);
@@ -332,7 +328,7 @@ __stat_page_row_leaf(WT_SESSION_IMPL *session, WT_PAGE *page, WT_DSRC_STATS **st
     WT_INSERT *ins;
     WT_ROW *rip;
     WT_UPDATE *upd;
-    uint64_t obsolete_bytes;
+    uint64_t key_size, obsolete_bytes;
     uint32_t empty_values, entry_cnt, i, ovfl_cnt;
     bool have_live, key;
 
@@ -379,16 +375,17 @@ __stat_page_row_leaf(WT_SESSION_IMPL *session, WT_PAGE *page, WT_DSRC_STATS **st
      * Zero-length values are the same, we have to look at the disk image to know. They aren't
      * stored but we know they exist if there are two keys in a row, or a key as the last item.
      *
-     * Globally obsolete inline bytes are counted in the same pass but only reported for a clean
+     * Globally obsolete on-disk bytes are counted in the same pass but only reported for a clean
      * page, since a dirty page's image is about to be replaced. A clean page reconciled by
      * checkpoint still has its pre-checkpoint image, so cells the checkpoint already dropped are
      * counted anyway: the result is an upper bound for those pages, in exchange for covering the
-     * cached working set. Only plain value cells carry inline payload, an overflow cell holds only
-     * an address. A value-copy cell has no payload of its own, but a live copy marks the page
-     * mixed.
+     * cached working set. A pair is obsolete when its value is, and only plain key and value cells
+     * carry inline payload: an overflow cell holds only an address and a value-copy cell's payload
+     * lives in its source cell.
      */
     if (page->dsk != NULL) {
         key = false;
+        key_size = 0;
         WT_CELL_FOREACH_KV (session, page->dsk, unpack) {
             switch (__wt_cell_type(unpack.cell)) {
             case WT_CELL_KEY_OVFL:
@@ -400,20 +397,19 @@ __stat_page_row_leaf(WT_SESSION_IMPL *session, WT_PAGE *page, WT_DSRC_STATS **st
                     have_live = true;
                 }
                 key = true;
+                key_size = unpack.type == WT_CELL_KEY ? unpack.size : 0;
                 break;
             case WT_CELL_VALUE:
+            case WT_CELL_VALUE_COPY:
             case WT_CELL_VALUE_OVFL:
                 key = false;
                 if (!__wt_txn_tw_stop_visible_all(session, &unpack.tw))
                     have_live = true;
-                else if (unpack.type == WT_CELL_VALUE)
-                    obsolete_bytes += unpack.size;
-                break;
-            case WT_CELL_VALUE_COPY:
-                /* Payload lives in the source cell; unpack.size would count it again. */
-                key = false;
-                if (!__wt_txn_tw_stop_visible_all(session, &unpack.tw))
-                    have_live = true;
+                else {
+                    obsolete_bytes += key_size;
+                    if (__wt_cell_type(unpack.cell) == WT_CELL_VALUE)
+                        obsolete_bytes += unpack.size;
+                }
                 break;
             default:
                 key = false;
@@ -427,13 +423,13 @@ __stat_page_row_leaf(WT_SESSION_IMPL *session, WT_PAGE *page, WT_DSRC_STATS **st
         }
 
         if (!__wt_page_is_modified(page)) {
-            WT_STATP_DSRC_INCR(session, stats, btree_obsolete_inline_analyzed);
+            WT_STATP_DSRC_INCR(session, stats, btree_obsolete_ondisk_kv_analyzed);
             if (obsolete_bytes != 0) {
-                WT_STATP_DSRC_INCR(session, stats, btree_obsolete_inline_pages);
-                WT_STATP_DSRC_INCRV(session, stats, btree_obsolete_inline_bytes, obsolete_bytes);
+                WT_STATP_DSRC_INCR(session, stats, btree_obsolete_ondisk_kv_pages);
+                WT_STATP_DSRC_INCRV(session, stats, btree_obsolete_ondisk_kv_bytes, obsolete_bytes);
                 if (have_live)
                     WT_STATP_DSRC_INCRV(
-                      session, stats, btree_obsolete_inline_bytes_mixed, obsolete_bytes);
+                      session, stats, btree_obsolete_ondisk_kv_bytes_mixed, obsolete_bytes);
             }
         }
     }
@@ -526,7 +522,7 @@ __size_stat_overflow(WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr_
     const WT_PAGE_HEADER *dsk;
 
     WT_RET(__wt_scr_alloc(session, 0, &tmp));
-    WT_ERR(__wt_blkcache_read(session, tmp, NULL, addr, addr_size));
+    WT_ERR(__wt_bm_read_page(session, tmp, NULL, addr, addr_size));
 
     dsk = tmp->data;
     if (dsk->type != WT_PAGE_OVFL)

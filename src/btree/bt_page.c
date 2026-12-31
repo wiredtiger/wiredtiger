@@ -222,7 +222,14 @@ __page_init_delta_leaf_merge_state(WT_SESSION_IMPL *session, WT_BTREE *btree, WT
   size_t delta_size, WTI_DELTA_LEAF_MERGE_STATE **sp)
 {
     WTI_DELTA_LEAF_MERGE_STATE *s = NULL;
+
     WT_RET(__wt_calloc_def(session, delta_size, &s));
+
+    /*
+     * Publish the array before initializing its entries: if a per-entry allocation fails part-way
+     * through the loop, the caller's cleanup must be able to reach the entries already initialized.
+     */
+    *sp = s;
 
     for (size_t i = 0; i < delta_size; i++) {
         WT_PAGE_HEADER *tmp = (WT_PAGE_HEADER *)deltas[i].data;
@@ -232,7 +239,6 @@ __page_init_delta_leaf_merge_state(WT_SESSION_IMPL *session, WT_BTREE *btree, WT
         WT_RET(__wt_scr_alloc(session, 0, &s[i].current_key));
         WT_RET(__wt_calloc_one(session, &s[i].unpack));
     }
-    *sp = s;
 
     return (0);
 }
@@ -246,11 +252,21 @@ __page_free_delta_leaf_merge_state(
   WT_SESSION_IMPL *session, size_t delta_size, WTI_DELTA_LEAF_MERGE_STATE **sp)
 {
     WTI_DELTA_LEAF_MERGE_STATE *s = *sp;
+
+    /*
+     * Initialization can fail before the array is allocated, leaving it NULL with nothing to
+     * release. Entries the allocation did not initialize are zero-filled, so releasing them is a
+     * no-op.
+     */
+    if (s == NULL)
+        return;
+
     for (size_t i = 0; i < delta_size; i++) {
         __wt_scr_free(session, &s[i].current_key);
         __wt_free(session, s[i].unpack);
     }
     __wt_free(session, s);
+    *sp = NULL;
 }
 
 /*
@@ -424,7 +440,7 @@ __wti_page_merge_deltas_with_base_image_leaf(WT_SESSION_IMPL *session, WT_ITEM *
                 --base_state.entries;
         }
         /* After the first iteration, we prefix compress keys if this is configured.*/
-        disk_s.key_pfx_compress = btree->prefix_compression;
+        disk_s.key_pfx_compress = F_ISSET(btree, WT_BTREE_PREFIX_COMPRESSION);
     }
 
     /* Finalize header once after all appends. */
@@ -555,7 +571,7 @@ __wti_page_merge_deltas_with_base_image_int(WT_SESSION_IMPL *session, WT_ITEM *d
     new_image->size = WT_PTRDIFF(cell_ptr, new_image->data);
 
     WT_ERR(__wt_cell_pack_internal_key_addr(
-      session, new_image, &base_state.unpack_key, &base_state.unpack_val, NULL, false, &cell_ptr));
+      session, new_image, &base_state.unpack_key, &base_state.unpack_val, &cell_ptr));
     /* key + value cells */
     entry_count += 2;
 #ifdef HAVE_DIAGNOSTIC
@@ -635,8 +651,8 @@ __wti_page_merge_deltas_with_base_image_int(WT_SESSION_IMPL *session, WT_ITEM *d
 
         if (cmp < 0) {
             /* Base entry wins: pack it and advance the base stream. */
-            WT_ERR(__wt_cell_pack_internal_key_addr(session, new_image, &base_state.unpack_key,
-              &base_state.unpack_val, NULL, false, &cell_ptr));
+            WT_ERR(__wt_cell_pack_internal_key_addr(
+              session, new_image, &base_state.unpack_key, &base_state.unpack_val, &cell_ptr));
             /* key + value cells */
             entry_count += 2;
 #ifdef HAVE_DIAGNOSTIC
@@ -647,8 +663,8 @@ __wti_page_merge_deltas_with_base_image_int(WT_SESSION_IMPL *session, WT_ITEM *d
         } else {
             /* Delta entry wins (or equal): pack it if visible, then advance the delta stream. */
             if (!__wt_delta_cell_type_visible_all(&delta_state[j].unpack)) {
-                WT_ERR(__wt_cell_pack_internal_key_addr(
-                  session, new_image, NULL, NULL, &delta_state[j].unpack, true, &cell_ptr));
+                WT_ERR(__wt_cell_pack_internal_key_addr(session, new_image,
+                  &delta_state[j].unpack.key, &delta_state[j].unpack.value, &cell_ptr));
                 /* key + value cells */
                 entry_count += 2;
 #ifdef HAVE_DIAGNOSTIC
@@ -1258,7 +1274,7 @@ __inmem_deleted_ref_should_dirty_parent(WT_SESSION_IMPL *session)
      * FIXME-WT-18564: local block manager trees rely on this dirtying to reclaim the blocks of
      * deleted children, so the suppression cannot extend to them until that path is covered.
      */
-    return (S2BT(session)->modified &&
+    return (__wt_atomic_load_bool_relaxed(&S2BT(session)->modified) &&
       (!F_ISSET(S2BT(session), WT_BTREE_DISAGGREGATED) ||
         session != S2C(session)->cc_cleanup.session));
 }
