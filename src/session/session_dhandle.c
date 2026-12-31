@@ -108,6 +108,8 @@ __wt_session_dhandle_try_writelock(WT_SESSION_IMPL *session)
     return (ret);
 }
 
+static void __session_dhandle_bucket_evict(WT_SESSION_IMPL *session, uint64_t bucket);
+
 /*
  * __session_add_dhandle --
  *     Add a handle to the session's cache.
@@ -124,6 +126,8 @@ __session_add_dhandle(WT_SESSION_IMPL *session)
     dhandle_cache->dhandle = session->dhandle;
 
     bucket = dhandle_cache->dhandle->name_hash & (S2C(session)->dh_hash_size - 1);
+    /* Evict before insert so the handle just obtained is never the one dropped. */
+    __session_dhandle_bucket_evict(session, bucket);
     TAILQ_INSERT_HEAD(&session->dhandles, dhandle_cache, q);
     TAILQ_INSERT_HEAD(&session->dhhash[bucket], dhandle_cache, hashq);
 
@@ -145,6 +149,32 @@ __session_discard_dhandle(WT_SESSION_IMPL *session, WT_DATA_HANDLE_CACHE *dhandl
 
     WT_DHANDLE_RELEASE(dhandle_cache->dhandle);
     __wt_overwrite_and_free(session, dhandle_cache);
+}
+
+/*
+ * __session_dhandle_bucket_evict --
+ *     Drop the oldest non-metadata handle once a session hash bucket is full.
+ */
+static void
+__session_dhandle_bucket_evict(WT_SESSION_IMPL *session, uint64_t bucket)
+{
+    WT_DATA_HANDLE_CACHE *dhandle_cache, *victim;
+    u_int len;
+
+    /*
+     * The tail is the least recently used entry. Find never drops the metadata handle.
+     */
+    len = 0;
+    victim = NULL;
+    TAILQ_FOREACH (dhandle_cache, &session->dhhash[bucket], hashq) {
+        ++len;
+        if (!WT_IS_METADATA(dhandle_cache->dhandle))
+            victim = dhandle_cache;
+    }
+    if (len < WT_SESSION_DHANDLE_BUCKET_MAX || victim == NULL)
+        return;
+
+    __session_discard_dhandle(session, victim);
 }
 
 /*
@@ -179,6 +209,12 @@ retry:
         if (checkpoint != NULL && dhandle->checkpoint != NULL &&
           strcmp(checkpoint, dhandle->checkpoint) == 0)
             break;
+    }
+
+    /* A hit is most recently used, so it belongs at the head. */
+    if (dhandle_cache != NULL && dhandle_cache != TAILQ_FIRST(&session->dhhash[bucket])) {
+        TAILQ_REMOVE(&session->dhhash[bucket], dhandle_cache, hashq);
+        TAILQ_INSERT_HEAD(&session->dhhash[bucket], dhandle_cache, hashq);
     }
 
     *dhandle_cachep = dhandle_cache;
