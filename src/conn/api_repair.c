@@ -46,6 +46,7 @@ static int __repair_config_set_command(
 static int __repair_fetch_database_size(WT_SESSION_IMPL *, WT_ITEM *, bool);
 static int __repair_fetch_metadata(WT_SESSION_IMPL *, WT_ITEM *, const char *, const char *, bool);
 static int __repair_fix_btree_size(WT_SESSION_IMPL *, WT_ITEM *, const char *);
+static int __repair_stable_to_layered(WT_SESSION_IMPL *, const char *, WT_ITEM *, bool *);
 
 /*
  * WT_ERR_REPORT --
@@ -156,6 +157,37 @@ err:
 }
 
 /*
+ * __repair_stable_to_layered --
+ *     Map a stable table URI to the layered table that owns it, leaving any other URI for the
+ *     caller to handle.
+ */
+static int
+__repair_stable_to_layered(
+  WT_SESSION_IMPL *session, const char *uri, WT_ITEM *layered_uri, bool *mappedp)
+{
+    WT_DECL_RET;
+
+    *mappedp = false;
+
+    const char *name = uri;
+    if (!WT_PREFIX_SKIP(name, "file:") || !WT_SUFFIX_MATCH(name, ".wt_stable"))
+        return (0);
+
+    WT_RET(__wt_buf_fmt(
+      session, layered_uri, "layered:%.*s", (int)(strlen(name) - strlen(".wt_stable")), name));
+
+    /* A name ending in ".wt_stable" need not be a stable table, so confirm the owner exists. */
+    char *config;
+    WT_RET_NOTFOUND_OK(ret = __wt_metadata_search(session, layered_uri->data, &config));
+    if (ret == WT_NOTFOUND)
+        return (0);
+    __wt_free(session, config);
+
+    *mappedp = true;
+    return (0);
+}
+
+/*
  * __verify_fix_btree_size_one --
  *     Append verify info to the report and run the verify command with fix_btree_size=true on given
  *     URI.
@@ -177,14 +209,21 @@ static int
 __repair_fix_btree_size(WT_SESSION_IMPL *session, WT_ITEM *report, const char *uri)
 {
     WT_CURSOR *cursor;
+    WT_DECL_ITEM(layered_uri);
     WT_DECL_RET;
     const char *key, *value;
 
     cursor = NULL;
 
-    if (uri != NULL)
-        WT_ERR(__verify_fix_btree_size_one(session, report, uri));
-    else {
+    WT_ERR(__wt_scr_alloc(session, 0, &layered_uri));
+
+    if (uri != NULL) {
+        bool mapped;
+
+        /* Anything that is not a stable table is passed through for the session API to judge. */
+        WT_ERR(__repair_stable_to_layered(session, uri, layered_uri, &mapped));
+        WT_ERR(__verify_fix_btree_size_one(session, report, mapped ? layered_uri->data : uri));
+    } else {
         /* Walk the metadata and verify every shared file. */
         WT_ERR(__wt_metadata_cursor(session, &cursor));
         while ((ret = cursor->next(cursor)) == 0) {
@@ -198,7 +237,18 @@ __repair_fix_btree_size(WT_SESSION_IMPL *session, WT_ITEM *report, const char *u
              */
             if (strcmp(key, WT_DISAGG_METADATA_URI) == 0 || strcmp(key, WT_HS_URI_SHARED) == 0)
                 continue;
-            WT_ERR(__verify_fix_btree_size_one(session, report, key));
+            bool mapped;
+            WT_ERR(__repair_stable_to_layered(session, key, layered_uri, &mapped));
+            /*
+             * The name check matches a stable table the same way, so a match with no layered table
+             * is a file the session API refuses and the walk cannot verify.
+             */
+            if (!mapped && WT_URI_IS_STABLE(key)) {
+                WT_ERR(__wt_buf_catfmt(
+                  session, report, "fix_btree_size: skipping %s, it has no layered table\n", key));
+                continue;
+            }
+            WT_ERR(__verify_fix_btree_size_one(session, report, mapped ? layered_uri->data : key));
         }
         WT_ERR_NOTFOUND_OK(ret, false);
         WT_TRET(__wt_metadata_cursor_release(session, &cursor));
@@ -212,6 +262,7 @@ __repair_fix_btree_size(WT_SESSION_IMPL *session, WT_ITEM *report, const char *u
 err:
     if (cursor != NULL)
         WT_TRET(__wt_metadata_cursor_release(session, &cursor));
+    __wt_scr_free(session, &layered_uri);
     return (ret);
 }
 
@@ -225,9 +276,9 @@ __repair_config_set_command(WT_SESSION_IMPL *session, WT_ITEM *report, WT_CONFIG
 {
     WT_CONFIG_ITEM item;
     WT_DECL_RET;
-    bool require_disagg;
+    bool require_disagg, require_leader;
 
-    require_disagg = false;
+    require_disagg = require_leader = false;
 
     if (repair_config->command != WT_REPAIR_COMMAND_NONE)
         WT_ERR_REPORT(session, EINVAL, "Only one command is allowed in the config");
@@ -268,12 +319,22 @@ __repair_config_set_command(WT_SESSION_IMPL *session, WT_ITEM *report, WT_CONFIG
         if (!WT_CHECK_AND_RESET(ret, WT_NOTFOUND) && item.len != 0)
             WT_ERR(__wt_strndup(session, item.str, item.len, &repair_config->fix_btree_size.uri));
 
-        require_disagg = true;
+        require_disagg = require_leader = true;
     }
 
     if (require_disagg && !__wt_disagg_has_picked_up_checkpoint(session))
         WT_ERR_REPORT(session, EINVAL,
           "This command requires a disaggregated connection with a valid checkpoint");
+
+    /*
+     * Verifying a layered table on a follower returns success without reading a tree that has no
+     * checkpoint to read, so refuse the command here rather than wait for the verify configuration
+     * check to reject it.
+     */
+    if (require_leader &&
+      !__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
+        WT_ERR_REPORT(
+          session, ENOTSUP, "fix_btree_size requires a disaggregated leader connection");
 
 err:
     return (ret);
@@ -368,13 +429,6 @@ wiredtiger_repair(WT_CONNECTION *connection, const char *config)
     WT_ERR(connection->open_session(connection, NULL, NULL, (WT_SESSION **)&session));
 
     WT_ERR(__repair_config_decode(session, report, config, &repair_config));
-
-    /*
-     * B-tree size repair verifies shared constituent files directly. FIXME-WT-19380: Consider
-     * avoiding direct constituent verification.
-     */
-    if (repair_config.command == WT_REPAIR_COMMAND_FIX_BTREE_SIZE)
-        WT_ERR(session->iface.reconfigure(&session->iface, "debug=(allow_internal_access=true)"));
 
     switch (repair_config.command) {
     case WT_REPAIR_COMMAND_FETCH_DATABASE_SIZE:

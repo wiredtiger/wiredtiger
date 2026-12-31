@@ -140,9 +140,9 @@ class test_verify_btree_size(wttest.WiredTigerTestCase):
         self.assertEqual(int(sizes[0]), corrected_size,
             f"fetch_metadata size {sizes[0]} != corrected size {corrected_size}")
 
-    def test_fix_btree_size_via_repair(self):
-        # The wiredtiger_repair fix_btree_size command runs the same verify-and-correct flow,
-        # then checkpoints to persist the corrected metadata.
+    def repair_one_uri(self, uri):
+        # Corrupt the stable file's recorded size, repair through the given URI, check the size
+        # was put back, and return the report for the caller to inspect.
         self.session.create(self.uri, 'key_format=S,value_format=S')
         self.populate()
 
@@ -156,13 +156,24 @@ class test_verify_btree_size(wttest.WiredTigerTestCase):
 
         with self.customStdoutPattern(
                 lambda output: self.assertRegex(output, self.correcting_pattern)):
-            report = wiredtiger.wiredtiger_repair(
-                self.conn, f'fix_btree_size=(uri="{self.stable_uri}")')
-        self.assertIn(f'fix_btree_size: verifying {self.stable_uri}', report)
+            report = wiredtiger.wiredtiger_repair(self.conn, f'fix_btree_size=(uri="{uri}")')
         self.assertIn('checkpointing to persist corrections', report)
         self.assertNotIn('Failed', report)
         self.assertEqual(self.get_ckpt_size(), real_size,
             "repair fix_btree_size should restore the size derived from the tree")
+        return report
+
+    def test_fix_btree_size_via_repair(self):
+        # The wiredtiger_repair fix_btree_size command runs the same verify-and-correct flow,
+        # then checkpoints to persist the corrected metadata. A stable file names the layered
+        # table that owns it, which is what the repair verifies.
+        report = self.repair_one_uri(self.stable_uri)
+        self.assertIn(f'fix_btree_size: verifying {self.uri}', report)
+
+    def test_fix_btree_size_via_repair_layered_uri(self):
+        # The layered table can be named directly, with the same result.
+        report = self.repair_one_uri(self.uri)
+        self.assertIn(f'fix_btree_size: verifying {self.uri}', report)
 
     def test_fix_btree_size_no_uri_all_files(self):
         # With no uri, repair must walk the metadata and verify every stable file, not just
@@ -191,11 +202,57 @@ class test_verify_btree_size(wttest.WiredTigerTestCase):
                 lambda output: self.assertRegex(output, self.correcting_pattern)):
             report = wiredtiger.wiredtiger_repair(self.conn, 'fix_btree_size=()')
 
-        # Every stable file must appear in the report and get its size corrected.
-        for i, stable_uri in enumerate(stable_uris):
-            self.assertIn(f'fix_btree_size: verifying {stable_uri}', report)
+        # Every stable file must be reached through its layered table and get its size corrected.
+        for i, (uri, stable_uri) in enumerate(zip(uris, stable_uris)):
+            self.assertIn(f'fix_btree_size: verifying {uri}', report)
             self.assertEqual(self.get_ckpt_size(stable_uri), real_sizes[i],
                 f"no-uri repair should correct {stable_uri}")
+
+    def test_fix_btree_size_no_uri_skips_an_unowned_stable_file(self):
+        # A stable file whose layered table is gone cannot be reached through it, so the no-uri
+        # walk reports it and carries on with the rest.
+        owned, unowned = f'{self.uri_base}_owned', f'{self.uri_base}_unowned'
+        for base in (owned, unowned):
+            self.session.create(f'layered:{base}', 'key_format=S,value_format=S')
+            self.populate(f'layered:{base}')
+        real_size = self.get_ckpt_size(f'file:{owned}.wt_stable')
+
+        self.reopen_conn()
+        self.set_ckpt_size(1, f'file:{owned}.wt_stable')
+
+        # Drop the layered entry on its own, leaving the stable file with no owner.
+        cursor = self.session.open_cursor('metadata:', None, 'readonly=0')
+        cursor.set_key(f'layered:{unowned}')
+        self.assertEqual(cursor.search(), 0)
+        cursor.remove()
+        cursor.close()
+
+        with self.customStdoutPattern(
+                lambda output: self.assertRegex(output, self.correcting_pattern)):
+            report = wiredtiger.wiredtiger_repair(self.conn, 'fix_btree_size=()')
+
+        self.assertIn(
+            f'fix_btree_size: skipping file:{unowned}.wt_stable, it has no layered table', report)
+        self.assertIn(f'fix_btree_size: verifying layered:{owned}', report)
+        self.assertNotIn('Failed', report)
+        self.assertEqual(self.get_ckpt_size(f'file:{owned}.wt_stable'), real_size,
+            "a skipped stable file must not stop the walk correcting the rest")
+
+    def test_fix_btree_size_via_repair_requires_leader(self):
+        # The repair command refuses on a follower, whether or not the layered table has a
+        # checkpoint for the follower to look at.
+        self.session.create(self.uri, 'key_format=S,value_format=S')
+        self.populate()
+        no_ckpt_base = self.uri_base + '_no_ckpt'
+        self.session.create(f'layered:{no_ckpt_base}', 'key_format=S,value_format=S')
+
+        self.conn.reconfigure('disaggregated=(role="follower")')
+
+        for uri in (self.stable_uri, f'file:{no_ckpt_base}.wt_stable', self.uri):
+            report = wiredtiger.wiredtiger_repair(self.conn, f'fix_btree_size=(uri="{uri}")')
+            self.assertIn('requires a disaggregated leader connection', report,
+                f"repair of {uri} on a follower should be refused with a reason")
+            self.assertNotIn('checkpointing to persist corrections', report)
 
     def test_fix_btree_size_requires_leader(self):
         # fix_btree_size is rejected on a follower. The follower skips verify until it has picked
