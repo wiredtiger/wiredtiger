@@ -434,9 +434,7 @@ __wt_compact(WT_SESSION_IMPL *session)
      * further in.
      */
     if (session->compact_state != WT_COMPACT_SUCCESS) {
-        __wt_spin_lock(session, &bm->block->live_lock);
         can_truncate = bm->can_truncate(bm, session);
-        __wt_spin_unlock(session, &bm->block->live_lock);
         if (can_truncate) {
             __wt_verbose_debug1(session, WT_VERB_COMPACT,
               "%s: no pages rewritten, the free end of the file will be truncated by compact's "

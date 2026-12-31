@@ -691,12 +691,21 @@ __bm_write_size_readonly(WT_BM *bm, WT_SESSION_IMPL *session, size_t *sizep)
 
 /*
  * __bm_can_truncate --
- *     Check if a file has available space at the end of the file.
+ *     Check if a file has available space at the end of the file. The live extent list changes
+ *     under checkpoint, so take the live lock.
  */
 static bool
 __bm_can_truncate(WT_BM *bm, WT_SESSION_IMPL *session)
 {
-    return (__wt_block_extlist_can_truncate(session, bm->block, &bm->block->live.avail));
+    WT_BLOCK *block;
+    bool can_truncate;
+
+    block = bm->block;
+    __wt_spin_lock(session, &block->live_lock);
+    can_truncate = __wt_block_extlist_can_truncate(session, block, &block->live.avail);
+    __wt_spin_unlock(session, &block->live_lock);
+
+    return (can_truncate);
 }
 
 /*

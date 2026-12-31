@@ -1349,12 +1349,15 @@ err:
 
 /*
  * __wt_block_extlist_can_truncate --
- *     Check if there is an available extent at the end of the file that can be truncated.
+ *     Check if there is an available extent at the end of the file that can be truncated. The
+ *     caller must hold the block's live lock.
  */
 bool
 __wt_block_extlist_can_truncate(WT_SESSION_IMPL *session, WT_BLOCK *block, WT_EXTLIST *el)
 {
     WT_EXT **astack[WT_SKIP_MAXDEPTH], *ext;
+
+    WT_ASSERT_SPINLOCK_OWNED(session, &block->live_lock);
 
     /* Retrieve the last available extent. */
     if ((ext = __block_off_srch_last(el->off, astack)) == NULL)
