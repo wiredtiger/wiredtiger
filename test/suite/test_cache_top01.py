@@ -221,14 +221,13 @@ class cache_top_base(wttest.WiredTigerTestCase):
         return threshold
 
     # A verbose report is emitted by a background server, so poll for it with a deadline rather
-    # than sleeping for one. Accumulates output until a whole report has arrived, since the server
-    # can be caught midway through printing one.
+    # than sleeping for one. The server can be caught midway through printing a report, so read
+    # again from the same position until a whole one has arrived: moving the position between
+    # reads would drop whatever the server printed in between.
     def wait_for_report(self, msg, timeout = 60):
         deadline = time.time() + timeout
-        text = ''
         while True:
-            text += self.readStdout(200000)
-            self.cleanStdout()
+            text = self.readStdout(200000)
             if all(r in self.parse_report(text) for r in self.rankings):
                 return text
             self.assertLess(time.time(), deadline, msg)
