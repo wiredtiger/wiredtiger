@@ -162,8 +162,7 @@ __session_dhandle_bucket_evict(WT_SESSION_IMPL *session, uint64_t bucket)
     u_int len;
 
     /*
-     * New handles are inserted at the head, so the last non-metadata entry is the oldest one this
-     * cache is allowed to drop. Find never drops the metadata handle.
+     * The tail is the least recently used entry. Find never drops the metadata handle.
      */
     len = 0;
     victim = NULL;
@@ -210,6 +209,12 @@ retry:
         if (checkpoint != NULL && dhandle->checkpoint != NULL &&
           strcmp(checkpoint, dhandle->checkpoint) == 0)
             break;
+    }
+
+    /* A hit is most recently used, so it belongs at the head. */
+    if (dhandle_cache != NULL && dhandle_cache != TAILQ_FIRST(&session->dhhash[bucket])) {
+        TAILQ_REMOVE(&session->dhhash[bucket], dhandle_cache, hashq);
+        TAILQ_INSERT_HEAD(&session->dhhash[bucket], dhandle_cache, hashq);
     }
 
     *dhandle_cachep = dhandle_cache;
