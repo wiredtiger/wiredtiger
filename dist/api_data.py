@@ -1481,8 +1481,14 @@ wiredtiger_open_common =\
             configure the number of hash buckets for most system hash arrays''',
             min='64', max='65536'),
         Config('dhandle_buckets', 512, r'''
-            configure the number of hash buckets for hash arrays relating to data handles''',
+            configure the initial number of hash buckets for hash arrays relating to data handles.
+            The arrays start with this number of buckets and grow as more data handles are open or
+            cached''',
             min='64', max='65536'),
+        Config('dhandle_buckets_max', 262144, r'''
+            configure the maximum number of hash buckets the hash arrays relating to data handles
+            grow to. Must be a power of 2 no smaller than \c dhandle_buckets''',
+            min='64', max='1073741824'),
         ]),
     Config('hazard_max', '1000', r'''
         maximum number of simultaneous hazard pointers per session handle''',

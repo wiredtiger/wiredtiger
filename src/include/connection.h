@@ -784,6 +784,7 @@ struct __wt_conn_sweep {
         TAILQ_INSERT_HEAD(&(conn)->dhqh, dhandle, q);                                            \
         TAILQ_INSERT_HEAD(&(conn)->dhhash[bucket], dhandle, hashq);                              \
         ++(conn)->dh_bucket_count[bucket];                                                       \
+        ++(conn)->dh_hash_count;                                                                 \
         (void)__wt_atomic_add_uint64_relaxed(&(conn)->dhandle_count, 1);                         \
         if (WT_DHANDLE_IS_CHECKPOINT(dhandle))                                                   \
             (void)__wt_atomic_add_uint64_relaxed(&(conn)->dhandle_checkpoint_count, 1);          \
@@ -797,6 +798,7 @@ struct __wt_conn_sweep {
         TAILQ_REMOVE(&(conn)->dhqh, dhandle, q);                                                 \
         TAILQ_REMOVE(&(conn)->dhhash[bucket], dhandle, hashq);                                   \
         --(conn)->dh_bucket_count[bucket];                                                       \
+        --(conn)->dh_hash_count;                                                                 \
         (void)__wt_atomic_sub_uint64_relaxed(&(conn)->dhandle_count, 1);                         \
         if (WT_DHANDLE_IS_CHECKPOINT(dhandle))                                                   \
             (void)__wt_atomic_sub_uint64_relaxed(&(conn)->dhandle_checkpoint_count, 1);          \
@@ -995,10 +997,13 @@ struct __wt_connection_impl {
     /* Cache pool queue */
     TAILQ_ENTRY(__wt_connection_impl) cpq;
 
-    const char *home;         /* Database home */
-    const char *error_prefix; /* Database error prefix */
-    uint64_t dh_hash_size;    /* Data handle hash bucket array size */
-    uint64_t hash_size;       /* General hash bucket array size */
+    const char *home;              /* Database home */
+    const char *error_prefix;      /* Database error prefix */
+    uint64_t dh_hash_count;        /* Locked: handles in the data handle hash array */
+    uint64_t dh_hash_size;         /* Locked: data handle hash bucket array size */
+    uint64_t dh_hash_size_initial; /* Configured data handle hash bucket array size */
+    uint64_t dh_hash_size_max;     /* Data handle hash bucket array size limit */
+    uint64_t hash_size;            /* General hash bucket array size */
 
     WT_VERSION recovery_version; /* Version of the database being recovered */
 

@@ -74,6 +74,15 @@ class test_config09(wttest.WiredTigerTestCase):
         config = 'hash=(dhandle_buckets=1000)'
         self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
             lambda: self.wiredtiger_open('.', config), msg)
+        config = 'hash=(dhandle_buckets_max=1000)'
+        self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
+            lambda: self.wiredtiger_open('.', config), msg)
+
+        # Verify the message when the maximum is below the initial size.
+        msg = '/smaller than dhandle_buckets/'
+        config = 'hash=(dhandle_buckets=1024,dhandle_buckets_max=512)'
+        self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
+            lambda: self.wiredtiger_open('.', config), msg)
 
     def test_config09(self):
         self.create_tables()
