@@ -102,6 +102,7 @@ struct __wt_truncate_list {
 
     /* Read/write lock. Any modification to the list must be done under a write lock. */
     WT_RWLOCK lock;
+    wt_shared uint64_t entry_count; /* Entry count; relaxed empty check before locking */
 };
 
 /*

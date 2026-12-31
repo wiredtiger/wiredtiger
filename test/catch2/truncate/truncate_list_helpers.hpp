@@ -37,6 +37,14 @@ using truncate_range = std::pair<WT_ITEM, WT_ITEM>;
 
 [[nodiscard]] WT_TXN_OP *last_txn_op(WT_SESSION_IMPL &session);
 
+inline void
+append_truncate_entry(WT_TRUNCATE_LIST &list, WT_TRUNCATE *entry)
+{
+    TAILQ_INSERT_TAIL(&list.qh, entry, q);
+    __wt_atomic_store_uint64_relaxed(
+      &list.entry_count, __wt_atomic_load_uint64_relaxed(&list.entry_count) + 1);
+}
+
 class truncate_list_fixture {
 public:
     truncate_list_fixture();

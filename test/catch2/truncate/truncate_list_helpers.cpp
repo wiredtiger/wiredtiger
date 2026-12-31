@@ -72,6 +72,7 @@ truncate_list_fixture::truncate_list_fixture()
 {
     _table.iface.name = "layered:truncate_list_fixture";
     TAILQ_INIT(&_table.truncate_list.qh);
+    __wt_atomic_store_uint64_relaxed(&_table.truncate_list.entry_count, 0);
     CHECK(__wt_rwlock_init(_session, &_table.truncate_list.lock) == 0);
     CHECK(truncate_list_size(_table) == 0);
 }
@@ -86,6 +87,7 @@ truncate_list_fixture::~truncate_list_fixture()
         TAILQ_REMOVE(&_table.truncate_list.qh, entry, q);
         __wt_free(_session, entry);
     }
+    __wt_atomic_store_uint64_relaxed(&_table.truncate_list.entry_count, 0);
 
     if (had_data)
         WT_DHANDLE_RELEASE(&_table.iface);
@@ -111,10 +113,11 @@ truncate_list_fixture::add_entry(const WT_ITEM &start, const WT_ITEM &stop)
 
     const auto initial_size = truncate_list_size(_table);
 
-    TAILQ_INSERT_TAIL(&_table.truncate_list.qh, entry, q);
+    append_truncate_entry(_table.truncate_list, entry);
 
     const auto expected_size = initial_size + 1;
     CHECK(truncate_list_size(_table) == expected_size);
+    CHECK(__wt_atomic_load_uint64_relaxed(&_table.truncate_list.entry_count) == expected_size);
     return entry;
 }
 

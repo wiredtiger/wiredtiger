@@ -43,6 +43,7 @@ public:
 
         layered_table.iface.name = "layered:test_layered_truncate_visibility";
         TAILQ_INIT(&layered_table.truncate_list.qh);
+        __wt_atomic_store_uint64_relaxed(&layered_table.truncate_list.entry_count, 0);
         REQUIRE(__wt_rwlock_init(session, &layered_table.truncate_list.lock) == 0);
     }
 
@@ -120,7 +121,7 @@ public:
         REQUIRE(__wt_buf_set(session, &entry->start_key, start, strlen(start)) == 0);
         REQUIRE(__wt_buf_set(session, &entry->stop_key, stop, strlen(stop)) == 0);
 
-        TAILQ_INSERT_TAIL(&layered_table.truncate_list.qh, entry, q);
+        truncate_list_helpers::append_truncate_entry(layered_table.truncate_list, entry);
         return entry;
     }
 
