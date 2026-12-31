@@ -35,54 +35,32 @@ __conn_compat_parse(
 }
 
 /*
- * __wti_conn_compat_config --
- *     Configure compatibility version.
+ * __conn_compat_change --
+ *     Apply a compatibility version change. The caller must hold the checkpoint lock on a
+ *     reconfigure: checkpoints must not span a version change.
  */
-int
-__wti_conn_compat_config(WT_SESSION_IMPL *session, const char **cfg, bool reconfig)
+static int
+__conn_compat_change(WT_SESSION_IMPL *session, const char **cfg, bool reconfig,
+  WT_VERSION new_compat, WT_VERSION *max_compatp, WT_VERSION *min_compatp)
 {
     WT_CONFIG_ITEM cval;
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
-    WT_VERSION max_compat, min_compat, new_compat;
+    WT_VERSION max_compat, min_compat;
     char *value;
-    bool txn_active, unchg;
+    bool txn_active;
 
     conn = S2C(session);
     value = NULL;
-    max_compat = min_compat = new_compat = WT_NO_VERSION;
-    unchg = false;
+    max_compat = min_compat = WT_NO_VERSION;
 
-    WT_RET(__wt_config_gets(session, cfg, "compatibility.release", &cval));
-    if (cval.len == 0) {
-        new_compat.major = WIREDTIGER_VERSION_MAJOR;
-        new_compat.minor = WIREDTIGER_VERSION_MINOR;
-        F_CLR_ATOMIC_32(conn, WT_CONN_COMPATIBILITY);
-    } else {
-        WT_RET(__conn_compat_parse(session, &cval, &new_compat.major, &new_compat.minor));
-
-        /*
-         * If the user is running downgraded, then the compatibility string is part of the
-         * configuration string. Determine if the user is actually changing the compatibility.
-         */
-        if (reconfig && __wt_version_eq(new_compat, conn->compat_version))
-            unchg = true;
-        else {
-            /*
-             * We're doing an upgrade or downgrade, check whether transactions are active.
-             */
-            WT_RET(__wt_txn_activity_check(session, &txn_active));
-            if (txn_active)
-                WT_RET_MSG(session, ENOTSUP, "system must be quiescent for upgrade or downgrade");
-        }
-        F_SET_ATOMIC_32(conn, WT_CONN_COMPATIBILITY);
+    /* On reconfigure, check transaction activity only after any checkpoint has finished. */
+    if (reconfig) {
+        WT_ASSERT_SPINLOCK_OWNED(session, &conn->checkpoint_lock);
+        WT_RET(__wt_txn_activity_check(session, &txn_active));
+        if (txn_active)
+            WT_RET_MSG(session, ENOTSUP, "system must be quiescent for upgrade or downgrade");
     }
-    /*
-     * If we're a reconfigure and the user did not set any compatibility or did not change the
-     * setting, we're done.
-     */
-    if (reconfig && (!F_ISSET_ATOMIC_32(conn, WT_CONN_COMPATIBILITY) || unchg))
-        goto done;
 
     /*
      * The maximum and minimum required version for existing files is only available on opening the
@@ -164,8 +142,11 @@ __wti_conn_compat_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
      * newly created database. We're done in those cases.
      */
     if (reconfig || F_ISSET(conn, WT_CONN_IS_NEW) ||
-      (!__wt_version_defined(min_compat) && !__wt_version_defined(max_compat)))
-        goto done;
+      (!__wt_version_defined(min_compat) && !__wt_version_defined(max_compat))) {
+        *max_compatp = max_compat;
+        *min_compatp = min_compat;
+        return (0);
+    }
 
     /*
      * Check the minimum required against any saved compatibility version in the turtle file saved
@@ -191,11 +172,77 @@ __wti_conn_compat_config(WT_SESSION_IMPL *session, const char **cfg, bool reconf
     } else if (ret == WT_NOTFOUND)
         ret = 0;
 
+    *max_compatp = max_compat;
+    *min_compatp = min_compat;
+err:
+    __wt_free(session, value);
+
+    return (ret);
+}
+
+/*
+ * __wti_conn_compat_config --
+ *     Configure compatibility version.
+ */
+int
+__wti_conn_compat_config(WT_SESSION_IMPL *session, const char **cfg, bool reconfig)
+{
+    WT_CONFIG_ITEM cval;
+    WT_CONNECTION_IMPL *conn;
+    WT_DECL_RET;
+    WT_VERSION max_compat, min_compat, new_compat;
+    bool txn_active, unchg;
+
+    conn = S2C(session);
+    max_compat = min_compat = new_compat = WT_NO_VERSION;
+    unchg = false;
+
+    WT_RET(__wt_config_gets(session, cfg, "compatibility.release", &cval));
+    if (cval.len == 0) {
+        new_compat.major = WIREDTIGER_VERSION_MAJOR;
+        new_compat.minor = WIREDTIGER_VERSION_MINOR;
+        F_CLR_ATOMIC_32(conn, WT_CONN_COMPATIBILITY);
+    } else {
+        WT_RET(__conn_compat_parse(session, &cval, &new_compat.major, &new_compat.minor));
+
+        /*
+         * If the user is running downgraded, then the compatibility string is part of the
+         * configuration string. Determine if the user is actually changing the compatibility.
+         */
+        if (reconfig && __wt_version_eq(new_compat, conn->compat_version))
+            unchg = true;
+        else if (!reconfig) {
+            /*
+             * We're doing an upgrade or downgrade, check whether transactions are active.
+             */
+            WT_RET(__wt_txn_activity_check(session, &txn_active));
+            if (txn_active)
+                WT_RET_MSG(session, ENOTSUP, "system must be quiescent for upgrade or downgrade");
+        }
+        F_SET_ATOMIC_32(conn, WT_CONN_COMPATIBILITY);
+    }
+    /*
+     * If we're a reconfigure and the user did not set any compatibility or did not change the
+     * setting, we're done -- without waiting for an in-progress checkpoint, so reconfigures that
+     * touch nothing compatibility-related don't block on the checkpoint lock.
+     */
+    if (reconfig && (!F_ISSET_ATOMIC_32(conn, WT_CONN_COMPATIBILITY) || unchg))
+        goto done;
+
+    /*
+     * A real compatibility change must not span a checkpoint, so hold the checkpoint lock while
+     * applying it. On open, no checkpoint can be running.
+     */
+    if (reconfig)
+        WT_WITH_CHECKPOINT_LOCK(session,
+          ret = __conn_compat_change(session, cfg, true, new_compat, &max_compat, &min_compat));
+    else
+        ret = __conn_compat_change(session, cfg, false, new_compat, &max_compat, &min_compat);
+    WT_RET(ret);
+
 done:
     conn->compat_req_max = max_compat;
     conn->compat_req_min = min_compat;
-err:
-    __wt_free(session, value);
 
     return (ret);
 }
@@ -469,13 +516,11 @@ __wti_conn_reconfig(WT_SESSION_IMPL *session, const char **cfg)
      * Reconfigure the system.
      *
      * The compatibility version check is special: upgrade / downgrade cannot be done with
-     * transactions active, and checkpoints must not span a version change. Hold the checkpoint lock
-     * to avoid conflicts with WiredTiger's checkpoint thread, and rely on the documentation
-     * specifying that no new operations can start until the upgrade / downgrade completes.
+     * transactions active, and checkpoints must not span a version change. The checkpoint lock is
+     * held only when the compatibility version actually changes, so reconfigures that touch nothing
+     * compatibility-related do not wait for an in-progress checkpoint.
      */
-    WT_WITH_CHECKPOINT_LOCK(session, ret = __wti_conn_compat_config(session, cfg, true));
-    WT_ERR(ret);
-
+    WT_ERR(__wti_conn_compat_config(session, cfg, true));
     WT_ERR(__wti_conn_optrack_setup(session, cfg, true));
     WT_ERR(__wti_conn_page_history_config(session, cfg, true));
     WT_ERR(__wti_conn_statistics_config(session, cfg));
