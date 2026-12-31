@@ -57,6 +57,8 @@ def review_covered_by_team(url, pr):
     reviewers = {review['user']['login'] for review in api_list(f'{url}/reviews')
         if review['state'] in ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'PENDING')}
     reviewers.update(reviewer['login'] for reviewer in pr['requested_reviewers'])
+    # The review bot does not provide expert coverage.
+    reviewers.discard('mana2-bot')
     if not reviewers:
         return False
 

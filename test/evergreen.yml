@@ -4722,7 +4722,10 @@ tasks:
           working_dir: "wiredtiger"
           shell: bash
           silent: true
-          script: 'GITHUB_TOKEN="${github_token}" python3 test/evergreen/atomic_review.py "${github_pr_number}"'
+          script: |
+            set -o errexit
+            python3 -m unittest discover -s test/evergreen -p test_atomic_review.py
+            GITHUB_TOKEN="${github_token}" python3 test/evergreen/atomic_review.py "${github_pr_number}"
 
   - name: code-change-report
     tags: ["pull_request_code_statistics"]
