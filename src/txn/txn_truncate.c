@@ -168,6 +168,7 @@ __txn_insert_truncate_entry_helper(
     WT_DECL_RET;
     WT_TRUNCATE *entry = *tp;
     WT_TRUNCATE_LIST *truncate_list = &layered_table->truncate_list;
+    uint64_t count;
 
     WT_RET(__wt_session_get_dhandle(session, layered_table->ingest_uri, NULL, NULL, 0));
     WT_ERR(__wt_txn_truncate(session, entry));
@@ -186,7 +187,7 @@ __txn_insert_truncate_entry_helper(
         !__wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader),
       "truncate list entries cannot be inserted during step-up or leader mode");
 
-    uint64_t count = __wt_atomic_load_uint64_relaxed(&truncate_list->entry_count);
+    count = __wt_atomic_load_uint64_relaxed(&truncate_list->entry_count);
     WT_ASSERT(session, TAILQ_EMPTY(&truncate_list->qh) == (count == 0));
 
     if (TAILQ_EMPTY(&truncate_list->qh))
