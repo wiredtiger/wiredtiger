@@ -236,13 +236,13 @@
             (v) = (val);                                                                           \
         }                                                                                          \
         if (sizeof((val)) == 1) {                                                                  \
-            __asm__ volatile("ldaprb %w0, %1" : "=r"(v) : "Q"(val));                               \
+            __asm__ volatile("ldaprb %w0, %1" : "=r"(v) : "Q"(val) : "memory");                    \
         } else if (sizeof((val)) == 2) {                                                           \
-            __asm__ volatile("ldaprh %w0, %1" : "=r"(v) : "Q"(val));                               \
+            __asm__ volatile("ldaprh %w0, %1" : "=r"(v) : "Q"(val) : "memory");                    \
         } else if (sizeof((val)) == 4) {                                                           \
-            __asm__ volatile("ldapr %w0, %1" : "=r"(v) : "Q"(val));                                \
+            __asm__ volatile("ldapr %w0, %1" : "=r"(v) : "Q"(val) : "memory");                     \
         } else if (sizeof((val)) == 8) {                                                           \
-            __asm__ volatile("ldapr %x0, %1" : "=r"(v) : "Q"(val));                                \
+            __asm__ volatile("ldapr %x0, %1" : "=r"(v) : "Q"(val) : "memory");                     \
         }                                                                                          \
     } while (0)
 #else
@@ -270,13 +270,13 @@
             (v) = (val);                                                                           \
         }                                                                                          \
         if (sizeof((v)) == 1) {                                                                    \
-            __asm__ volatile("stlrb %w1, %0" : "=Q"(v) : "r"(val));                                \
+            __asm__ volatile("stlrb %w1, %0" : "=Q"(v) : "r"(val) : "memory");                     \
         } else if (sizeof((v)) == 2) {                                                             \
-            __asm__ volatile("stlrh %w1, %0" : "=Q"(v) : "r"(val));                                \
+            __asm__ volatile("stlrh %w1, %0" : "=Q"(v) : "r"(val) : "memory");                     \
         } else if (sizeof((v)) == 4) {                                                             \
-            __asm__ volatile("stlr %w1, %0" : "=Q"(v) : "r"(val));                                 \
+            __asm__ volatile("stlr %w1, %0" : "=Q"(v) : "r"(val) : "memory");                      \
         } else if (sizeof((v)) == 8) {                                                             \
-            __asm__ volatile("stlr %x1, %0" : "=Q"(v) : "r"(val));                                 \
+            __asm__ volatile("stlr %x1, %0" : "=Q"(v) : "r"(val) : "memory");                      \
         }                                                                                          \
     } while (0)
 #else
