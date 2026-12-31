@@ -22,6 +22,17 @@ __background_compact_server_run_chk(WT_SESSION_IMPL *session)
 }
 
 /*
+ * __background_compact_server_wait_chk --
+ *     Check to decide if the compact server should block on the condition variable.
+ */
+static bool
+__background_compact_server_wait_chk(WT_SESSION_IMPL *session)
+{
+    return (__background_compact_server_run_chk(session) &&
+      !__wt_atomic_load_bool_relaxed(&S2C(session)->background_compact.signalled));
+}
+
+/*
  * __background_compact_exclude_list_add --
  *     Add the entry to the exclude hash table.
  */
@@ -628,7 +639,7 @@ __background_compact_server(void *arg)
             /* Check periodically in case the signal was missed. */
             __wt_cond_wait(session, conn->background_compact.cond,
               conn->background_compact.full_iteration_wait_time * WT_MILLION,
-              __background_compact_server_run_chk);
+              __background_compact_server_wait_chk);
         }
 
         /* Check if we're quitting or being reconfigured. */
@@ -639,7 +650,7 @@ __background_compact_server(void *arg)
         running = __wt_atomic_load_bool_relaxed(&conn->background_compact.running);
 
         /* The server has been signalled to change state. */
-        if (conn->background_compact.signalled) {
+        if (__wt_atomic_load_bool_relaxed(&conn->background_compact.signalled)) {
 
             /* If configured to run once, start from the beginning. */
             if (running && run_once)
@@ -650,7 +661,7 @@ __background_compact_server(void *arg)
             if (!running)
                 __background_compact_list_cleanup(session, BACKGROUND_COMPACT_CLEANUP_OFF);
 
-            conn->background_compact.signalled = false;
+            __wt_atomic_store_bool_relaxed(&conn->background_compact.signalled, false);
             WT_STAT_CONN_SET(session, background_compact_running, running);
         }
 
@@ -866,7 +877,7 @@ __wt_background_compact_signal(WT_SESSION_IMPL *session, const char *config)
 
     /* Wait for any previous signal to be processed first. */
     __wt_spin_lock(session, &conn->background_compact.lock);
-    if (conn->background_compact.signalled)
+    if (__wt_atomic_load_bool_relaxed(&conn->background_compact.signalled))
         WT_ERR_MSG(session, EBUSY, "Background compact is busy processing a previous command");
 
     running = __wt_atomic_load_bool_relaxed(&conn->background_compact.running);
@@ -901,7 +912,7 @@ __wt_background_compact_signal(WT_SESSION_IMPL *session, const char *config)
     __wt_free(session, conn->background_compact.config);
     conn->background_compact.config = stripped_config;
     stripped_config = NULL;
-    conn->background_compact.signalled = true;
+    __wt_atomic_store_bool_relaxed(&conn->background_compact.signalled, true);
     __wt_cond_signal(session, conn->background_compact.cond);
 
 err:
