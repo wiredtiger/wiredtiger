@@ -27,19 +27,14 @@
 # OTHER DEALINGS IN THE SOFTWARE.
 
 import re, wttest, wiredtiger
-from helper_disagg import disagg_test_class
+from helper_disagg import DisaggSizeTestMixin, disagg_test_class
 from helper import simulate_crash_restart
 
 # Test the database-level size stored in the checkpoint completion record.
 @disagg_test_class
-class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
+class test_disagg_checkpoint_size02(DisaggSizeTestMixin, wttest.WiredTigerTestCase):
     conn_config = 'disaggregated=(role="leader",lose_all_my_data=true)'
     disagg_size_buffer = 1024 * 1024
-
-    def get_database_size(self):
-        match = re.search(r'database_size=(\d+)', self.disagg_get_complete_checkpoint_meta())
-        assert(match)
-        return int(match.group(1))
 
     # Test that a brand new database cannot have its checkpoint metadata read. Create a table and
     # checkpoint and validate that the size goes up.
@@ -57,7 +52,8 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
         # With no actual data, the size should be minimal. The only data that has actually been
         # written to SLS at this stage is the root page, and leaf page of the shared metadata file.
         # It should also include the size of the 1MB buffer for new databases.
-        self.assertGreater(self.get_database_size(), self.disagg_size_buffer, "Database size should be non-zero")
+        self.assertGreater(self.published_database_size(), self.disagg_size_buffer,
+            "Database size should be non-zero")
 
     # Test that the database size increases as data is added and checkpoints are taken.
     def test_database_size_increases(self):
@@ -66,7 +62,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
 
         # Take initial checkpoint.
         self.session.checkpoint()
-        initial_size = self.get_database_size()
+        initial_size = self.published_database_size()
 
         # Insert data.
         self.session.begin_transaction()
@@ -78,7 +74,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
 
         # Take checkpoint
         self.session.checkpoint()
-        next_size = self.get_database_size()
+        next_size = self.published_database_size()
 
         # Size should have increased
         self.assertGreater(next_size, initial_size,
@@ -94,7 +90,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
 
         # Take another checkpoint
         self.session.checkpoint()
-        even_more = self.get_database_size()
+        even_more = self.published_database_size()
         # Size should have increased again
         self.assertGreater(even_more, next_size,
             f"Database size should increase after more inserts: {next_size} -> {even_more}")
@@ -106,7 +102,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
 
         # Take initial checkpoint.
         self.session.checkpoint()
-        initial_size = self.get_database_size()
+        initial_size = self.published_database_size()
 
         # Insert data.
         self.session.begin_transaction()
@@ -117,7 +113,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(1))
 
         self.session.checkpoint()
-        size_with_data = self.get_database_size()
+        size_with_data = self.published_database_size()
 
         # Size should have increased
         self.assertGreater(size_with_data, initial_size,
@@ -138,7 +134,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
 
         # Checkpoint after truncation
         self.session.checkpoint()
-        size_after_truncate = self.get_database_size()
+        size_after_truncate = self.published_database_size()
 
         # Size should have decreased but still include buffer
         self.assertLess(size_after_truncate, size_with_data,
@@ -157,7 +153,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
 
         # Take initial checkpoint.
         self.session.checkpoint()
-        initial_size = self.get_database_size()
+        initial_size = self.published_database_size()
 
         # Insert data into first table.
         self.session.begin_transaction()
@@ -168,7 +164,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(1))
 
         self.session.checkpoint()
-        size_after_t1 = self.get_database_size()
+        size_after_t1 = self.published_database_size()
         delta1 = size_after_t1 - initial_size
 
         # Insert data into second table.
@@ -180,7 +176,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(2))
 
         self.session.checkpoint()
-        size_after_t2 = self.get_database_size()
+        size_after_t2 = self.published_database_size()
         delta2 = size_after_t2 - size_after_t1
 
         # Insert data into third table.
@@ -192,7 +188,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(3))
 
         self.session.checkpoint()
-        size_after_t3 = self.get_database_size()
+        size_after_t3 = self.published_database_size()
         delta3 = size_after_t3 - size_after_t2
 
         # Each table insertion should have increased the database size.
@@ -219,14 +215,14 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(1))
 
         self.session.checkpoint()
-        size_before_restart = self.get_database_size()
+        size_before_restart = self.published_database_size()
 
         # Reopen the connection
         with self.expectedStdoutPattern("Removing local file"):
             self.reopen_conn()
 
         # Check the size after restart
-        size_after_restart = self.get_database_size()
+        size_after_restart = self.published_database_size()
 
         # The size should be preserved but isn't guaranteed to be equal due to the checkpoint on
         # shutdown and restart, allow for 10% variance.
@@ -245,7 +241,7 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(1))
 
         self.session.checkpoint()
-        size_before_crash = self.get_database_size()
+        size_before_crash = self.published_database_size()
 
         # Insert more data
         self.session.begin_transaction()
@@ -259,5 +255,5 @@ class test_disagg_checkpoint_size02(wttest.WiredTigerTestCase):
             simulate_crash_restart(self, ".", "RESTART")
 
         # Check size after crash. It should be the same since checkpoint didn't complete.
-        size_after_crash = self.get_database_size()
+        size_after_crash = self.published_database_size()
         self.assertEqual(size_after_crash, size_before_crash)

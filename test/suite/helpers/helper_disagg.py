@@ -999,16 +999,24 @@ class DisaggSchemaEpochMixin:
             self.check_file_contains(os.path.join(home, 'stderr.txt'), expected_message)
 
 class DisaggSizeTestMixin:
+    """
+    Read disaggregated sizes: a stable file's checkpoint size, the database size published in the
+    newest checkpoint, the database size statistics, and the database size the metadata defines.
+    Readers taking conn read that connection instead of the test's own.
+    """
     def conn_extensions(self, extlist):
         extlist.skip_if_missing = True
         DisaggConfigMixin.conn_extensions(self, extlist)
 
-    def get_checkpoint_size(self, uri=None):
-        mc = self.session.open_cursor('metadata:')
+    def get_checkpoint_size(self, uri=None, conn=None):
+        session = conn.open_session('') if conn is not None else self.session
+        mc = session.open_cursor('metadata:')
         mc.set_key(uri if uri is not None else self.stable_uri)
         self.assertEqual(mc.search(), 0)
         sizes = re.findall(r',size=(\d+),', mc.get_value())
         mc.close()
+        if conn is not None:
+            session.close()
         self.assertGreater(len(sizes), 0, 'No size= found in checkpoint metadata')
         return int(sizes[-1])
 
@@ -1018,8 +1026,53 @@ class DisaggSizeTestMixin:
         s.close()
         return val
 
-    def get_conn_stat(self, stat_key):
-        s = self.session.open_cursor('statistics:')
+    def get_conn_stat(self, stat_key, conn=None):
+        session = conn.open_session('') if conn is not None else self.session
+        s = session.open_cursor('statistics:')
         val = s[stat_key][2]
         s.close()
+        if conn is not None:
+            session.close()
         return val
+
+    def published_database_sizes(self, conn=None):
+        """The total, hot and cold database sizes in the newest checkpoint, None where absent."""
+        meta = self.disagg_get_complete_checkpoint_meta(conn)
+        sizes = []
+        for key in ('database_size', 'database_size_hot', 'database_size_cold'):
+            match = re.search(rf'(?:^|,){key}=(\d+)', meta)
+            sizes.append(int(match.group(1)) if match else None)
+        return tuple(sizes)
+
+    def published_database_size(self, conn=None):
+        """The database size in the newest checkpoint, as another node would read it."""
+        size = self.published_database_sizes(conn)[0]
+        self.assertIsNotNone(size, 'No database_size in the checkpoint metadata')
+        return size
+
+    def database_size_stats(self, conn=None):
+        """The total, hot and cold database size statistics."""
+        stat = wiredtiger.stat.conn
+        return tuple(self.get_conn_stat(key, conn) for key in (stat.disagg_database_size,
+            stat.disagg_database_size_hot, stat.disagg_database_size_cold))
+
+    def metadata_database_size(self, conn=None, cold_only=False):
+        """
+        The database size as the local metadata defines it, without the checkpoint size buffer:
+        the sum of every stable file's last checkpoint size, or of the cold ones only.
+        """
+        session = conn.open_session('') if conn is not None else self.session
+        total = 0
+        cursor = session.open_cursor('metadata:')
+        while cursor.next() == 0:
+            uri, value = cursor.get_key(), cursor.get_value()
+            if not uri.startswith('file:') or not uri.endswith('.wt_stable'):
+                continue
+            if cold_only and not re.search(r'disaggregated=\([^)]*storage_tier=cold', value):
+                continue
+            sizes = re.findall(r',size=(\d+),', value)
+            total += int(sizes[-1]) if sizes else 0
+        cursor.close()
+        if conn is not None:
+            session.close()
+        return total

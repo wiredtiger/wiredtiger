@@ -39,10 +39,10 @@
 #   checkpoint.
 
 import re, wiredtiger, wttest
-from helper_disagg import DisaggConfigMixin, disagg_test_class
+from helper_disagg import DisaggSizeTestMixin, disagg_test_class
 
 @disagg_test_class
-class test_disagg_checkpoint_size23(DisaggConfigMixin, wttest.WiredTigerTestCase):
+class test_disagg_checkpoint_size23(DisaggSizeTestMixin, wttest.WiredTigerTestCase):
 
     conn_base_config = 'statistics=(all),disaggregated=(lose_all_my_data=true),'
     conn_config = conn_base_config + 'disaggregated=(role="leader")'
@@ -55,12 +55,6 @@ class test_disagg_checkpoint_size23(DisaggConfigMixin, wttest.WiredTigerTestCase
 
     # The fixed overhead every database size carries for the KEK table and shared turtle page.
     WT_DISAGG_CHECKPOINT_SIZE_BUFFER = 1024 * 1024
-
-    def published_size(self, conn=None):
-        """The database size in the newest complete checkpoint, as another node would read it."""
-        match = re.search(r'database_size=(\d+)', self.disagg_get_complete_checkpoint_meta(conn))
-        self.assertIsNotNone(match)
-        return int(match.group(1))
 
     def maintained_and_recomputed(self, conn=None):
         """The running database size, and the same value summed from the metadata."""
@@ -85,7 +79,7 @@ class test_disagg_checkpoint_size23(DisaggConfigMixin, wttest.WiredTigerTestCase
     def check_consistent(self, label, conn=None):
         """The published, running and recomputed sizes must all be the same number."""
         local, recomputed = self.maintained_and_recomputed(conn)
-        published = self.published_size(conn)
+        published = self.published_database_size(conn)
         self.pr(f"{label}: published={published}, local={local}, recomputed={recomputed}, "
             f"drift={local - recomputed}")
         self.assertEqual(local, recomputed,
@@ -112,12 +106,12 @@ class test_disagg_checkpoint_size23(DisaggConfigMixin, wttest.WiredTigerTestCase
     def test_recreate_between_drops_does_not_leak(self):
         self.session.create(self.uri, self.table_config)
         self.session.checkpoint()
-        size_empty = self.published_size()
+        size_empty = self.published_database_size()
         self.check_consistent("after create")
 
         self.populate()
         self.session.checkpoint()
-        size_with_data = self.published_size()
+        size_with_data = self.published_database_size()
         self.assertGreater(size_with_data, size_empty)
         self.check_consistent("after populate")
 
@@ -131,7 +125,7 @@ class test_disagg_checkpoint_size23(DisaggConfigMixin, wttest.WiredTigerTestCase
         self.session.checkpoint()
         self.session.checkpoint()
 
-        size_after = self.published_size()
+        size_after = self.published_database_size()
         self.pr(f"empty={size_empty}, with_data={size_with_data}, after_all_dropped={size_after}")
 
         # Nothing of the table may be left in the metadata. With its entry gone the recompute
@@ -176,7 +170,7 @@ class test_disagg_checkpoint_size23(DisaggConfigMixin, wttest.WiredTigerTestCase
         self.session.create(self.uri, self.table_config)
         self.populate()
         self.session.checkpoint()
-        leader_size = self.published_size()
+        leader_size = self.published_database_size()
         self.assertGreater(leader_size, self.WT_DISAGG_CHECKPOINT_SIZE_BUFFER)
 
         conn_follow = self.wiredtiger_open(
@@ -211,7 +205,7 @@ class test_disagg_checkpoint_size23(DisaggConfigMixin, wttest.WiredTigerTestCase
             # Give the step up a checkpoint the follower has not already adopted.
             self.populate(rows=50)
             self.session.checkpoint()
-            leader_size = self.published_size()
+            leader_size = self.published_database_size()
 
             # As the new leader it publishes a size, which must still cover the adopted table.
             self.disagg_switch_follower_and_leader(conn_follow)

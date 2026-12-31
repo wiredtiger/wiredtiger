@@ -1173,13 +1173,16 @@ __disagg_apply_checkpoint_meta_merge_next(WT_SESSION_IMPL *session, WT_CURSOR **
 /*
  * __disagg_apply_checkpoint_meta_merge --
  *     Apply the given checkpoint of the shared metadata table to the local metadata by merging all
- *     entries of both.
+ *     entries of both. If cold_sizep is set, also add up the checkpoint sizes of the cold tables in
+ *     the checkpoint. This must read the checkpoint's metadata: the local metadata still holds
+ *     tables the checkpoint has dropped, until they are dropped locally.
  */
 static int
 __disagg_apply_checkpoint_meta_merge(WT_SESSION_IMPL *session, const char *metadata_checkpoint_name,
   wt_timestamp_t ckpt_schema_epoch, bool is_startup, uint32_t *existing_tablesp,
-  uint32_t *new_tablesp)
+  uint32_t *new_tablesp, uint64_t *cold_sizep)
 {
+    WT_CONFIG_ITEM tier;
     WT_CURSOR *md_cursors[WT_DISAGG_CURSOR_COUNT], *sh_cursors[WT_DISAGG_CURSOR_COUNT];
     WT_DECL_ITEM(current_buf);
     WT_DECL_ITEM(md_file_buf);
@@ -1189,6 +1192,7 @@ __disagg_apply_checkpoint_meta_merge(WT_SESSION_IMPL *session, const char *metad
     WT_DISAGG_META_SCAN md, sh;
     WT_DISAGG_STABLE_BTREE_IDS stable_btree_ids;
     WT_PREFETCH_SCAN prefetch_scan;
+    uint64_t ckpt_size;
     int i;
     const char *cfg[2], *current, *md_file_value, *sh_file_value;
     const char *sh_table_keys[WT_DISAGG_CURSOR_COUNT], *sh_table_values[WT_DISAGG_CURSOR_COUNT];
@@ -1263,6 +1267,25 @@ __disagg_apply_checkpoint_meta_merge(WT_SESSION_IMPL *session, const char *metad
             if (md.has[i] && sh.has[i])
                 WT_ERR(__disagg_check_meta_match(session, sh_cursors[i], md_cursors[i]));
 #endif
+
+        /*
+         * Count every cold table in the checkpoint, including any the merge below skips. The
+         * database size this is subtracted from counts them all.
+         */
+        if (cold_sizep != NULL && sh.has[WT_DISAGG_CURSOR_FILE] &&
+          strcmp(sh.keys[WT_DISAGG_CURSOR_FILE], WT_DISAGG_METADATA_URI) != 0) {
+            WT_ERR(sh_cursors[WT_DISAGG_CURSOR_FILE]->get_value(
+              sh_cursors[WT_DISAGG_CURSOR_FILE], &sh_file_value));
+            WT_ERR_NOTFOUND_OK(
+              __wt_config_getones(session, sh_file_value, "disaggregated.storage_tier", &tier),
+              true);
+            if (ret == 0 && WT_CONFIG_LIT_MATCH("cold", tier)) {
+                WT_ERR_NOTFOUND_OK(__wt_ckpt_last_size(session, sh_file_value, &ckpt_size), true);
+                if (ret == 0)
+                    *cold_sizep += ckpt_size;
+            }
+            ret = 0;
+        }
 
         /* Settle the local file entry's btree identity before reconciling this table. */
         file_entry.md_value = NULL;
@@ -1476,7 +1499,7 @@ err:
  */
 static int
 __disagg_apply_checkpoint_meta(WT_SESSION_IMPL *session, const WT_DISAGG_CHECKPOINT_META *ckpt_meta,
-  wt_timestamp_t ckpt_schema_epoch, bool is_startup)
+  wt_timestamp_t ckpt_schema_epoch, bool is_startup, uint64_t *cold_sizep)
 {
     WT_DECL_RET;
     WT_TIMER apply_timer;
@@ -1507,7 +1530,7 @@ __disagg_apply_checkpoint_meta(WT_SESSION_IMPL *session, const WT_DISAGG_CHECKPO
         goto err;
 
     WT_ERR(__disagg_apply_checkpoint_meta_merge(session, metadata_checkpoint_name,
-      ckpt_schema_epoch, is_startup, &existing_tables, &new_tables));
+      ckpt_schema_epoch, is_startup, &existing_tables, &new_tables, cold_sizep));
 
     /* Fail the pickup on the failpoint to exercise the unroll and retry paths. */
     if (__wt_failpoint(
@@ -1896,12 +1919,35 @@ __wti_disagg_deferred_pickup_retry(WT_SESSION_IMPL *session, bool force)
 }
 
 /*
+ * __disagg_derive_database_size_tiers --
+ *     Set the hot and cold database sizes for a checkpoint written by a release that does not track
+ *     them. Cold is the sum the merge counted, and hot is the rest of the database size.
+ */
+static void
+__disagg_derive_database_size_tiers(
+  WT_SESSION_IMPL *session, uint64_t database_size, uint64_t cold_size)
+{
+    if (cold_size > database_size || database_size - cold_size < WT_DISAGG_CHECKPOINT_SIZE_BUFFER) {
+        __wt_verbose_level_id(session, 1948603, WT_VERB_DISAGGREGATED_STORAGE, WT_VERBOSE_ERROR,
+          "disaggregated cold database size %" PRIu64
+          " leaves less than the checkpoint size buffer of the database size %" PRIu64 ", clamped",
+          cold_size, database_size);
+        cold_size = database_size < WT_DISAGG_CHECKPOINT_SIZE_BUFFER ?
+          0 :
+          database_size - WT_DISAGG_CHECKPOINT_SIZE_BUFFER;
+    }
+    __wt_disagg_set_database_size_tiers(session, database_size - cold_size, cold_size);
+    WT_STAT_CONN_INCR(session, disagg_database_size_tiers_derived);
+}
+
+/*
  * __disagg_finalize_checkpoint_meta --
  *     Finalize checkpoint bookkeeping after processing shared metadata entries.
  */
 static int
 __disagg_finalize_checkpoint_meta(WT_SESSION_IMPL *session,
-  const WT_DISAGG_CHECKPOINT_META *ckpt_meta, const WT_DISAGG_METADATA *metadata)
+  const WT_DISAGG_CHECKPOINT_META *ckpt_meta, const WT_DISAGG_METADATA *metadata,
+  uint64_t cold_size)
 {
     WT_DECL_RET;
     WT_CONNECTION_IMPL *conn = S2C(session);
@@ -1934,6 +1980,11 @@ __disagg_finalize_checkpoint_meta(WT_SESSION_IMPL *session,
 
     /* Set the database size. */
     __wt_disagg_set_database_size(session, ckpt_meta->database_size);
+    if (ckpt_meta->has_database_size_tiers)
+        __wt_disagg_set_database_size_tiers(
+          session, ckpt_meta->database_size_hot, ckpt_meta->database_size_cold);
+    else
+        __disagg_derive_database_size_tiers(session, ckpt_meta->database_size, cold_size);
 
     /* Remember the root config of the last checkpoint. */
     __wt_free(session, conn->disaggregated_storage.last_checkpoint_root);
@@ -1958,7 +2009,7 @@ err:
  */
 static int
 __disagg_merge_checkpoint_meta(WT_SESSION_IMPL *session, const WT_DISAGG_CHECKPOINT_META *ckpt_meta,
-  const WT_DISAGG_METADATA *metadata, bool is_startup)
+  const WT_DISAGG_METADATA *metadata, bool is_startup, uint64_t *cold_sizep)
 {
     WT_DECL_RET;
 
@@ -1971,7 +2022,8 @@ __disagg_merge_checkpoint_meta(WT_SESSION_IMPL *session, const WT_DISAGG_CHECKPO
     WT_ERR(__disagg_save_checkpoint_meta_local(session, metadata));
 
     /* Apply the metadata for the other tables from the shared metadata table. */
-    WT_ERR(__disagg_apply_checkpoint_meta(session, ckpt_meta, metadata->schema_epoch, is_startup));
+    WT_ERR(__disagg_apply_checkpoint_meta(
+      session, ckpt_meta, metadata->schema_epoch, is_startup, cold_sizep));
 
 err:
     WT_TRET(__wt_meta_track_off(session, true, ret != 0));
@@ -1990,11 +2042,11 @@ err:
  */
 static int
 __disagg_adopt_checkpoint_meta(WT_SESSION_IMPL *session, const WT_DISAGG_CHECKPOINT_META *ckpt_meta,
-  const WT_DISAGG_METADATA *metadata, bool is_startup)
+  const WT_DISAGG_METADATA *metadata, bool is_startup, uint64_t *cold_sizep)
 {
     WT_ASSERT_SPINLOCK_OWNED(session, &S2C(session)->schema_lock);
 
-    WT_RET(__disagg_merge_checkpoint_meta(session, ckpt_meta, metadata, is_startup));
+    WT_RET(__disagg_merge_checkpoint_meta(session, ckpt_meta, metadata, is_startup, cold_sizep));
 
     WT_ASSERT(session,
       /* In an epoch-world, metadata must have a valid schema epoch. */
@@ -2032,7 +2084,7 @@ __disagg_pick_up_checkpoint(
     WT_DISAGG_METADATA metadata;
     WT_ITEM metadata_buf;
     WT_TIMER pickup_timer;
-    uint64_t current_meta_lsn, pickup_elapsed_ms;
+    uint64_t cold_size, current_meta_lsn, pickup_elapsed_ms;
     char ts_string[3][WT_TS_INT_STRING_SIZE];
     bool is_startup;
 
@@ -2041,6 +2093,7 @@ __disagg_pick_up_checkpoint(
     WT_CLEAR(ts_string);
     WT_CLEAR(metadata_buf);
     WT_CLEAR(metadata);
+    cold_size = 0;
 
     WT_ASSERT_SPINLOCK_OWNED(session, &conn->checkpoint_lock);
 
@@ -2154,8 +2207,9 @@ __disagg_pick_up_checkpoint(
      * Part 2: Merge the checkpoint's metadata into the local metadata and prune the shared metadata
      * queue. The schema lock protects the shared metadata queue from concurrent publish operations.
      */
-    WT_WITH_SCHEMA_LOCK(
-      session, ret = __disagg_adopt_checkpoint_meta(session, ckpt_meta, &metadata, is_startup));
+    WT_WITH_SCHEMA_LOCK(session,
+      ret = __disagg_adopt_checkpoint_meta(session, ckpt_meta, &metadata, is_startup,
+        ckpt_meta->has_database_size_tiers ? NULL : &cold_size));
     WT_ERR_MSG_CHK(session, ret, "Failed to merge checkpoint %" PRIu64 " into local metadata",
       ckpt_meta->metadata_lsn);
 
@@ -2164,7 +2218,7 @@ __disagg_pick_up_checkpoint(
      * checkpoint while the published LSN still admits only the old one, and there is no
      * compensation short of completing the adoption, so it is fatal.
      */
-    if ((ret = __disagg_finalize_checkpoint_meta(session, ckpt_meta, &metadata)) != 0)
+    if ((ret = __disagg_finalize_checkpoint_meta(session, ckpt_meta, &metadata, cold_size)) != 0)
         WT_ERR_PANIC(
           session, ret, "failed to adopt a checkpoint after completing its metadata merge");
 
@@ -2304,6 +2358,32 @@ __disagg_pick_up_checkpoint_meta(WT_SESSION_IMPL *session, const char *meta_data
     /* Extract the database size. */
     WT_ERR(__wt_config_getones(session, meta_str, "database_size", &cval));
     ckpt_meta.database_size = (uint64_t)cval.val;
+
+    /*
+     * Read the hot and cold database sizes. Older releases do not write them; the sizes are then
+     * derived from the checkpoint's metadata during the pickup.
+     */
+    WT_ERR_NOTFOUND_OK(__wt_config_getones(session, meta_str, "database_size_hot", &cval), true);
+    if (!WT_CHECK_AND_RESET(ret, WT_NOTFOUND)) {
+        ckpt_meta.database_size_hot = (uint64_t)cval.val;
+        WT_ERR_NOTFOUND_OK(
+          __wt_config_getones(session, meta_str, "database_size_cold", &cval), true);
+        if (!WT_CHECK_AND_RESET(ret, WT_NOTFOUND)) {
+            ckpt_meta.database_size_cold = (uint64_t)cval.val;
+            ckpt_meta.has_database_size_tiers = true;
+        }
+    }
+
+    /* Do not trust sizes that do not add up; derive them instead, as for an older checkpoint. */
+    if (ckpt_meta.has_database_size_tiers &&
+      !__wt_disagg_database_size_tiers_add_up(
+        ckpt_meta.database_size, ckpt_meta.database_size_hot, ckpt_meta.database_size_cold)) {
+        __wt_verbose_level_id(session, 1948605, WT_VERB_DISAGGREGATED_STORAGE, WT_VERBOSE_WARNING,
+          "checkpoint hot database size %" PRIu64 " and cold database size %" PRIu64
+          " do not add up to its database size %" PRIu64 ", deriving them instead",
+          ckpt_meta.database_size_hot, ckpt_meta.database_size_cold, ckpt_meta.database_size);
+        ckpt_meta.has_database_size_tiers = false;
+    }
     /* Parse and validate version and compatible_version fields. */
     WT_ERR(__disagg_check_meta_version(session, meta_str, &ckpt_meta));
 

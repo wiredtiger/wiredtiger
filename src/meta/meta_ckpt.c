@@ -1429,8 +1429,15 @@ __wt_meta_ckptlist_set(
              * the database level size once the checkpoint succeeds.
              */
             if (F_ISSET(btree, WT_BTREE_DISAGGREGATED)) {
+                int64_t delta;
+
                 WT_ASSERT(session, ckpt->size == __wt_block_disagg_get_size(session));
-                session->ckpt.ckpt_size_delta += (int64_t)ckpt->size - (int64_t)prev_ckpt_size;
+                delta = (int64_t)ckpt->size - (int64_t)prev_ckpt_size;
+                session->ckpt.ckpt_size_delta += delta;
+                if (btree->storage_tier == WT_BTREE_STORAGE_TIER_COLD)
+                    session->ckpt.ckpt_size_delta_cold += delta;
+                else
+                    session->ckpt.ckpt_size_delta_hot += delta;
             }
         } else
             prev_ckpt_size = ckpt->size;

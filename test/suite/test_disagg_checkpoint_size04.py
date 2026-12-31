@@ -27,24 +27,19 @@
 # OTHER DEALINGS IN THE SOFTWARE.
 
 import re, wttest
-from helper_disagg import disagg_test_class
+from helper_disagg import DisaggSizeTestMixin, disagg_test_class
 
 # Test that dropping a table reduces the database size in disaggregated storage.
 @disagg_test_class
-class test_disagg_checkpoint_size04(wttest.WiredTigerTestCase):
+class test_disagg_checkpoint_size04(DisaggSizeTestMixin, wttest.WiredTigerTestCase):
     conn_config = 'disaggregated=(role="leader",lose_all_my_data=true)'
-
-    def get_database_size(self):
-        match = re.search(r'database_size=(\d+)', self.disagg_get_complete_checkpoint_meta())
-        assert(match)
-        return int(match.group(1))
 
     def test_drop_reduces_database_size(self):
         uri = "layered:test_table"
         self.session.create(uri, 'key_format=i,value_format=S')
 
         self.session.checkpoint()
-        size_empty = self.get_database_size()
+        size_empty = self.published_database_size()
 
         self.session.begin_transaction()
         cursor = self.session.open_cursor(uri)
@@ -54,7 +49,7 @@ class test_disagg_checkpoint_size04(wttest.WiredTigerTestCase):
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(1))
 
         self.session.checkpoint()
-        size_with_data = self.get_database_size()
+        size_with_data = self.published_database_size()
 
         data_size = size_with_data - size_empty
         self.assertGreater(data_size, 0,
@@ -64,7 +59,7 @@ class test_disagg_checkpoint_size04(wttest.WiredTigerTestCase):
 
         # The drop is queued; it takes effect in the next checkpoint.
         self.session.checkpoint()
-        size_after_drop = self.get_database_size()
+        size_after_drop = self.published_database_size()
 
         self.pr(f"empty={size_empty}, with_data={size_with_data}, after_drop={size_after_drop}")
         self.assertLess(size_after_drop, size_with_data,
@@ -83,7 +78,7 @@ class test_disagg_checkpoint_size04(wttest.WiredTigerTestCase):
         self.session.create(uri2, 'key_format=i,value_format=S')
 
         self.session.checkpoint()
-        size_empty = self.get_database_size()
+        size_empty = self.published_database_size()
 
         # Insert roughly equal amounts of data into both tables.
         self.session.begin_transaction()
@@ -95,14 +90,14 @@ class test_disagg_checkpoint_size04(wttest.WiredTigerTestCase):
         self.session.commit_transaction('commit_timestamp=' + self.timestamp_str(1))
 
         self.session.checkpoint()
-        size_both = self.get_database_size()
+        size_both = self.published_database_size()
         total_data = size_both - size_empty
         self.assertGreater(total_data, 0)
 
         # Drop only the second table.
         self.session.drop(uri2)
         self.session.checkpoint()
-        size_after_drop = self.get_database_size()
+        size_after_drop = self.published_database_size()
 
         self.pr(f"empty={size_empty}, both={size_both}, after_drop={size_after_drop}, "
                 f"total_data={total_data}")

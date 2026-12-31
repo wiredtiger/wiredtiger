@@ -28,13 +28,12 @@
 
 import re, wiredtiger, wttest
 from wiredtiger import stat
-from helper import WiredTigerCursor
-from helper_disagg import DisaggConfigMixin, disagg_test_class
+from helper_disagg import DisaggSizeTestMixin, disagg_test_class
 
 # Tests for database size on schema drop.
 
 @disagg_test_class
-class test_disagg_checkpoint_size07(wttest.WiredTigerTestCase):
+class test_disagg_checkpoint_size07(DisaggSizeTestMixin, wttest.WiredTigerTestCase):
     conn_config = 'disaggregated=(role="leader")'
 
     # A filler table that is never dropped, giving the database size enough headroom that the
@@ -55,16 +54,6 @@ class test_disagg_checkpoint_size07(wttest.WiredTigerTestCase):
     value_size = 8000
     num_failed_ckpts = 4
 
-    def conn_extensions(self, extlist):
-        extlist.skip_if_missing = True
-        DisaggConfigMixin.conn_extensions(self, extlist)
-
-    def get_database_size(self):
-        stat_cursor = self.session.open_cursor('statistics:', None, None)
-        value = stat_cursor[stat.conn.disagg_database_size][2]
-        stat_cursor.close()
-        return value
-
     def exists(self, uri):
         meta_cursor = self.session.open_cursor('metadata:')
         meta_cursor.set_key(uri)
@@ -82,35 +71,12 @@ class test_disagg_checkpoint_size07(wttest.WiredTigerTestCase):
                 'commit_timestamp=' + self.timestamp_str(self.insert_ts))
         cursor.close()
 
-    def get_checkpoint_size(self, uri):
-        """The size of a file's most recent checkpoint, as the database size counts it."""
-        meta_cursor = self.session.open_cursor('metadata:')
-        meta_cursor.set_key(uri)
-        self.assertEqual(meta_cursor.search(), 0)
-        sizes = re.findall(r',size=(\d+),', meta_cursor.get_value())
-        meta_cursor.close()
-        self.assertGreater(len(sizes), 0, f"no checkpoint size in the metadata for {uri}")
-        return int(sizes[-1])
-
-    def accumulated_stable_size(self):
-        """The database size as the metadata defines it: every stable file's last checkpoint."""
-        total = 0
-        with WiredTigerCursor(self.session, 'metadata:') as cursor:
-            while cursor.next() == 0:
-                uri = cursor.get_key()
-                if not uri.startswith('file:') or not uri.endswith('.wt_stable'):
-                    continue
-                sizes = re.findall(r',size=(\d+),', cursor.get_value())
-                if sizes:
-                    total += int(sizes[-1])
-        return total
-
     def database_size_check(self, context_message=""):
         self.session.checkpoint()
 
         accumulated_database_size = \
-            self.accumulated_stable_size() + self.WT_DISAGG_CHECKPOINT_SIZE_BUFFER
-        database_size = self.get_database_size()
+            self.metadata_database_size() + self.WT_DISAGG_CHECKPOINT_SIZE_BUFFER
+        database_size = self.get_conn_stat(stat.conn.disagg_database_size)
         self.assertEqual(database_size, accumulated_database_size,
             f"database size {database_size} should equal the metadata's own total "
             f"{accumulated_database_size} : {context_message}")
@@ -162,11 +128,11 @@ class test_disagg_checkpoint_size07(wttest.WiredTigerTestCase):
         # size moves as a result; that part of the change does not belong to the collection.
         victim_size = self.get_checkpoint_size("file:" + self.victim_base + ".wt_stable")
         shared_before_drop = self.get_checkpoint_size(self.shared_uri)
-        size_before_drop = self.get_database_size()
+        size_before_drop = self.get_conn_stat(stat.conn.disagg_database_size)
         self.session.drop(self.victim_uri, None)
         self.session.checkpoint()
         shared_after_drop = self.get_checkpoint_size(self.shared_uri)
-        size_after_drop = self.get_database_size()
+        size_after_drop = self.get_conn_stat(stat.conn.disagg_database_size)
         self.assertEqual(size_before_drop - size_after_drop,
             victim_size - (shared_after_drop - shared_before_drop),
             f"a successful drop must remove the collection's size ({victim_size}) from the database "

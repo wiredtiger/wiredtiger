@@ -447,6 +447,33 @@ __wt_disagg_set_database_size(WT_SESSION_IMPL *session, uint64_t database_size)
 }
 
 /*
+ * __wt_disagg_database_size_tiers_add_up --
+ *     Return whether the hot and cold database sizes add up to the total. Written so that the check
+ *     itself cannot overflow.
+ */
+bool
+__wt_disagg_database_size_tiers_add_up(uint64_t total, uint64_t hot, uint64_t cold)
+{
+    return (hot <= total && total - hot == cold);
+}
+
+/*
+ * __wt_disagg_set_database_size_tiers --
+ *     Set the hot and cold database sizes in disaggregated storage.
+ */
+void
+__wt_disagg_set_database_size_tiers(WT_SESSION_IMPL *session, uint64_t hot, uint64_t cold)
+{
+    WT_DISAGGREGATED_STORAGE *disagg;
+
+    disagg = &S2C(session)->disaggregated_storage;
+    disagg->database_size_hot = hot;
+    disagg->database_size_cold = cold;
+    WT_STAT_CONN_SET(session, disagg_database_size_hot, hot);
+    WT_STAT_CONN_SET(session, disagg_database_size_cold, cold);
+}
+
+/*
  * __disagg_shared_metadata_queue_free --
  *     Free an entry in the update metadata queue.
  */
@@ -1066,17 +1093,18 @@ __wt_disagg_cancel_unpublished_op(
 /*
  * __disagg_shared_metadata_op_helper --
  *     Perform the remove/update operation in the shared metadata table. When drop_sizep is set, a
- *     REMOVE sets it to the checkpoint size of the row it deletes, and leaves it alone when the row
- *     carries no size; the caller owns the default.
+ *     REMOVE sets it to the checkpoint size of the row it deletes, and sets drop_coldp to whether
+ *     that table is cold. Both are left unchanged when the row has no size.
  */
 static int
 __disagg_shared_metadata_op_helper(WT_SESSION_IMPL *session, const char *key, const char *value,
-  WT_SHARED_METADATA_OP metadata_op, uint64_t *drop_sizep)
+  WT_SHARED_METADATA_OP metadata_op, uint64_t *drop_sizep, bool *drop_coldp)
 {
     WT_CURSOR *cursor;
     WT_DECL_RET;
     uint64_t size;
     const char *cfg[] = {WT_CONFIG_BASE(session, WT_SESSION_open_cursor), "overwrite", NULL};
+    WT_CONFIG_ITEM tier;
     const char *config;
 
     WT_ASSERT(session, __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader));
@@ -1110,8 +1138,14 @@ __disagg_shared_metadata_op_helper(WT_SESSION_IMPL *session, const char *key, co
                 WT_ERR_NOTFOUND_OK(__wt_ckpt_last_size(session, config, &size), true);
                 if (!WT_CHECK_AND_RESET(ret, WT_NOTFOUND)) {
                     *drop_sizep = size;
+                    WT_ERR_NOTFOUND_OK(
+                      __wt_config_getones(session, config, "disaggregated.storage_tier", &tier),
+                      true);
+                    *drop_coldp = ret == 0 && WT_CONFIG_LIT_MATCH("cold", tier);
+                    ret = 0;
                     __wt_verbose_debug2(session, WT_VERB_DISAGGREGATED_STORAGE,
-                      "Drop size %" PRIu64 " for stable URI \"%s\"", size, key);
+                      "Drop size %" PRIu64 " for %s stable URI \"%s\"", size,
+                      *drop_coldp ? "cold" : "hot", key);
                 }
                 WT_ERR(cursor->remove(cursor));
             }
@@ -1143,33 +1177,35 @@ err:
 /*
  * __disagg_shared_metadata_op --
  *     Remove/update all relevant metadata entries of a table in the shared metadata table,
- *     returning the checkpoint size a REMOVE took out of the shared metadata table.
+ *     returning the checkpoint size a REMOVE took out of the shared metadata table and whether it
+ *     belonged to the cold tier.
  */
 static int
 __disagg_shared_metadata_op(
-  WT_SESSION_IMPL *session, WT_DISAGG_METADATA_OP *entry, uint64_t *drop_sizep)
+  WT_SESSION_IMPL *session, WT_DISAGG_METADATA_OP *entry, uint64_t *drop_sizep, bool *drop_coldp)
 {
     WT_DECL_ITEM(md_key);
     WT_DECL_RET;
 
     /* Only the stable constituent carries a size, and only a REMOVE takes one out. */
     *drop_sizep = 0;
+    *drop_coldp = false;
 
     WT_ERR(__wt_scr_alloc(session, 0, &md_key));
     WT_ERR(__wt_buf_fmt(session, md_key, "colgroup:%s", entry->table_name));
     WT_ERR(__disagg_shared_metadata_op_helper(
-      session, md_key->data, entry->colgroup_value, entry->metadata_op, NULL));
+      session, md_key->data, entry->colgroup_value, entry->metadata_op, NULL, NULL));
 
     WT_ERR(__wt_buf_fmt(session, md_key, "layered:%s", entry->table_name));
     WT_ERR(__disagg_shared_metadata_op_helper(
-      session, md_key->data, entry->layered_value, entry->metadata_op, NULL));
+      session, md_key->data, entry->layered_value, entry->metadata_op, NULL, NULL));
 
     WT_ERR(__wt_buf_fmt(session, md_key, "table:%s", entry->table_name));
     WT_ERR(__disagg_shared_metadata_op_helper(
-      session, md_key->data, entry->table_value, entry->metadata_op, NULL));
+      session, md_key->data, entry->table_value, entry->metadata_op, NULL, NULL));
 
     WT_ERR(__disagg_shared_metadata_op_helper(
-      session, entry->stable_uri, entry->stable_value, entry->metadata_op, drop_sizep));
+      session, entry->stable_uri, entry->stable_value, entry->metadata_op, drop_sizep, drop_coldp));
 err:
     __wt_scr_free(session, &md_key);
     return (ret);
@@ -1552,19 +1588,21 @@ __disagg_requeue_skipped_creates(
  *     Drain the shared metadata queue into the shared metadata table: apply every entry the
  *     checkpoint's schema epoch covers, leave the rest queued for a later checkpoint, and resolve
  *     the creates parked along the way. Returns the total checkpoint size of the shared rows the
- *     REMOVE entries deleted, so the caller can reduce the database size accordingly.
+ *     REMOVE entries deleted, and the part of it from cold tables, so the caller can reduce the
+ *     database size accordingly.
  */
 int
-__wt_disagg_shared_metadata_queue_process(
-  WT_SESSION_IMPL *session, wt_timestamp_t cur_schema_epoch, uint64_t *drop_sizep)
+__wt_disagg_shared_metadata_queue_process(WT_SESSION_IMPL *session, wt_timestamp_t cur_schema_epoch,
+  uint64_t *drop_sizep, uint64_t *drop_cold_sizep)
 {
     struct __wt_disagg_shared_metadata_qh skipped_creates;
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
     WT_DISAGG_METADATA_OP *entry, *tmp;
     uint64_t entry_drop_size, time_start;
+    bool entry_drop_cold;
 
-    WT_ASSERT(session, drop_sizep != NULL);
+    WT_ASSERT(session, drop_sizep != NULL && drop_cold_sizep != NULL);
     conn = S2C(session);
     TAILQ_INIT(&skipped_creates);
     time_start = __wt_clock(session);
@@ -1609,8 +1647,10 @@ __wt_disagg_shared_metadata_queue_process(
         }
 
         WT_STAT_CONN_INCR(session, checkpoint_disagg_metadata_apply);
-        WT_ERR(__disagg_shared_metadata_op(session, entry, &entry_drop_size));
+        WT_ERR(__disagg_shared_metadata_op(session, entry, &entry_drop_size, &entry_drop_cold));
         *drop_sizep += entry_drop_size;
+        if (entry_drop_cold)
+            *drop_cold_sizep += entry_drop_size;
 
         __disagg_shared_metadata_queue_remove(session, entry);
         __disagg_shared_metadata_queue_free(session, &entry);
@@ -3404,6 +3444,14 @@ __wt_disagg_advance_checkpoint(WT_SESSION_IMPL *session, bool ckpt_success)
             ",version=%d,compatible_version=%d",
             meta_lsn, meta_checksum, conn->disaggregated_storage.database_size,
             WT_DISAGG_CHECKPOINT_META_VERSION, compatible_version),
+          "Failed to format checkpoint metadata");
+
+        /* Older releases look keys up by name, so they ignore these two. */
+        WT_ERR_MSG_CHK(session,
+          __wt_buf_catfmt(session, meta,
+            ",database_size_hot=%" PRIu64 ",database_size_cold=%" PRIu64,
+            conn->disaggregated_storage.database_size_hot,
+            conn->disaggregated_storage.database_size_cold),
           "Failed to format checkpoint metadata");
 
         complete_args.checkpoint_id = 0;

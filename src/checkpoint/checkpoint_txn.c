@@ -812,16 +812,100 @@ __checkpoint_verbose_track(WT_SESSION_IMPL *session, const char *msg)
 }
 
 /*
+ * __checkpoint_apply_size_delta --
+ *     Add a checkpoint's size change to one of the disaggregated database sizes and return the new
+ *     size. A result below the floor or above the largest value means the accounting is wrong:
+ *     diagnostic builds abort, production clamps and logs an error. Clamping instead of wrapping
+ *     keeps a wrong size obviously wrong, rather than small enough to look real.
+ */
+static uint64_t
+__checkpoint_apply_size_delta(
+  WT_SESSION_IMPL *session, const char *name, uint64_t size, int64_t delta, uint64_t floor)
+{
+    uint64_t change;
+
+    if (delta > 0) {
+        change = (uint64_t)delta;
+        WT_ASSERT(session, UINT64_MAX - size >= change);
+        if (UINT64_MAX - size >= change)
+            return (size + change);
+        __wt_verbose_level_id(session, 1948600, WT_VERB_DISAGGREGATED_STORAGE, WT_VERBOSE_ERROR,
+          "disaggregated %s would overflow: adding %" PRIu64 " to %" PRIu64 ", clamped to %" PRIu64,
+          name, change, size, UINT64_MAX);
+        return (UINT64_MAX);
+    }
+    if (delta < 0) {
+        /* Negating INT64_MIN overflows, so negate in two steps. */
+        change = (uint64_t)(-(delta + 1)) + 1;
+        WT_ASSERT(session, size >= change && size - change >= floor);
+        /* FIXME-WT-18039: Replace this clamp and the assert above with WT_ASSERT_ALWAYS. */
+        if (size >= change && size - change >= floor)
+            return (size - change);
+        __wt_verbose_level_id(session, 1888101, WT_VERB_DISAGGREGATED_STORAGE, WT_VERBOSE_ERROR,
+          "disaggregated %s would fall below %" PRIu64 ": decrementing %" PRIu64 " from %" PRIu64
+          ", clamped to %" PRIu64,
+          name, floor, change, size, floor);
+        return (floor);
+    }
+    return (size);
+}
+
+/*
+ * __checkpoint_update_disagg_database_size_tiers --
+ *     Apply the checkpoint's hot and cold size changes, then check that hot plus cold still equals
+ *     the database size. The three are updated separately, so a mismatch means one of them is
+ *     wrong.
+ */
+static void
+__checkpoint_update_disagg_database_size_tiers(
+  WT_SESSION_IMPL *session, uint64_t drop_size, uint64_t drop_cold_size)
+{
+    WT_DISAGGREGATED_STORAGE *disagg;
+    uint64_t cold, gap, hot;
+    bool add_up;
+
+    disagg = &S2C(session)->disaggregated_storage;
+
+    WT_ASSERT(session, drop_cold_size <= drop_size);
+    hot = __checkpoint_apply_size_delta(session, "hot database size", disagg->database_size_hot,
+      session->ckpt.ckpt_size_delta_hot - (int64_t)(drop_size - drop_cold_size),
+      WT_DISAGG_CHECKPOINT_SIZE_BUFFER);
+    cold = __checkpoint_apply_size_delta(session, "cold database size", disagg->database_size_cold,
+      session->ckpt.ckpt_size_delta_cold - (int64_t)drop_cold_size, 0);
+    __wt_disagg_set_database_size_tiers(session, hot, cold);
+
+    /*
+     * Once the sizes disagree they stay apart until a database size fix, so log only when the gap
+     * first appears or changes, not at every checkpoint.
+     */
+    add_up = __wt_disagg_database_size_tiers_add_up(disagg->database_size, hot, cold);
+    if (add_up)
+        disagg->database_size_tiers_logged_gap = 0;
+    else {
+        /* The gap is only used to notice a change, so it is fine for it to wrap. */
+        gap = hot + cold - disagg->database_size;
+        if (disagg->database_size_tiers_logged_gap != gap)
+            __wt_verbose_level_id(session, 1948602, WT_VERB_DISAGGREGATED_STORAGE, WT_VERBOSE_ERROR,
+              "disaggregated hot database size %" PRIu64 " and cold database size %" PRIu64
+              " do not add up to the database size %" PRIu64,
+              hot, cold, disagg->database_size);
+        disagg->database_size_tiers_logged_gap = gap;
+        WT_STAT_CONN_INCR(session, disagg_database_size_tiers_mismatch);
+    }
+    WT_ASSERT(session, add_up);
+}
+
+/*
  * __checkpoint_update_disagg_database_size --
  *     On completion of the checkpoint, update the database size in disaggregated storage.
  */
 static int
 __checkpoint_update_disagg_database_size(
-  WT_SESSION_IMPL *session, uint64_t drop_size, bool database_size_fix)
+  WT_SESSION_IMPL *session, uint64_t drop_size, uint64_t drop_cold_size, bool database_size_fix)
 {
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
-    uint64_t recomputed_size;
+    uint64_t recomputed_cold_size, recomputed_size;
     bool recomputed;
 
     conn = S2C(session);
@@ -835,8 +919,10 @@ __checkpoint_update_disagg_database_size(
      * fact that we pickup a new checkpoint on startup. Thus subsequent starts of the database will
      * already have a checkpoint size set.
      */
-    if (conn->disaggregated_storage.database_size == 0)
+    if (conn->disaggregated_storage.database_size == 0) {
         conn->disaggregated_storage.database_size = WT_DISAGG_CHECKPOINT_SIZE_BUFFER;
+        __wt_disagg_set_database_size_tiers(session, WT_DISAGG_CHECKPOINT_SIZE_BUFFER, 0);
+    }
 
     /*
      * The repair database flow asks us to recompute the database size from the metadata from
@@ -846,7 +932,8 @@ __checkpoint_update_disagg_database_size(
      */
     recomputed = false;
     if (database_size_fix) {
-        if ((ret = __wt_disagg_get_database_size(session, &recomputed_size)) != 0) {
+        if ((ret = __wt_disagg_get_database_size(
+               session, &recomputed_size, &recomputed_cold_size)) != 0) {
             __wt_verbose_error(session, WT_VERB_DISAGGREGATED_STORAGE,
               "disagg database size fix: failed to recompute database size: %s",
               __wt_strerror(session, ret, NULL, 0));
@@ -854,7 +941,19 @@ __checkpoint_update_disagg_database_size(
         }
 
         recomputed_size += WT_DISAGG_CHECKPOINT_SIZE_BUFFER;
+        /* Log what the fix changed, otherwise the drift it found is never seen. */
+        if (recomputed_size != conn->disaggregated_storage.database_size ||
+          recomputed_cold_size != conn->disaggregated_storage.database_size_cold)
+            __wt_verbose_level_id(session, 1948604, WT_VERB_DISAGGREGATED_STORAGE,
+              WT_VERBOSE_NOTICE,
+              "disagg database size fix corrected drift: database size %" PRIu64 " -> %" PRIu64
+              ", hot %" PRIu64 " -> %" PRIu64 ", cold %" PRIu64 " -> %" PRIu64,
+              conn->disaggregated_storage.database_size, recomputed_size,
+              conn->disaggregated_storage.database_size_hot, recomputed_size - recomputed_cold_size,
+              conn->disaggregated_storage.database_size_cold, recomputed_cold_size);
         __wt_disagg_set_database_size(session, recomputed_size);
+        __wt_disagg_set_database_size_tiers(
+          session, recomputed_size - recomputed_cold_size, recomputed_cold_size);
         __wt_verbose(session, WT_VERB_DISAGGREGATED_STORAGE,
           "disagg database size fix: recomputed database size -> %" PRIu64, recomputed_size);
         recomputed = true;
@@ -864,43 +963,19 @@ __checkpoint_update_disagg_database_size(
      * Apply the accumulated size delta to the in-memory database_size now that the checkpoint has
      * succeeded, unless the recompute above already replaced it. Positive deltas occur when data is
      * added during the checkpoint. Negative deltas occur when data is removed reducing the total
-     * storage footprint. Undershooting the checkpoint buffer is an accounting bug: diagnostic
-     * builds abort, production logs an error and clamps so a wrapped uint64 is not published.
+     * storage footprint.
      *
      * A drop size is an independent input: a checkpoint that only drops tables has no size delta of
      * its own, so gating on the delta alone loses the drop.
      */
-    if (!recomputed && (session->ckpt.ckpt_size_delta != 0 || drop_size != 0)) {
-        uint64_t db;
-        int64_t delta;
+    if (!recomputed && (session->ckpt.ckpt_size_delta != 0 || drop_size != 0))
+        __wt_disagg_set_database_size(session,
+          __checkpoint_apply_size_delta(session, "database size",
+            conn->disaggregated_storage.database_size,
+            session->ckpt.ckpt_size_delta - (int64_t)drop_size, WT_DISAGG_CHECKPOINT_SIZE_BUFFER));
 
-        db = conn->disaggregated_storage.database_size;
-        /* Subtract the size of the dropped tables from our delta, we need to account for those. */
-        delta = session->ckpt.ckpt_size_delta - (int64_t)drop_size;
-
-        if (delta > 0) {
-            /* FIXME-WT-18423: Handle an overflow in the disaggregated database size accounting. */
-            WT_ASSERT(session, UINT64_MAX - db >= (uint64_t)delta);
-            __wt_disagg_set_database_size(session, db + (uint64_t)delta);
-        } else if (delta < 0) {
-            uint64_t sub, new_size;
-
-            sub = (uint64_t)(-delta);
-            WT_ASSERT(session, db >= sub && db - sub >= WT_DISAGG_CHECKPOINT_SIZE_BUFFER);
-            /* FIXME-WT-18039: Replace this clamp and the assert above with WT_ASSERT_ALWAYS. */
-            if (db < sub || db - sub < WT_DISAGG_CHECKPOINT_SIZE_BUFFER) {
-                __wt_verbose_level_id(session, 1888101, WT_VERB_DISAGGREGATED_STORAGE,
-                  WT_VERBOSE_ERROR,
-                  "disaggregated database size would fall below the checkpoint buffer: "
-                  "decrementing %" PRIu64 " from %" PRIu64
-                  ", clamped to the checkpoint size buffer %" PRIu64,
-                  sub, db, (uint64_t)WT_DISAGG_CHECKPOINT_SIZE_BUFFER);
-                new_size = WT_DISAGG_CHECKPOINT_SIZE_BUFFER;
-            } else
-                new_size = db - sub;
-            __wt_disagg_set_database_size(session, new_size);
-        }
-    }
+    if (!recomputed)
+        __checkpoint_update_disagg_database_size_tiers(session, drop_size, drop_cold_size);
 
     /*
      * The database size must never drop below the checkpoint buffer because the checkpoint metadata
@@ -1697,7 +1772,7 @@ __checkpoint_db_internal(WT_SESSION_IMPL *session, const char *cfg[])
     WT_TXN_ISOLATION saved_isolation;
     wt_off_t hs_size;
     wt_timestamp_t ckpt_tmp_ts, ckpt_disagg_schema_epoch, ckpt_disagg_write_epoch;
-    uint64_t drop_size, generation;
+    uint64_t drop_cold_size, drop_size, generation;
     char epoch_string[2][WT_TS_INT_STRING_SIZE], ts_string[WT_TS_INT_STRING_SIZE];
     bool failed, tracking;
 
@@ -1706,7 +1781,7 @@ __checkpoint_db_internal(WT_SESSION_IMPL *session, const char *cfg[])
     conn = S2C(session);
     ckpt_disagg_write_epoch = WT_TS_NONE;
     ckpt_tmp_ts = WT_TS_NONE;
-    drop_size = 0;
+    drop_cold_size = drop_size = 0;
     hs_size = 0;
     hs_dhandle = hs_dhandle_shared = NULL;
     txn = session->txn;
@@ -1899,7 +1974,7 @@ __checkpoint_db_internal(WT_SESSION_IMPL *session, const char *cfg[])
       __wt_atomic_load_bool_relaxed(&conn->layered_table_manager.leader)) {
         WT_WITH_SCHEMA_LOCK(session,
           ret = __wt_disagg_shared_metadata_queue_process(
-            session, ckpt_disagg_schema_epoch, &drop_size));
+            session, ckpt_disagg_schema_epoch, &drop_size, &drop_cold_size));
         WT_ERR_MSG_CHK(session, ret,
           "Disaggregated storage checkpoint failed while processing shared metadata queue");
     }
@@ -2044,8 +2119,8 @@ __checkpoint_db_internal(WT_SESSION_IMPL *session, const char *cfg[])
     }
 
     /* Disaggregated storage database size accounting. */
-    WT_ERR(
-      __checkpoint_update_disagg_database_size(session, drop_size, ckpt_cfg->database_size_fix));
+    WT_ERR(__checkpoint_update_disagg_database_size(
+      session, drop_size, drop_cold_size, ckpt_cfg->database_size_fix));
 
     WT_STAT_CONN_INCR(session, checkpoints_total_succeed);
 
@@ -2773,6 +2848,15 @@ __ut_checkpoint_eviction_snapshot_retire(WT_SESSION_IMPL *session)
 }
 #endif
 
+#ifdef HAVE_UNITTEST
+uint64_t
+__ut_checkpoint_apply_size_delta(
+  WT_SESSION_IMPL *session, uint64_t size, int64_t delta, uint64_t floor)
+{
+    return (__checkpoint_apply_size_delta(session, "test size", size, delta, floor));
+}
+#endif
+
 /*
  * __checkpoint_mark_skip --
  *     Figure out whether the checkpoint can be skipped for a tree.
@@ -3068,6 +3152,7 @@ __checkpoint_teardown(WT_SESSION_IMPL *session, bool failed, WT_TXN_ISOLATION sa
 
     /* Reset accumulated change in database size. Failed checkpoints do not affect database size. */
     session->ckpt.ckpt_size_delta = 0;
+    session->ckpt.ckpt_size_delta_cold = session->ckpt.ckpt_size_delta_hot = 0;
 
     session->isolation = txn->isolation = saved_isolation;
     WT_STAT_CONN_SET(session, checkpoint_state, WTI_CHECKPOINT_STATE_INACTIVE);

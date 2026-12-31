@@ -60,6 +60,8 @@ struct __wt_ckpt_session {
      * database_size only after the checkpoint succeeds.
      */
     int64_t ckpt_size_delta;
+    int64_t ckpt_size_delta_cold; /* Portion of the change from cold tables */
+    int64_t ckpt_size_delta_hot;  /* Portion of the change from hot tables */
 };
 
 /*
@@ -314,6 +316,8 @@ extern void __wt_ckptlist_saved_free(WT_SESSION_IMPL *session);
 #ifdef HAVE_UNITTEST
 extern bool __ut_checkpoint_skip_ckptlist(WT_CKPT *ckptbase)
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
+extern uint64_t __ut_checkpoint_apply_size_delta(WT_SESSION_IMPL *session, uint64_t size,
+  int64_t delta, uint64_t floor) WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
 extern void __ut_checkpoint_eviction_snapshot_retire(WT_SESSION_IMPL *session);
 
 #endif

@@ -264,6 +264,10 @@ typedef struct __wt_disagg_checkpoint_meta {
     uint32_t version;       /* The version of the checkpoint_meta. */
     uint32_t
       compatible_version; /* The minimum version of the reader that can use this checkpoint_meta. */
+
+    bool has_database_size_tiers; /* Whether the hot and cold sizes are present. */
+    uint64_t database_size_cold;  /* The size of cold tables. */
+    uint64_t database_size_hot;   /* The size of everything stored on page servers. */
 } WT_DISAGG_CHECKPOINT_META;
 
 #define WT_DISAGG_CHECKPOINT_SIZE_BUFFER WT_MEGABYTE
@@ -426,6 +430,14 @@ struct __wt_disaggregated_storage {
      * table. Saved via the checkpoint completion record and loaded via connection reconfigure.
      */
     wt_shared uint64_t database_size;
+
+    /*
+     * The database size split by storage tier: cold is the cold tables, hot is everything else,
+     * including the checkpoint size buffer. Hot plus cold must equal the database size.
+     */
+    wt_shared uint64_t database_size_cold;
+    wt_shared uint64_t database_size_hot;
+    uint64_t database_size_tiers_logged_gap; /* Last logged hot + cold - total, or 0 */
 
     /*
      * To copy at the next checkpoint. Every entry in this queue is in exactly one bucket chain of

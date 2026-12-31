@@ -375,19 +375,22 @@ err:
 /*
  * __wt_disagg_get_database_size --
  *     Recompute the disaggregated database size from scratch: walk the metadata and sum the most
- *     recent checkpoint size for every file. The fixed overhead for the KEK table and shared turtle
- *     page is not included; callers add it when comparing against or storing a database_size.
+ *     recent checkpoint size for every file, and separately for the files in the cold storage tier.
+ *     The fixed overhead for the KEK table and shared turtle page is not included; callers add it
+ *     when comparing against or storing a database_size.
  */
 int
-__wt_disagg_get_database_size(WT_SESSION_IMPL *session, uint64_t *sizep)
+__wt_disagg_get_database_size(WT_SESSION_IMPL *session, uint64_t *sizep, uint64_t *cold_sizep)
 {
+    WT_CONFIG_ITEM tier;
     WT_CURSOR *cursor;
     WT_DECL_RET;
-    uint64_t ckpt_size, total_size;
+    uint64_t ckpt_size, cold_size, total_size;
     const char *uri, *value;
+    bool is_cold;
 
     cursor = NULL;
-    total_size = 0;
+    cold_size = total_size = 0;
 
     WT_RET(__wt_metadata_cursor(session, &cursor));
 
@@ -403,11 +406,18 @@ __wt_disagg_get_database_size(WT_SESSION_IMPL *session, uint64_t *sizep)
         WT_ERR_NOTFOUND_OK(__wt_ckpt_last_size(session, value, &ckpt_size), true);
         if (ret == WT_NOTFOUND)
             continue;
+        WT_ERR_NOTFOUND_OK(
+          __wt_config_getones(session, value, "disaggregated.storage_tier", &tier), true);
+        is_cold = ret == 0 && WT_CONFIG_LIT_MATCH("cold", tier);
+        ret = 0;
 
         total_size += ckpt_size;
+        if (is_cold)
+            cold_size += ckpt_size;
 
         __wt_verbose_debug3(session, WT_VERB_VERIFY,
-          "disagg database size: %s checkpoint size %" PRIu64, uri, ckpt_size);
+          "disagg database size: %s %s checkpoint size %" PRIu64, is_cold ? "cold" : "hot", uri,
+          ckpt_size);
     }
     /*
      * A not found error is okay. cursor->next() returns it once it goes through all the metadata
@@ -416,6 +426,8 @@ __wt_disagg_get_database_size(WT_SESSION_IMPL *session, uint64_t *sizep)
     WT_ERR_NOTFOUND_OK(ret, false);
 
     *sizep = total_size;
+    if (cold_sizep != NULL)
+        *cold_sizep = cold_size;
 
 err:
     WT_TRET(__wt_metadata_cursor_release(session, &cursor));
@@ -432,7 +444,7 @@ __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
 {
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
-    uint64_t database_size, total_size;
+    uint64_t cold_size, database_size, total_size;
 
     /*
      * Skip the check when no checkpoint has been picked up yet: the in-memory database size is
@@ -446,7 +458,7 @@ __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
     conn = S2C(session);
     database_size = conn->disaggregated_storage.database_size;
 
-    WT_ERR(__wt_disagg_get_database_size(session, &total_size));
+    WT_ERR(__wt_disagg_get_database_size(session, &total_size, &cold_size));
 
     /*
      * Three cases to consider after the metadata walk:
@@ -474,6 +486,12 @@ __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
               "database size mismatch: sum of btree checkpoint sizes %" PRIu64
               " does not match stored database size %" PRIu64,
               total_size, database_size);
+
+        if (cold_size != conn->disaggregated_storage.database_size_cold)
+            WT_ERR_MSG(session, WT_ERROR,
+              "cold database size mismatch: sum of cold btree checkpoint sizes %" PRIu64
+              " does not match stored cold database size %" PRIu64,
+              cold_size, conn->disaggregated_storage.database_size_cold);
     }
 
 err:

@@ -3505,8 +3505,12 @@ static const char *const __stats_connection_desc[] = {
   "disagg: checkpoint metadata version of the most recently picked up checkpoint: 0 none",
   "disagg: checkpoint metadata version this binary writes",
   "disagg: checkpoint pick-ups deferred for active transaction snapshots",
+  "disagg: checkpoint pick-ups that derived the hot and cold database sizes",
+  "disagg: checkpoints whose hot and cold database sizes did not add up to the database size",
   "disagg: connection reconfiguration",
   "disagg: database size",
+  "disagg: database size of cold tables",
+  "disagg: database size of hot tables",
   "disagg: drops refused because the table holds unpublished data",
   "disagg: existing file metadata entries updated during checkpoint pick-up",
   "disagg: failed page inserts into the victim cache",
@@ -4730,8 +4734,12 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_DISAGG_CHECKPOINT_STORAGE_VERSION,
   WT_STAT_CONN_DISAGG_CHECKPOINT_BINARY_VERSION,
   WT_STAT_CONN_DISAGG_CHECKPOINT_DEFER,
+  WT_STAT_CONN_DISAGG_DATABASE_SIZE_TIERS_DERIVED,
+  WT_STAT_CONN_DISAGG_DATABASE_SIZE_TIERS_MISMATCH,
   WT_STAT_CONN_DISAGG_CONN_RECONFIG,
   WT_STAT_CONN_DISAGG_DATABASE_SIZE,
+  WT_STAT_CONN_DISAGG_DATABASE_SIZE_COLD,
+  WT_STAT_CONN_DISAGG_DATABASE_SIZE_HOT,
   WT_STAT_CONN_DISAGG_DROP_REFUSED_UNPUBLISHED_DATA,
   WT_STAT_CONN_DISAGG_PICK_UP_FILE_META_UPDATED,
   WT_STAT_CONN_DISAGG_VICTIM_CACHE_PUT_FAILURES,
@@ -5960,8 +5968,12 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     /* not clearing disagg_checkpoint_storage_version */
     /* not clearing disagg_checkpoint_binary_version */
     stats->disagg_checkpoint_defer = 0;
+    stats->disagg_database_size_tiers_derived = 0;
+    stats->disagg_database_size_tiers_mismatch = 0;
     stats->disagg_conn_reconfig = 0;
     stats->disagg_database_size = 0;
+    stats->disagg_database_size_cold = 0;
+    stats->disagg_database_size_hot = 0;
     stats->disagg_drop_refused_unpublished_data = 0;
     stats->disagg_pick_up_file_meta_updated = 0;
     stats->disagg_victim_cache_put_failures = 0;
@@ -7316,8 +7328,14 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->disagg_checkpoint_binary_version +=
       WT_STAT_CONN_READ(from, disagg_checkpoint_binary_version);
     to->disagg_checkpoint_defer += WT_STAT_CONN_READ(from, disagg_checkpoint_defer);
+    to->disagg_database_size_tiers_derived +=
+      WT_STAT_CONN_READ(from, disagg_database_size_tiers_derived);
+    to->disagg_database_size_tiers_mismatch +=
+      WT_STAT_CONN_READ(from, disagg_database_size_tiers_mismatch);
     to->disagg_conn_reconfig += WT_STAT_CONN_READ(from, disagg_conn_reconfig);
     to->disagg_database_size += WT_STAT_CONN_READ(from, disagg_database_size);
+    to->disagg_database_size_cold += WT_STAT_CONN_READ(from, disagg_database_size_cold);
+    to->disagg_database_size_hot += WT_STAT_CONN_READ(from, disagg_database_size_hot);
     to->disagg_drop_refused_unpublished_data +=
       WT_STAT_CONN_READ(from, disagg_drop_refused_unpublished_data);
     to->disagg_pick_up_file_meta_updated +=
