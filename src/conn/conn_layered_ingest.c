@@ -336,7 +336,12 @@ __layered_create_missing_ingest_table(
     WT_RET(__wt_config_getones(session, layered_cfg, "key_format", &key_format));
     WT_RET(__wt_config_getones(session, layered_cfg, "value_format", &value_format));
 
-    /* FIXME-WT-14728: Refactor this with __create_layered? */
+    /*
+     * FIXME-WT-19489: The ingest table gets the formats of its layered table and the defaults for
+     * every other setting the layered table was created with.
+     *
+     * FIXME-WT-14728: Refactor this with __create_layered?
+     */
     WT_RET(__wt_scr_alloc(session, 0, &ingest_config));
     WT_ERR(__wt_buf_fmt(session, ingest_config,
       "key_format=\"%.*s\",value_format=\"%.*s\","

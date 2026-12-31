@@ -33,13 +33,15 @@
  *     Extract the "source" configuration key, lookup its metadata.
  */
 static int
-__schema_source_config(
-  WT_SESSION_IMPL *session, WT_CURSOR *srch, const char *config, const char **result)
+__schema_source_config(WT_SESSION_IMPL *session, WT_CURSOR *srch, const char *config,
+  const char **result, bool *layered_sourcep)
 {
     WT_CONFIG_ITEM cval;
     WT_DECL_ITEM(buf);
     WT_DECL_RET;
     char *v;
+
+    *layered_sourcep = false;
 
     WT_ERR(__wt_config_getones(session, config, "source", &cval));
     WT_ERR(__wt_scr_alloc(session, cval.len + 10, &buf));
@@ -51,18 +53,91 @@ __schema_source_config(
     WT_ERR(srch->get_value(srch, &v));
     WT_ERR(__wt_strdup(session, v, result));
 
+    if (WT_PREFIX_MATCH((const char *)buf->data, "layered:"))
+        *layered_sourcep = true;
+
 err:
     __wt_scr_free(session, &buf);
     return (ret);
 }
 
 /*
+ * The settings a layered table decides for each of its constituents, whatever it was created with.
+ * They describe a constituent, not the table.
+ */
+#define WT_LAYERED_CONSTITUENT_SETTINGS "block_manager=,disaggregated=(page_log=),in_memory=,log="
+
+/*
+ * __schema_layered_constituent_config --
+ *     Return the configuration of a layered table's constituent, less the settings the table
+ *     decides for it. Return WT_NOTFOUND if the table has no such constituent.
+ */
+static int
+__schema_layered_constituent_config(WT_SESSION_IMPL *session, WT_CURSOR *srch,
+  const char *layered_cfg, const char *constituent, const char **configp)
+{
+    WT_CONFIG_ITEM cval;
+    WT_DECL_ITEM(buf);
+    WT_DECL_RET;
+    const char *cfg[] = {NULL, NULL};
+
+    WT_ERR(__wt_scr_alloc(session, 0, &buf));
+    WT_ERR(__wt_config_getones(session, layered_cfg, constituent, &cval));
+    WT_ERR(__wt_buf_fmt(session, buf, "%.*s", (int)cval.len, cval.str));
+    srch->set_key(srch, buf->data);
+    WT_ERR_NOTFOUND_OK(srch->search(srch), true);
+
+    if (ret == 0) {
+        WT_ERR(srch->get_value(srch, &cfg[0]));
+        WT_ERR(__wt_config_merge(session, cfg, WT_LAYERED_CONSTITUENT_SETTINGS, configp));
+    }
+
+err:
+    __wt_scr_free(session, &buf);
+    return (ret);
+}
+
+/*
+ * __schema_layered_file_config --
+ *     Return the file settings a layered table was created with. Its entry doesn't record them, its
+ *     constituents do.
+ */
+static int
+__schema_layered_file_config(
+  WT_SESSION_IMPL *session, WT_CURSOR *srch, const char *layered_cfg, const char **cfgp)
+{
+    WT_CONFIG_ITEM cval;
+    WT_DECL_RET;
+
+    /*
+     * FIXME-WT-19489: An ingest constituent created on first use doesn't have the table's settings.
+     * Once it does, the two constituents can be checked to always have the same content here.
+     * Currently stable has preference.
+     */
+    ret = __schema_layered_constituent_config(session, srch, layered_cfg, "stable", cfgp);
+    if (ret == WT_NOTFOUND)
+        ret = __schema_layered_constituent_config(session, srch, layered_cfg, "ingest", cfgp);
+
+    if (ret == WT_NOTFOUND) {
+        WT_RET(__wt_config_getones(session, layered_cfg, "ingest", &cval));
+        WT_RET_MSG(session, ret,
+          "metadata information for layered table constituent \"%.*s\" not found", (int)cval.len,
+          cval.str);
+    }
+
+    return (ret);
+}
+
+/*
+ * !!!
  * __schema_create_collapse --
  *     Discard any configuration information from a schema entry that is not applicable to an
- *     session.create call. For a table URI that contains no named column groups, fold in the
- *     configuration from the implicit column group and its source. For a named column group or
- *     index URI, fold in its source. For a table URI that contains named column groups, we return
- *     only the table portion.
+ *     session.create call, and fold in the configuration other entries hold for it:
+ *     - A table without named column groups: its implicit column group and that group's source.
+ *     - A table with named column groups: nothing, only the table portion is returned.
+ *     - A named column group or index: its source.
+ *     - A layered table, named by its own URI or as a table's source: its file settings.
+ *     - A file or any other entry: nothing, the entry holds its whole configuration.
  */
 static int
 __schema_create_collapse(WT_SESSION_IMPL *session, WT_CURSOR_METADATA *mdc, const char *key,
@@ -74,11 +149,17 @@ __schema_create_collapse(WT_SESSION_IMPL *session, WT_CURSOR_METADATA *mdc, cons
     WT_DECL_ITEM(buf);
     WT_DECL_RET;
     const char *_cfg[7] = {NULL, NULL, NULL, NULL, NULL, value, NULL};
-    const char **cfg, **firstcfg, **lastcfg, *v;
+    const char **cfg, **firstcfg, **lastcfg, *layered_cfg, *v;
+    bool layered_source;
+
+    WT_ASSERT(session, key != NULL);
 
     lastcfg = cfg = &_cfg[5]; /* position on value */
     c = NULL;
-    if (key != NULL && WT_PREFIX_SKIP(key, "table:")) {
+    layered_cfg = NULL;
+    layered_source = false;
+
+    if (WT_PREFIX_SKIP(key, "table:")) {
         /*
          * Check if the table has declared column groups. If it does, return just the table info.
          * One can get the creation metadata for an index or column group table itself or for simple
@@ -106,14 +187,25 @@ __schema_create_collapse(WT_SESSION_IMPL *session, WT_CURSOR_METADATA *mdc, cons
               (const char *)buf->data);
         WT_ERR(c->get_value(c, &v));
         WT_ERR(__wt_strdup(session, v, --cfg));
-        WT_ERR(__schema_source_config(session, c, v, --cfg));
-    } else if (key != NULL && (WT_PREFIX_SKIP(key, "colgroup:") || WT_PREFIX_SKIP(key, "index:"))) {
+        WT_ERR(__schema_source_config(session, c, v, --cfg, &layered_source));
+        if (layered_source)
+            layered_cfg = *cfg;
+    } else if (WT_PREFIX_MATCH(key, "layered:")) {
+        c = mdc->create_cursor;
+        layered_cfg = value;
+    } else if (WT_PREFIX_SKIP(key, "colgroup:") || WT_PREFIX_SKIP(key, "index:")) {
         if (strchr(key, ':') != NULL) {
             c = mdc->create_cursor;
             WT_ERR(__wt_strdup(session, value, --cfg));
-            WT_ERR(__schema_source_config(session, c, value, --cfg));
+            WT_ERR(__schema_source_config(session, c, value, --cfg, &layered_source));
+            WT_ASSERT(session, !layered_source);
         }
     }
+
+    if (layered_cfg != NULL)
+        WT_ERR(__schema_layered_file_config(session, c, layered_cfg, --cfg));
+
+    WT_ASSERT(session, cfg > _cfg);
 
     firstcfg = cfg;
     *--firstcfg = WT_CONFIG_BASE(session, WT_SESSION_create);
@@ -190,7 +282,7 @@ __curmetadata_metadata_search(WT_SESSION_IMPL *session, WT_CURSOR *cursor)
     WT_RET(__wt_metadata_search(session, WT_METAFILE_URI, &value));
 
     if (F_ISSET(mdc, WT_MDC_CREATEONLY)) {
-        ret = __schema_create_collapse(session, mdc, NULL, value, &stripped);
+        ret = __schema_create_collapse(session, mdc, WT_METAFILE_URI, value, &stripped);
         __wt_free(session, value);
         WT_RET(ret);
         value = stripped;
