@@ -1725,8 +1725,14 @@ __wti_rec_split_crossing_bnd(WT_SESSION_IMPL *session, WTI_RECONCILE *r, size_t 
           session, r->cur_ptr->min_offset == 0, "Trying to re-enter __wti_rec_split_crossing_bnd");
         r->cur_ptr->min_offset = WT_PTRDIFF(r->first_free, r->cur_ptr->image.mem);
 
-        /* All page boundaries reset the dictionary. */
-        __wti_rec_dictionary_reset(r);
+        /*
+         * All page boundaries reset the dictionary. Salvage is the exception: no split actually
+         * happens here, the page image continues to grow and the dictionary entry offsets stay
+         * valid, so keep the entries. Salvage relies on the dictionary to keep repeated values from
+         * growing the page beyond the space available.
+         */
+        if (r->salvage == NULL)
+            __wti_rec_dictionary_reset(r);
 
         return (0);
     }
