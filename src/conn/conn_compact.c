@@ -23,9 +23,7 @@ __background_compact_server_run_chk(WT_SESSION_IMPL *session)
 
 /*
  * __background_compact_server_wait_chk --
- *     Check to decide if the compact server should block on the condition variable. A pending
- *     signal stops the wait: this runs after the thread has registered as a waiter but before it
- *     blocks, which is the window in which a signal can be missed.
+ *     Check to decide if the compact server should block on the condition variable.
  */
 static bool
 __background_compact_server_wait_chk(WT_SESSION_IMPL *session)
