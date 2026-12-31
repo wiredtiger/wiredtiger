@@ -144,6 +144,34 @@ __wti_rec_dictionary_reset(WTI_RECONCILE *r)
 }
 
 /*
+ * __rec_dictionary_grow --
+ *     Grow the dictionary by doubling its slots. The entries are individually allocated, so the
+ *     existing entries and their skiplist pointers survive.
+ */
+static int
+__rec_dictionary_grow(WT_SESSION_IMPL *session, WTI_RECONCILE *r)
+{
+    WTI_REC_DICTIONARY **dictionary;
+    u_int depth, i, old_slots;
+
+    old_slots = r->dictionary_slots;
+
+    WT_RET(__wt_calloc(session, old_slots * 2, sizeof(WTI_REC_DICTIONARY *), &dictionary));
+    memcpy(dictionary, r->dictionary, old_slots * sizeof(WTI_REC_DICTIONARY *));
+    __wt_free(session, r->dictionary);
+    r->dictionary = dictionary;
+    r->dictionary_slots = old_slots * 2;
+
+    for (i = old_slots; i < r->dictionary_slots; ++i) {
+        depth = __wt_skip_choose_depth(session);
+        WT_RET(__wt_calloc(session, 1,
+          sizeof(WTI_REC_DICTIONARY) + depth * sizeof(WTI_REC_DICTIONARY *), &r->dictionary[i]));
+        r->dictionary[i]->depth = depth;
+    }
+    return (0);
+}
+
+/*
  * __wti_rec_dictionary_lookup --
  *     Check the dictionary for a matching value on this page.
  */
@@ -177,9 +205,16 @@ __wti_rec_dictionary_lookup(
      * reason a leaf page value is more likely to be seen because it was seen more recently than
      * some other value: if we find working sets where that's not the case, it shouldn't be too
      * difficult to maintain a pointer which is the next dictionary slot to re-use.
+     *
+     * Salvage is the exception: it cannot split pages, and copies of values that miss the
+     * dictionary are written inline, growing the page beyond the space available and panicking
+     * attempting a split. Instead of stopping, keep registering values by growing the dictionary.
      */
-    if (r->dictionary_next >= r->dictionary_slots)
-        return (0);
+    if (r->dictionary_next >= r->dictionary_slots) {
+        if (r->salvage == NULL)
+            return (0);
+        WT_RET(__rec_dictionary_grow(session, r));
+    }
 
     /*
      * Set the hash value, we'll add this entry into the dictionary when we write it into the page's

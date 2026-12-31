@@ -292,6 +292,17 @@ __rec_col_var_helper(WT_SESSION_IMPL *session, WTI_RECONCILE *r, WT_SALVAGE_COOK
     } else
         WT_RET(__wti_rec_cell_build_val(session, r, value->data, value->size, tw, rle, NULL));
 
+    /*
+     * Salvage cannot split pages, so the split boundary test below must see the final size of the
+     * value. Check the dictionary first: a matching value shrinks to a small copy cell, and the
+     * inline cell we just built would otherwise over-state the space needed and panic attempting a
+     * split that a dictionary copy would have avoided.
+     */
+    if (salvage != NULL && dictionary && !deleted && ovfl_usedp == NULL) {
+        WT_RET(__wti_rec_dict_replace(session, r, tw, rle, val));
+        dictionary = false; /* Done, don't replace a second time below. */
+    }
+
     /* Boundary: split or write the page. */
     if (__wti_rec_need_split(r, val->len))
         WT_RET(__wti_rec_split_crossing_bnd(session, r, val->len));
@@ -499,9 +510,13 @@ record_loop:
 
                 /*
                  * Check if we are dealing with a dictionary cell (a copy of another item on the
-                 * page).
+                 * page). While salvaging, also consult the dictionary for plain value cells: the
+                 * on-page dictionary entry cells are plain value cells, and unless they are added
+                 * to the dictionary as it is rebuilt, their copies miss the lookup and are written
+                 * inline, which can grow the page beyond the space available and panic attempting a
+                 * split, which salvage cannot do.
                  */
-                if (vpack->raw == WT_CELL_VALUE_COPY)
+                if (btree->dictionary && (vpack->raw == WT_CELL_VALUE_COPY || salvage != NULL))
                     dictionary = btree->dictionary;
 
                 /*
