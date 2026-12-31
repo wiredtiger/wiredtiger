@@ -158,7 +158,7 @@ err:
 
 /*
  * __repair_stable_to_layered --
- *     Map a stable constituent URI to the layered table that owns it, leaving any other URI for the
+ *     Map a stable table URI to the layered table that owns it, leaving any other URI for the
  *     caller to handle.
  */
 static int
@@ -166,19 +166,18 @@ __repair_stable_to_layered(
   WT_SESSION_IMPL *session, const char *uri, WT_ITEM *layered_uri, bool *mappedp)
 {
     WT_DECL_RET;
-    char *config;
-    const char *name;
 
     *mappedp = false;
-    name = uri;
 
+    const char *name = uri;
     if (!WT_PREFIX_SKIP(name, "file:") || !WT_SUFFIX_MATCH(name, ".wt_stable"))
         return (0);
 
     WT_RET(__wt_buf_fmt(
       session, layered_uri, "layered:%.*s", (int)(strlen(name) - strlen(".wt_stable")), name));
 
-    /* A name ending in ".wt_stable" need not be a constituent, so confirm the owner exists. */
+    /* A name ending in ".wt_stable" need not be a stable table, so confirm the owner exists. */
+    char *config;
     WT_RET_NOTFOUND_OK(ret = __wt_metadata_search(session, layered_uri->data, &config));
     if (ret == WT_NOTFOUND)
         return (0);
@@ -203,9 +202,8 @@ __verify_fix_btree_size_one(WT_SESSION_IMPL *session, WT_ITEM *report, const cha
 
 /*
  * __repair_fix_btree_size --
- *     Run verify with fix_btree_size=true on the given URI (or all stable files if NULL), reaching
- *     a stable file through the layered table that owns it, then checkpoint to persist the
- *     corrected metadata.
+ *     Run verify with fix_btree_size=true on the given URI (or all stable files if NULL), then
+ *     checkpoint to persist the corrected metadata.
  */
 static int
 __repair_fix_btree_size(WT_SESSION_IMPL *session, WT_ITEM *report, const char *uri)
@@ -214,14 +212,15 @@ __repair_fix_btree_size(WT_SESSION_IMPL *session, WT_ITEM *report, const char *u
     WT_DECL_ITEM(layered_uri);
     WT_DECL_RET;
     const char *key, *value;
-    bool mapped;
 
     cursor = NULL;
 
     WT_ERR(__wt_scr_alloc(session, 0, &layered_uri));
 
     if (uri != NULL) {
-        /* Anything that is not a constituent is passed through for the session API to judge. */
+        bool mapped;
+
+        /* Anything that is not a stable table is passed through for the session API to judge. */
         WT_ERR(__repair_stable_to_layered(session, uri, layered_uri, &mapped));
         WT_ERR(__verify_fix_btree_size_one(session, report, mapped ? layered_uri->data : uri));
     } else {
@@ -238,9 +237,10 @@ __repair_fix_btree_size(WT_SESSION_IMPL *session, WT_ITEM *report, const char *u
              */
             if (strcmp(key, WT_DISAGG_METADATA_URI) == 0 || strcmp(key, WT_HS_URI_SHARED) == 0)
                 continue;
+            bool mapped;
             WT_ERR(__repair_stable_to_layered(session, key, layered_uri, &mapped));
             /*
-             * The name check matches a constituent the same way, so a match with no layered table
+             * The name check matches a stable table the same way, so a match with no layered table
              * is a file the session API refuses and the walk cannot verify.
              */
             if (!mapped && WT_URI_IS_STABLE(key)) {
