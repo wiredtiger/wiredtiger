@@ -26,7 +26,7 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-import sys, wttest
+import wttest
 
 # test_autoclose
 class test_autoclose(wttest.WiredTigerTestCase):
@@ -37,9 +37,9 @@ class test_autoclose(wttest.WiredTigerTestCase):
     """
     test_name = __qualname__
     uri = f'table:{test_name}'
-    # Note: SWIG generates a TypeError instead of a RuntimeError for several cases.
-    # The same error on all platforms would be better.
-    expected_exception = TypeError if sys.platform.startswith('darwin') else RuntimeError
+    # SWIG 4.3 and later raise a TypeError where earlier versions raise a RuntimeError. Accept
+    # either, the message check identifies the failure.
+    expected_exception = (TypeError, RuntimeError)
 
     def create_table(self):
         self.session.create(self.uri,
